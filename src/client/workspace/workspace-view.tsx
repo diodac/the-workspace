@@ -1,5 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import { Pin, PinOff } from 'lucide-react';
+import { Pin, PinOff, Search } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 import type { OpenedWorkspace, TaskSummary } from '../../shared/desktop-api';
@@ -52,6 +52,24 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
     try { localStorage.setItem(pinsKey(catalog.root), JSON.stringify(pins)); } catch { /* Pins remain usable in this window. */ }
   }, [catalog?.root, pins]);
   const [selected, setSelected] = useState(dashboard);
+  const [query, setQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = (catalog?.tasks ?? []).filter((task) => {
+    const text = [task.title, task.id, ...task.tags].join(' ').toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+  useEffect(() => {
+    if (selected !== dashboard || !catalog?.tasks.length) return;
+    function focusSearch(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.key.toLowerCase() !== 'f' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      search.current?.select();
+      search.current?.focus();
+    }
+    window.addEventListener('keydown', focusSearch);
+    return () => window.removeEventListener('keydown', focusSearch);
+  }, [selected, catalog?.tasks.length]);
   const [dragged, setDragged] = useState<string>();
   const [drop, setDrop] = useState<{ id: string; after: boolean }>();
   const tabList = useRef<HTMLDivElement>(null);
@@ -162,9 +180,21 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
             <p className="mt-2 text-sm text-muted-foreground">Select a trusted The Workspace folder to browse its tasks.</p>
           ) : (
             <>
-              {catalog.tasks.length === 0 ? <p className="mt-5 text-sm text-muted-foreground">No tasks found.</p> : (
+              {catalog.tasks.length > 0 && <div className="mt-5 flex flex-wrap items-center gap-3">
+                <label className="flex w-full max-w-sm items-center gap-2 rounded-md border border-border px-2.5 focus-within:border-ring">
+                  <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                  <input type="search" aria-label="Find tasks" placeholder="Find by name, ID or tag" ref={search} value={query}
+                    className="w-full min-w-0 py-1.5 text-sm outline-none"
+                    onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+                      if (event.key === 'Escape') { event.preventDefault(); setQuery(''); }
+                      if (event.key === 'Enter' && matches.length === 1) { event.preventDefault(); openTask(matches[0]); }
+                    }} />
+                </label>
+                {terms.length > 0 && <span role="status" className="text-xs text-muted-foreground">{matches.length} of {catalog.tasks.length} tasks</span>}
+              </div>}
+              {matches.length === 0 ? <p className="mt-5 text-sm text-muted-foreground">{terms.length ? 'No matching tasks.' : 'No tasks found.'}</p> : (
                 <ul aria-label="Workspace tasks" className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(min(16rem,100%),1fr))] gap-x-3 gap-y-4">
-                  {[...catalog.tasks.filter((task) => pinned.has(task.id)), ...catalog.tasks.filter((task) => !pinned.has(task.id))].map((task) => (
+                  {[...matches.filter((task) => pinned.has(task.id)), ...matches.filter((task) => !pinned.has(task.id))].map((task) => (
                     <li key={task.id} className="task-card-slot relative min-w-0">
                       <button type="button" title={task.id} onClick={() => openTask(task)} className="task-card h-full">
                         <span className="block px-3 py-2.5 pr-10 font-semibold [overflow-wrap:anywhere]">{task.title || task.id}</span>
