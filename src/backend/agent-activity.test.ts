@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { activityFromReport } from './terminal/activity';
+
+const question = { state: 'blocked', kind: 'question' };
+
+test('pending questions are independent of the root agent work state', () => {
+  for (const state of ['working', 'done'] as const) {
+    assert.deepEqual(activityFromReport({ status: { state }, records: { question } }), { state, question: true });
+    assert.deepEqual(activityFromReport({ status: { state }, records: {} }), { state, question: false });
+  }
+});
+
+test('plain idle, permission blocking and an exited process are distinct', () => {
+  assert.deepEqual(activityFromReport({ status: { state: 'idle' } }), { state: 'idle', question: false });
+  assert.deepEqual(activityFromReport({ status: { state: 'blocked', kind: 'permission' } }), { state: 'blocked', question: false });
+  assert.deepEqual(activityFromReport({ status: question }), { state: 'blocked', question: true });
+  assert.deepEqual(activityFromReport({ state: 'finished', status: question }), { state: 'exited', question: false });
+  assert.deepEqual(activityFromReport({ state: 'lost', status: question }), { state: 'unknown', question: false });
+});

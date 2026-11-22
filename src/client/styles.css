@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+@theme {
+  /* shadcn/ui Neutral, with light-dark() for system and manual themes. */
+  --color-background: light-dark(oklch(1 0 0), oklch(0.145 0 0));
+  --color-foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
+  --color-card: light-dark(oklch(1 0 0), oklch(0.205 0 0));
+  --color-card-foreground: light-dark(oklch(0.145 0 0), oklch(0.985 0 0));
+  --color-muted: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
+  --color-muted-foreground: light-dark(oklch(0.556 0 0), oklch(0.708 0 0));
+  --color-accent: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
+  --color-accent-foreground: light-dark(oklch(0.205 0 0), oklch(0.985 0 0));
+  --color-border: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 10%));
+  --color-ring: light-dark(oklch(0.708 0 0), oklch(0.556 0 0));
+}
+
+html { color-scheme: light dark; }
+html[data-theme='light'] { color-scheme: light; }
+html[data-theme='dark'] { color-scheme: dark; }
+
+@layer components {
+  .action {
+    @apply cursor-pointer rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50;
+  }
+
+  .window-titlebar {
+    @apply flex h-10 shrink-0 items-end bg-muted px-2;
+    box-shadow: inset 0 -1px var(--color-border);
+  }
+
+  .window-titlebar-mac {
+    @apply pl-20;
+    -webkit-app-region: drag;
+    user-select: none;
+  }
+
+  .screen-tabs {
+    @apply flex min-w-0 max-w-full gap-1 overflow-x-auto;
+    scrollbar-width: none;
+    -webkit-app-region: no-drag;
+  }
+
+  .screen-tab {
+    @apply shrink-0 cursor-pointer rounded-t-md border border-transparent px-4 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[state=active]:border-border data-[state=active]:border-b-background data-[state=active]:bg-background data-[state=active]:font-semibold data-[state=active]:text-foreground;
+  }
+
+  .task-tab {
+    @apply relative max-w-60 shrink-0;
+  }
+
+  .close-task-tab {
+    @apply absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 cursor-pointer place-items-center rounded-sm text-base leading-none text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring;
+  }
+
+  .dashboard-heading {
+    @apply text-2xl leading-tight font-semibold tracking-tight;
+  }
+
+  .task-card {
+    @apply flex w-full cursor-pointer flex-col rounded-md border border-border bg-card text-left text-sm text-card-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring;
+  }
+
+  .task-card-tags {
+    @apply mt-auto flex flex-wrap gap-1.5 border-t border-border px-3 py-2;
+  }
+
+  .task-tag {
+    @apply max-w-full rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] leading-4 text-muted-foreground [overflow-wrap:anywhere];
+  }
+
+  .agent-state-dot {
+    @apply size-2 shrink-0 rounded-full border border-current text-muted-foreground;
+  }
+
+  .agent-state-dot[data-state='working'] {
+    @apply bg-foreground text-foreground motion-safe:animate-pulse;
+  }
+
+  .agent-state-dot[data-state='done'] {
+    @apply bg-muted-foreground;
+  }
+
+  .agent-state-dot:is([data-state='blocked'], [data-state='error']) {
+    @apply rounded-none rotate-45 bg-foreground text-foreground;
+  }
+
+  .agent-question-icon {
+    @apply inline-grid size-4 place-items-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background;
+  }
+
+  .briefing {
+    @apply max-w-prose break-words text-sm leading-relaxed;
+  }
+
+  .briefing :is(h1, h2, h3, h4, h5, h6) {
+    @apply mt-5 mb-2 font-semibold;
+  }
+
+  .briefing h1 { @apply text-2xl; }
+  .briefing h2 { @apply text-lg; }
+  .briefing :is(p, ul, ol, pre, blockquote) { @apply mb-3; }
+  .briefing ul { @apply list-disc pl-5; }
+  .briefing ol { @apply list-decimal pl-5; }
+  .briefing pre { @apply overflow-auto rounded-md bg-muted p-3; }
+  .briefing blockquote { @apply border-l border-border pl-3 text-muted-foreground; }
+}
