@@ -2,7 +2,8 @@ import { ChevronUp, File, Folder, RefreshCw } from 'lucide-react';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { FileDirectory, TextFile } from '../../shared/desktop-api';
 import { displayError } from './display-error';
-import { MarkdownPreview } from './markdown-preview';
+import { MarkdownPreview } from '../ui/markdown-preview';
+import { ReviewSurface } from '../ui/review';
 
 const CodePreview = lazy(() => import('./code-preview'));
 type Load<T> = { value: T } | { error: string };
@@ -77,8 +78,11 @@ export function FileBrowser({ root, taskId }: { root: string; taskId: string }) 
           {markdown && <button type="button" className="action" onClick={() => setSource(!source)}>{source ? 'Preview' : 'Source'}</button>}
         </div>}
         {!opened ? <p role={file && 'error' in file ? 'alert' : undefined} className="p-4 text-sm text-muted-foreground">{file && 'error' in file ? file.error : selected ? 'Loading preview…' : 'Select a file to preview.'}</p>
-          : markdown && !source ? <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview text={opened.text} label="Markdown preview" /></div>
-          : <Suspense fallback={<p className="p-4 text-sm">Loading code preview…</p>}><CodePreview {...opened} /></Suspense>}
+          : <ReviewSurface key={opened.path} source={{ label: opened.path, text: opened.text }}>
+            {(onReviewTarget, markedTargets) => markdown && !source
+              ? <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview text={opened.text} label="Markdown preview" onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></div>
+              : <Suspense fallback={<p className="p-4 text-sm">Loading code preview…</p>}><CodePreview {...opened} onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></Suspense>}
+          </ReviewSurface>}
       </div>
     </div>
   </div>;

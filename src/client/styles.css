@@ -126,21 +126,25 @@ html[data-theme='dark'] { color-scheme: dark; }
     @apply inline-grid size-4 place-items-center rounded-full bg-foreground text-[10px] leading-none font-semibold text-background;
   }
 
-  .briefing {
-    @apply max-w-prose break-words text-sm leading-relaxed;
+  .markdown-preview { @apply min-w-0 break-words text-sm leading-relaxed; }
+  .markdown-preview > :not(.markdown-wide, :has(.markdown-wide)),
+  .markdown-preview :is(blockquote, li) > :is(p, pre, ul, ol):not(:has(.markdown-wide)) {
+    max-inline-size: min(100%, var(--markdown-text-width, 80ch));
   }
 
-  .briefing :is(h1, h2, h3, h4, h5, h6) {
-    @apply mt-5 mb-2 font-semibold;
+  .markdown-preview :is(h1, h2, h3, h4, h5, h6) { @apply mt-5 mb-2 font-semibold; }
+  .markdown-preview h1 { @apply text-2xl; }
+  .markdown-preview h2 { @apply text-lg; }
+  .markdown-preview :is(p, ul, ol, pre, blockquote) { @apply mb-3; }
+  .markdown-preview ul { @apply list-disc pl-5; }
+  .markdown-preview ol { @apply list-decimal pl-5; }
+  .markdown-wide { @apply mb-3 w-full overflow-x-auto; }
+  .markdown-preview table { @apply w-full border-collapse text-left; }
+  .markdown-preview .review-mark, .monaco-editor .review-mark {
+    background-color: color-mix(in srgb, #eab308 22%, transparent);
   }
-
-  .briefing h1 { @apply text-2xl; }
-  .briefing h2 { @apply text-lg; }
-  .briefing :is(p, ul, ol, pre, blockquote) { @apply mb-3; }
-  .briefing ul { @apply list-disc pl-5; }
-  .briefing ol { @apply list-decimal pl-5; }
-  .briefing table { @apply mb-3 w-full border-collapse text-left; }
-  .briefing :is(th, td) { @apply border border-border px-2 py-1; }
-  .briefing pre { @apply overflow-auto rounded-md bg-muted p-3; }
-  .briefing blockquote { @apply border-l border-border pl-3 text-muted-foreground; }
+  .markdown-preview :is(th, td) { @apply border border-border px-2 py-1; }
+  .markdown-diagram { @apply h-auto max-w-none bg-white; }
+  .markdown-preview pre { @apply overflow-auto rounded-md bg-muted p-3; }
+  .markdown-preview blockquote { @apply border-l border-border pl-3 text-muted-foreground; }
 }

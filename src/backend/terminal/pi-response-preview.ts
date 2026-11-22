@@ -1,0 +1,143 @@
+import { rmdirSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { dirname } from 'node:path';
+
+type Message = { role: string; content?: { type: string; text?: string }[] };
+type Entry = { type: string; id: string; message?: Message; customType?: string; data?: { entryId?: string } };
+type Session = { getSessionId(): string; getEntry(id: string): Entry | undefined; getBranch(): Entry[] };
+type Context = {
+  sessionManager: Session;
+  hasUI: boolean;
+  ui: {
+    getEditorText(): string;
+    pasteToEditor(text: string): void;
+    setEditorText(text: string): void;
+    setStatus(key: string, text: string | undefined): void;
+  };
+};
+type Turn = { messageEntryId: string; message: Message; entries: unknown[] };
+type Pi = {
+  on(name: 'session_start' | 'session_tree', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
+  on(name: 'session_shutdown', handler: (event: { reason: string }) => void | Promise<void>): void;
+  on(name: 'turn_end', handler: (event: Turn) => { entries: unknown[] } | undefined): void;
+  registerMarkdownTransformer(transform: (markdown: string, info: { messageId?: string; isStreaming: boolean }) => string, options: { messageTypes: string[] }): void;
+  registerEntryRenderer(type: string, render: (entry: Entry) => { render(width: number): string[]; invalidate(): void } | undefined): void;
+};
+
+const card = 'workspace-response-link';
+const title = 'Open in Workspace';
+const buttonLabel = `[ ${title} ]`;
+const validId = (value: unknown): value is string => typeof value === 'string' && value.length <= 128 && value.length > 0 && !/[^a-zA-Z0-9_.-]/.test(value);
+const url = (sessionId: string, entryId: string) => `workspace-pi://response/${sessionId}/${entryId}`;
+const blocks = (message: Message) => Array.isArray(message.content) ? message.content.flatMap((block) => block.type === 'text' && typeof block.text === 'string' && block.text.trim() ? [block.text] : []) : [];
+
+export function appendToDraft(draft: string, text: string): string {
+  const separator = draft.slice(draft.lastIndexOf('\n') + 1).trim() ? '\n' : '';
+  return `${draft}${separator}${text.replace(/\n+$/, '')}\n`;
+}
+
+export default function installResponsePreview(pi: Pi): void {
+  const socketPath = process.env.WORKSPACE_PI_PREVIEW_SOCKET;
+  if (!socketPath || !process.stdout.isTTY) return;
+  let session: Session | undefined;
+  let insertDraft: ((text: string, append: boolean) => boolean) | undefined;
+  let listening = false;
+  let linked = new Set<string>();
+
+  function updateLinks() {
+    linked = new Set(session?.getBranch().flatMap((entry) => entry.type === 'custom' && entry.customType === card && validId(entry.data?.entryId) ? [entry.data.entryId] : []));
+  }
+
+  function link(entryId: string): string | undefined {
+    const sessionId = session?.getSessionId();
+    if (validId(sessionId) && validId(entryId)) return url(sessionId, entryId);
+  }
+
+  const server = createServer((socket) => {
+    socket.setTimeout(2000, () => socket.destroy());
+    socket.on('error', () => socket.destroy());
+    let input = '';
+    socket.setEncoding('utf8');
+    function read(data: string) {
+      input += data;
+      if (input.length > 128 * 1024) { socket.destroy(); return; }
+      if (!input.endsWith('\n')) return;
+      socket.off('data', read);
+      try {
+        const request = JSON.parse(input);
+        if (request?.command === 'insert-draft' || request?.command === 'append-draft') {
+          const text: unknown = request.text;
+          const valid = typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 48 * 1024 && !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text);
+          if (!valid) socket.end('{"error":"invalid-text"}');
+          else socket.end(JSON.stringify(insertDraft?.(text, request.command === 'append-draft') ? { inserted: true } : { error: 'draft-unavailable' }));
+          return;
+        }
+        const entry = session && request?.sessionId === session.getSessionId() && validId(request.entryId) ? session.getEntry(request.entryId) : null;
+        const markdown = entry?.type === 'message' && entry.message?.role === 'assistant' ? blocks(entry.message).join('\n\n') : '';
+        socket.end(JSON.stringify(markdown ? Buffer.byteLength(markdown) <= 512 * 1024 ? { markdown } : { error: 'too-large' } : { error: 'not-found' }));
+      } catch { socket.end('{"error":"not-found"}'); }
+    }
+    socket.on('data', read);
+  });
+  server.unref();
+  server.on('error', () => { listening = false; });
+
+  pi.on('session_start', async (_event, ctx) => {
+    if (!ctx.hasUI) return;
+    session = ctx.sessionManager;
+    insertDraft = (text, append) => {
+      try {
+        const before = ctx.ui.getEditorText();
+        if (append) {
+          // Pi places the cursor at the end of the new draft, including its final blank line.
+          ctx.ui.setEditorText(appendToDraft(before, text));
+          ctx.ui.setStatus('workspace-draft', undefined);
+        } else ctx.ui.pasteToEditor(before ? `\n\n${text}\n\n` : text);
+        return ctx.ui.getEditorText() !== before;
+      } catch { return false; }
+    };
+    updateLinks();
+    await new Promise<void>((resolve) => {
+      server.once('error', resolve);
+      server.listen(socketPath, () => { server.off('error', resolve); listening = true; resolve(); });
+    });
+  });
+  pi.on('session_shutdown', async ({ reason }) => {
+    session = undefined;
+    insertDraft = undefined;
+    if (!listening) return;
+    listening = false;
+    await new Promise<void>((resolve) => { server.close(() => resolve()); });
+    if (reason === 'quit') {
+      try { rmdirSync(dirname(socketPath)); } catch { /* The directory may already have been removed. */ }
+    }
+  });
+  pi.on('session_tree', updateLinks);
+
+  pi.registerMarkdownTransformer((markdown, { messageId, isStreaming }) => {
+    // Older conversations have no stored card. Decorate their transcript on read, without migrating it.
+    const href = !isStreaming && messageId && !linked.has(messageId) && link(messageId);
+    return href ? `${markdown}\n\n[${buttonLabel}](${href})` : markdown;
+  }, { messageTypes: ['assistant'] });
+
+  pi.on('turn_end', ({ messageEntryId, message, entries }) => {
+    // Pi's live Markdown renderer has no message ID; the turn boundary can reference the actual saved entry.
+    if (!link(messageEntryId) || message.role !== 'assistant' || !blocks(message).length) return;
+    linked.add(messageEntryId);
+    return { entries: [...entries, { type: 'custom', customType: card, data: { entryId: messageEntryId } }] };
+  });
+
+  pi.registerEntryRenderer(card, (entry) => {
+    const entryId = entry.data?.entryId;
+    if (validId(entryId)) return {
+      render(width) {
+        // Pi rebuilds the transcript before emitting session_start on /reload.
+        const href = link(entryId);
+        const label = width > buttonLabel.length ? buttonLabel : '[ Open ]';
+        if (!href || width <= label.length) return [];
+        return [` \x1b]8;;${href}\x1b\\${label}\x1b]8;;\x1b\\`];
+      },
+      invalidate() {},
+    };
+  });
+}

@@ -1,0 +1,38 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tagSettingsFromWorkspace } from '../shared/tag-colors';
+import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, type WorkspaceSettings } from '../shared/workspace-settings';
+
+export const workspaceSettingsPath = (root: string) => join(root, '.the-workspace', 'settings.json');
+
+function readNumber(app: Record<string, unknown>, key: string, fallback: number, min: number, max: number, errors: string[]): number | undefined {
+  const value = app[key];
+  if (value === undefined) return fallback;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max) return value;
+  errors.push(`app.${key} must be a number between ${min} and ${max}.`);
+}
+
+export async function readWorkspaceSettings(root: string): Promise<WorkspaceSettings> {
+  let settings;
+  try {
+    settings = JSON.parse(await readFile(workspaceSettingsPath(root), 'utf8'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { tagRules: [], piScrollSensitivity: defaultPiScrollSensitivity, markdownTextWidthCh: defaultMarkdownTextWidthCh };
+    throw error;
+  }
+  if (settings?.version !== 1) throw new Error('Unsupported workspace settings version.');
+
+  const result: WorkspaceSettings = { tagRules: [] };
+  try { result.tagRules = tagSettingsFromWorkspace(settings); }
+  catch (error) { result.tagError = error instanceof Error ? error.message : String(error); }
+
+  const app: unknown = settings.app === undefined ? {} : settings.app;
+  if (app === null || typeof app !== 'object' || Array.isArray(app)) {
+    return { ...result, appErrors: ['The app settings must be an object.'] };
+  }
+  const errors: string[] = [];
+  result.piScrollSensitivity = readNumber(app as Record<string, unknown>, 'piScrollSensitivity', defaultPiScrollSensitivity, 0.25, 20, errors);
+  result.markdownTextWidthCh = readNumber(app as Record<string, unknown>, 'markdownTextWidthCh', defaultMarkdownTextWidthCh, 20, 300, errors);
+  if (errors.length) result.appErrors = errors;
+  return result;
+}

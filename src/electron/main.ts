@@ -1,22 +1,22 @@
 import { app, BrowserWindow, dialog, ipcMain, Notification } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import { unwatchFile, watchFile } from 'node:fs';
-import { tagSettingsPath } from '../backend/tag-settings';
+import { workspaceSettingsPath } from '../backend/workspace-settings';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from '../backend/server';
-import { channels } from '../shared/desktop-api';
+import { channels, parsePiResponseLink } from '../shared/desktop-api';
 import type { OpenedWorkspace, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
 import { createOpenTabsStore } from './open-tabs';
 import { samplePerformance } from './performance';
 import { createLastWorkspaceStore } from './last-workspace';
-import questionExtension from '../backend/terminal/pi-question-status.ts?asset';
+import { installPiExtensions } from './pi-extensions';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
 if (hiddenTestWindow && process.platform === 'darwin') app.setActivationPolicy('prohibited');
 
-const server = createServer(undefined, { profile: app.getPath('userData'), questionExtension });
+let server: ReturnType<typeof createServer>;
 const rendererFile = join(__dirname, '../renderer/index.html');
 const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined;
 const rendererUrl = devUrl ? new URL(devUrl).href : pathToFileURL(rendererFile).href;
@@ -30,10 +30,10 @@ function activateWorkspace(root: string) {
   stopWatchingSettings?.();
   activeRoot = root;
   server.repositories.start(root);
-  const file = tagSettingsPath(root);
+  const file = workspaceSettingsPath(root);
   const changed = () => {
     if (activeRoot === root && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
-      window.webContents.send(channels.tagSettingsChanged);
+      window.webContents.send(channels.workspaceSettingsChanged);
     }
   };
   watchFile(file, { persistent: false, interval: 1000 }, changed);
@@ -105,7 +105,9 @@ function reportStartupError(error: unknown): void {
 }
 
 app.whenReady().then(async () => {
-  const lastWorkspace = createLastWorkspaceStore(join(app.getPath('userData'), 'last-workspace.json'));
+  const profile = app.getPath('userData');
+  server = createServer(undefined, { profile, ...await installPiExtensions(profile) });
+  const lastWorkspace = createLastWorkspaceStore(join(profile, 'last-workspace.json'));
   const tabs = createOpenTabsStore();
   let tabWrites = 0;
 
@@ -199,6 +201,21 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     return server.terminal.read(attachmentId(id));
   });
+  ipcMain.handle(channels.previewPiResponse, (event, id: unknown, href: unknown) => {
+    requireApplicationWindow(event);
+    const ref = typeof href === 'string' && parsePiResponseLink(href);
+    if (!ref) throw new Error('Invalid Pi response link.');
+    return server.previewPiResponse(attachmentId(id), ref);
+  });
+  for (const [channel, deliver] of [[channels.insertPiDraft, server.insertPiDraft], [channels.appendPiDraft, server.appendPiDraft]] as const) {
+    ipcMain.handle(channel, (event, root: unknown, taskId: unknown, text: unknown) => {
+      requireApplicationWindow(event);
+      if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || typeof text !== 'string' || text.length > 48 * 1024) {
+        throw new Error('Invalid Pi text request.');
+      }
+      return deliver(activeRoot, taskId, text);
+    });
+  }
   ipcMain.handle(channels.writeTerminal, (event, id: unknown, text: unknown) => {
     requireApplicationWindow(event);
     if (typeof text !== 'string' || text.length > 65_536) throw new Error('Invalid terminal input.');
@@ -235,10 +252,10 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     return samplePerformance(activeRoot ? server.getAgentPids(activeRoot) : []);
   });
-  ipcMain.handle(channels.tagSettings, (event, root: unknown) => {
+  ipcMain.handle(channels.workspaceSettings, (event, root: unknown) => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
-    return server.getTagSettings(activeRoot);
+    return server.getWorkspaceSettings(activeRoot);
   });
   ipcMain.handle(channels.agentActivity, (event, root: unknown) => {
     requireApplicationWindow(event);

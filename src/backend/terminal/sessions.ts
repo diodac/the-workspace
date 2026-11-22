@@ -1,14 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type { AgentActivity, TaskAgentActivity, TerminalProgram, TerminalSize } from '../../shared/desktop-api';
+import type { AgentActivity, PiResponseRef, TaskAgentActivity, TerminalProgram, TerminalSize } from '../../shared/desktop-api';
 import type { WorkspaceInventory, WorkspaceReader } from '../workspace-cli';
 import { trackCompletedTurn, watchAgent } from './activity';
 import { prepareLaunch } from './agent';
 import { HerdrConnection } from './herdr';
 import { TerminalStream } from './stream';
+import { allocatePiChannel, discardPiChannel, piChannelLabel, piSocket, readPiResponse } from './pi-channel';
 
 const sessionLabel = 'workspace-app-session';
+
+type OpenSession = { address: string; piChannel?: string };
 
 type LiveSession = { address: string; cwd: string; name: string; labels: Record<string, unknown> };
 
@@ -24,7 +27,7 @@ function insideTasks(tasksDir: string, cwd: string): boolean {
   return Boolean(subpath) && !isAbsolute(subpath) && subpath !== '..' && !subpath.startsWith(`..${sep}`);
 }
 
-export function createTerminalSessions(workspace: WorkspaceReader, profile: string, questionExtension: string | undefined, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string) => void) {
+export function createTerminalSessions(workspace: WorkspaceReader, profile: string, extensions: { questions?: string; preview?: string }, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string) => void) {
   type ObservedAgent = { coreId: string; address: string; pid?: number; activity: AgentActivity; stop: () => void };
   const agents = new Map<string, Map<string, ObservedAgent>>();
   let stopped = false;
@@ -47,8 +50,8 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
     }, (pid) => { entry.pid = pid; });
     onActivity(root);
   }
-  const opening = new Map<string, Promise<string>>();
-  const views = new Map<string, { stream: TerminalStream; peer: HerdrConnection; address: string }>();
+  const opening = new Map<string, Promise<OpenSession>>();
+  const views = new Map<string, OpenSession & { stream: TerminalStream; peer: HerdrConnection }>();
 
   function identity(root: string, taskId: string, cwd: string, program: TerminalProgram) {
     // Keep the recovery key in herdr, alongside the process it identifies. A unique live name
@@ -86,29 +89,39 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
     }
   }
 
-  async function open(peer: HerdrConnection, root: string, taskId: string, program: TerminalProgram, size: TerminalSize): Promise<string> {
+  async function taskDirectory(root: string, taskId: string): Promise<string> {
     const task = await workspace.readTask(root, taskId);
-    if (task.error || task.archived) throw new Error('This task cannot start a terminal.');
+    if (task.error || task.archived) throw new Error('This task cannot use a live terminal.');
     const tasksDir = await realpath(join(root, 'tasks'));
     const cwd = await realpath(task.directory);
     if (!insideTasks(tasksDir, cwd)) throw new Error('Task directory is outside this workspace.');
-    const { key, name } = identity(root, taskId, cwd, program);
-    const labels = { [sessionLabel]: key };
+    return cwd;
+  }
 
-    async function findLive(): Promise<string | undefined> {
-      const sessions = await listAppSessions(peer, labels);
-      return sessions.find((session) => session.name === name && session.cwd === cwd && session.labels[sessionLabel] === key)?.address;
-    }
+  async function findLive(peer: HerdrConnection, cwd: string, program: TerminalProgram, { key, name }: ReturnType<typeof identity>): Promise<OpenSession | undefined> {
+    const session = (await listAppSessions(peer, { [sessionLabel]: key }))
+      .find((candidate) => candidate.name === name && candidate.cwd === cwd && candidate.labels[sessionLabel] === key);
+    if (session) return { address: session.address, piChannel: program === 'pi' ? piSocket(session.labels[piChannelLabel]) : undefined };
+  }
 
-    const existing = await findLive();
+  async function open(peer: HerdrConnection, root: string, taskId: string, program: TerminalProgram, size: TerminalSize): Promise<OpenSession> {
+    const cwd = await taskDirectory(root, taskId);
+    const session = identity(root, taskId, cwd, program);
+    const labels: Record<string, string> = { [sessionLabel]: session.key };
+    const existing = await findLive(peer, cwd, program, session);
     if (existing) return existing;
-    const argv = await prepareLaunch(program, questionExtension);
+    const argv = await prepareLaunch(program, extensions.questions, extensions.preview);
+    const directory = program === 'pi' && extensions.preview ? await allocatePiChannel().catch(() => undefined) : undefined;
+    const piChannel = piSocket(directory);
+    if (directory) labels[piChannelLabel] = directory;
     try {
-      const result = await peer.call('terminal.run', { argv, cwd, size, labels, name, no_parent: true, no_notify: true });
+      const env = piChannel ? { WORKSPACE_PI_PREVIEW_SOCKET: piChannel, PI_HYPERLINKS: '1' } : undefined;
+      const result = await peer.call('terminal.run', { argv, cwd, size, labels, name: session.name, env, no_parent: true, no_notify: true });
       if (typeof result.address !== 'string') throw new Error('herdr-core did not return a terminal ID.');
-      return result.address;
+      return { address: result.address, piChannel };
     } catch (error) {
-      const concurrent = await findLive().catch(() => undefined);
+      const concurrent = await findLive(peer, cwd, program, session).catch(() => undefined);
+      if (directory && (!concurrent || concurrent.piChannel !== piChannel)) await discardPiChannel(directory);
       if (concurrent) return concurrent;
       throw error;
     }
@@ -147,16 +160,32 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
           session = open(peer, root, taskId, program, size).finally(() => opening.delete(key));
           opening.set(key, session);
         }
-        const address = await session;
+        const opened = await session;
+        const { address } = opened;
         const stream = await TerminalStream.attach(peer, address, size);
         if (program === 'pi') observe(root, taskId, peer.coreId, address);
         const id = randomUUID();
-        views.set(id, { stream, peer, address });
+        views.set(id, { stream, peer, ...opened });
         return id;
       } catch (error) {
         peer.close();
         throw error;
       }
+    },
+    async findPiChannel(root: string, taskId: string): Promise<string> {
+      const cwd = await taskDirectory(root, taskId);
+      const peer = await HerdrConnection.connect();
+      try {
+        const live = await findLive(peer, cwd, 'pi', identity(root, taskId, cwd, 'pi'));
+        if (!live) throw new Error('Open a Pi terminal for this task first.');
+        if (!live.piChannel) throw new Error('Start a new Pi session to load the Workspace extension.');
+        return live.piChannel;
+      } finally { peer.close(); }
+    },
+    async previewResponse(id: string, ref: PiResponseRef) {
+      const { piChannel } = view(id);
+      if (!piChannel) throw new Error('The Pi preview extension is unavailable in this terminal.');
+      return readPiResponse(piChannel, ref);
     },
     read: (id: string) => view(id).stream.next(),
     write: (id: string, text: string) => view(id).stream.write(text),

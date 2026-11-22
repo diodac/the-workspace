@@ -3,13 +3,15 @@ import * as monaco from 'monaco-editor/editor/editor.api';
 import 'monaco-editor/basic-languages/monaco.contribution';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import type { TextFile } from '../../shared/desktop-api';
+import type { OnReviewTarget, ReviewTarget } from '../ui/review';
 
 (globalThis as typeof globalThis & { MonacoEnvironment: { getWorker(): Worker } }).MonacoEnvironment = {
   getWorker: () => new EditorWorker(),
 };
 
-export default function CodePreview({ path, text }: TextFile) {
+export default function CodePreview({ path, text, onReviewTarget, markedTargets }: TextFile & { onReviewTarget?: OnReviewTarget; markedTargets?: readonly ReviewTarget[] }) {
   const host = useRef<HTMLDivElement>(null);
+  const mounted = useRef<{ model: monaco.editor.ITextModel; marks: monaco.editor.IEditorDecorationsCollection }>(null);
   useEffect(() => {
     const extension = /\.[^.\/]+$/.exec(path.toLowerCase())?.[0];
     const name = path.split('/').at(-1);
@@ -26,11 +28,36 @@ export default function CodePreview({ path, text }: TextFile) {
       minimap: { enabled: false }, links: false, contextmenu: false, scrollBeyondLastLine: false,
       fontSize: 13, editContext: false,
     });
+    mounted.current = { model, marks: editor.createDecorationsCollection() };
+    const selection = onReviewTarget && editor.onDidChangeCursorSelection(({ selection }) => {
+      const start = selection.getStartPosition();
+      const quote = model.getValueInRange(selection);
+      if (!quote.trim()) { onReviewTarget(undefined); return; }
+      onReviewTarget({ start: model.getOffsetAt(start), end: model.getOffsetAt(selection.getEndPosition()), quote }, () => {
+        const position = editor.getScrolledVisiblePosition(start);
+        const rect = editor.getDomNode()?.getBoundingClientRect();
+        if (!position || !rect || position.top < 0 || position.top >= rect.height) return;
+        const top = rect.top + position.top;
+        return { left: rect.left + position.left, top, bottom: top + position.height };
+      });
+    });
     const update = () => monaco.editor.setTheme(theme());
     const observer = new MutationObserver(update);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     scheme.addEventListener('change', update);
-    return () => { observer.disconnect(); scheme.removeEventListener('change', update); editor.dispose(); model.dispose(); };
-  }, [path, text]);
+    return () => {
+      mounted.current = null;
+      selection?.dispose(); observer.disconnect(); scheme.removeEventListener('change', update); editor.dispose(); model.dispose();
+    };
+  }, [path, text, onReviewTarget]);
+  useEffect(() => {
+    const current = mounted.current;
+    if (!current) return;
+    const { model, marks } = current;
+    marks.set((markedTargets ?? []).map(({ start, end }) => ({
+      range: monaco.Range.fromPositions(model.getPositionAt(start), model.getPositionAt(end)),
+      options: { className: 'review-mark' },
+    })));
+  }, [markedTargets, path, text, onReviewTarget]);
   return <div className="min-h-0 min-w-0 flex-1" ref={host} />;
 }

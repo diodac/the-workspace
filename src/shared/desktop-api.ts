@@ -1,5 +1,5 @@
 import type { PerformanceSample, RepositoryStatus } from './runtime-status';
-import type { TagColorRule } from './tag-colors';
+import type { WorkspaceSettings } from './workspace-settings';
 
 export type BackendStatus = { state: 'ready' };
 
@@ -25,9 +25,16 @@ export type TaskAgentActivity = { taskId: string; activity: AgentActivity };
 export type TerminalProgram = 'pi' | 'shell';
 export type TerminalSize = { cols: number; rows: number };
 export type TerminalOutput = { bytes: Uint8Array } | { closed: string };
+export type PiResponseRef = { sessionId: string; entryId: string };
+
+export function parsePiResponseLink(href: string): PiResponseRef | undefined {
+  const match = /^workspace-pi:\/\/response\/([a-zA-Z0-9_.-]{1,128})\/([a-zA-Z0-9_.-]{1,128})$/.exec(href);
+  if (match?.[0] === href) return { sessionId: match[1], entryId: match[2] };
+}
 export interface TerminalApi {
   attachTerminal(root: string, taskId: string, program: TerminalProgram, size: TerminalSize): Promise<string>;
   readTerminal(id: string): Promise<TerminalOutput>;
+  previewPiResponse(id: string, href: string): Promise<string>;
   writeTerminal(id: string, text: string): Promise<void>;
   resizeTerminal(id: string, size: TerminalSize): Promise<void>;
   detachTerminal(id: string): Promise<void>;
@@ -35,6 +42,8 @@ export interface TerminalApi {
 }
 
 export interface DesktopApi extends WorkspaceOperations, TerminalApi {
+  insertPiDraft(root: string, taskId: string, text: string): Promise<void>;
+  appendPiDraft(root: string, taskId: string, text: string): Promise<void>;
   getBackendStatus(): Promise<BackendStatus>;
   chooseWorkspace(): Promise<OpenedWorkspace | null>;
   restoreWorkspace(): Promise<OpenedWorkspace | null>;
@@ -43,8 +52,8 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   refreshRepositories(root: string): Promise<void>;
   onRepositoryStatusChanged(listener: (status: RepositoryStatus) => void): () => void;
   samplePerformance(): Promise<PerformanceSample>;
-  getTagSettings(root: string): Promise<TagColorRule[]>;
-  onTagSettingsChanged(listener: () => void): () => void;
+  getWorkspaceSettings(root: string): Promise<WorkspaceSettings>;
+  onWorkspaceSettingsChanged(listener: () => void): () => void;
   getAgentActivity(root: string): Promise<TaskAgentActivity[]>;
   onAgentActivityChanged(listener: () => void): () => void;
 }
@@ -59,6 +68,9 @@ export const channels = {
   readFile: 'workspace:read-file',
   attachTerminal: 'terminal:attach',
   readTerminal: 'terminal:read',
+  previewPiResponse: 'pi:preview-response',
+  insertPiDraft: 'pi:insert-draft',
+  appendPiDraft: 'pi:append-draft',
   writeTerminal: 'terminal:write',
   resizeTerminal: 'terminal:resize',
   detachTerminal: 'terminal:detach',
@@ -67,8 +79,8 @@ export const channels = {
   repositoryRefresh: 'repositories:refresh',
   repositoryChanged: 'repositories:changed',
   performanceSample: 'performance:sample',
-  tagSettings: 'workspace:tag-settings',
-  tagSettingsChanged: 'workspace:tag-settings-changed',
+  workspaceSettings: 'workspace:settings',
+  workspaceSettingsChanged: 'workspace:settings-changed',
   agentActivity: 'agent:activity',
   agentActivityChanged: 'agent:activity-changed',
 } as const;

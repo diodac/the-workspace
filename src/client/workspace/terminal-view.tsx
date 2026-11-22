@@ -1,13 +1,23 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
-import { Plug, Square } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Plug, Power } from 'lucide-react';
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react';
 import { ZoneHeader, ZoneIconButton } from '../layout/zone-layout';
+import { parsePiResponseLink } from '../../shared/desktop-api';
 import type { TerminalProgram, TerminalSize } from '../../shared/desktop-api';
 import { displayError } from './display-error';
 import '@xterm/xterm/css/xterm.css';
 
-export function TerminalView({ root, taskId, program, controls }: { root: string; taskId: string; program: TerminalProgram; controls: ReactNode }) {
+export function TerminalView({ root, taskId, program, controls, piScrollSensitivity, onOpenResponse, focusWhenAttached, onFocusHandled }: {
+  root: string; taskId: string; program: TerminalProgram; controls: ReactNode; piScrollSensitivity: number;
+  onOpenResponse(href: string, markdown: string): void;
+  focusWhenAttached: boolean;
+  onFocusHandled(): void;
+}) {
+  const openResponse = useEffectEvent(onOpenResponse);
+  const focusHandled = useEffectEvent(onFocusHandled);
+  const getPiScrollSensitivity = useEffectEvent(() => piScrollSensitivity);
+  const currentTerminal = useRef<Terminal | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -19,7 +29,30 @@ export function TerminalView({ root, taskId, program, controls }: { root: string
     const api = window.workspace;
     let active = true;
     let id: string | null = null;
-    const terminal = new Terminal({ cursorBlink: true, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace' });
+    let previewRequest = 0;
+    const terminal = new Terminal({
+      cursorBlink: true, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace',
+      // Compensate for xterm damping small trackpad deltas in mouse-reporting mode.
+      scrollSensitivity: program === 'pi' ? getPiScrollSensitivity() : 1,
+      linkHandler: {
+        allowNonHttpProtocols: true,
+        activate(event, href) {
+          if (program !== 'pi' || !id || !event.isTrusted || !parsePiResponseLink(href)) return;
+          event.preventDefault();
+          const attachment = id;
+          const request = ++previewRequest;
+          void api.previewPiResponse(attachment, href).then((markdown) => {
+            if (active && id === attachment && request === previewRequest) {
+              setState({ kind: 'attached' });
+              openResponse(href, markdown);
+            }
+          }, (error: unknown) => {
+            if (active && id === attachment && request === previewRequest) setState({ kind: 'attached', message: displayError(error) });
+          });
+        },
+      },
+    });
+    currentTerminal.current = terminal;
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(element);
@@ -102,9 +135,24 @@ export function TerminalView({ root, taskId, program, controls }: { root: string
       themeWatcher.disconnect();
       scheme.removeEventListener('change', applyTheme);
       input.dispose();
+      currentTerminal.current = null;
       terminal.dispose();
     };
   }, [root, taskId, program, attempt]);
+
+  useEffect(() => {
+    // Change the active instance without disposing xterm or reconnecting the PTY.
+    if (program === 'pi' && currentTerminal.current) currentTerminal.current.options.scrollSensitivity = piScrollSensitivity;
+  }, [program, piScrollSensitivity]);
+
+  useEffect(() => {
+    if (!focusWhenAttached || state.kind !== 'attached') return;
+    const frame = requestAnimationFrame(() => {
+      currentTerminal.current?.textarea?.focus({ preventScroll: true });
+      focusHandled();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusWhenAttached, state.kind]);
 
   async function end() {
     const attachment = current.current;
@@ -123,7 +171,7 @@ export function TerminalView({ root, taskId, program, controls }: { root: string
         <span className="min-w-0 truncate" title={state.message ?? taskId}>{state.message ?? taskId}</span>
       </>} actions={<>
         {state.kind === 'closed' && <ZoneIconButton label="Reconnect" onClick={() => { setState({ kind: 'connecting' }); setAttempt(attempt + 1); }}><Plug /></ZoneIconButton>}
-        {state.kind === 'attached' && <ZoneIconButton label="End session" disabled={ending} onClick={() => void end()}><Square /></ZoneIconButton>}
+        {state.kind === 'attached' && <ZoneIconButton label="End session" disabled={ending} onClick={() => void end()}><Power /></ZoneIconButton>}
       </>} />
       <div ref={host} className="min-h-0 flex-1 overflow-hidden p-1" />
     </div>

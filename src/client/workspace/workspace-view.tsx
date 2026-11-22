@@ -1,12 +1,13 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import { Pin, PinOff, Search } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { DragEvent, ReactNode } from 'react';
+import type { CSSProperties, DragEvent, ReactNode } from 'react';
 import type { OpenedWorkspace, TaskSummary } from '../../shared/desktop-api';
 import { AgentIndicators, useAgentActivity } from './agent-indicators';
 import { useSeenActivity } from './seen-activity';
 import { TaskScreen } from './task-screen';
-import { TaskTags, useTagRules } from './task-tags';
+import { TaskTags } from './task-tags';
+import { useWorkspaceSettings } from './use-workspace-settings';
 
 const dashboard = 'dashboard';
 const taskTab = (id: string) => `task:${id}`;
@@ -76,7 +77,7 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
   const dashboardTab = useRef<HTMLButtonElement>(null);
   const reportedActivity = useAgentActivity(catalog?.root);
   const activities = useSeenActivity(reportedActivity, opened.find((task) => taskTab(task.id) === selected)?.id);
-  const tagSettings = useTagRules(catalog?.root);
+  const settings = useWorkspaceSettings(catalog?.root);
 
   function selectTab(tab: string) {
     setSelected(tab);
@@ -119,7 +120,7 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
   }
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col">
+    <main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
       <Tabs.Root value={selected} onValueChange={selectTab} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
         <header className={`window-titlebar ${inMacTitleBar ? 'window-titlebar-mac' : ''}`}>
           <Tabs.List ref={tabList} aria-label="Workspace screens" className="screen-tabs">
@@ -173,7 +174,9 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
             </div>
             {dashboardActions}
           </div>
-          {tagSettings.error && <p role="status" className="mt-3 text-xs text-muted-foreground">Could not load tag styles: {tagSettings.error}</p>}
+          {settings.fileError && <p role="status" className="mt-3 text-xs text-muted-foreground">Could not load workspace settings: {settings.fileError}</p>}
+          {settings.tagError && <p role="status" className="mt-3 text-xs text-muted-foreground">Could not load tag styles: {settings.tagError}</p>}
+          {settings.appErrors?.map((error) => <p key={error} role="status" className="mt-3 text-xs text-muted-foreground">{error}</p>)}
           {tabsWarning && <p role="status" className="mt-3 text-xs text-muted-foreground">{tabsWarning}</p>}
           {dashboardError && <p role="alert" className="mt-3 text-sm">{dashboardError}</p>}
           {!catalog ? (
@@ -200,7 +203,7 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
                         <span className="block px-3 py-2.5 pr-10 font-semibold [overflow-wrap:anywhere]">{task.title || task.id}</span>
                         {(task.tags.length > 0 || task.archived || activities.has(task.id)) && <span className="task-card-tags">
                           {task.archived && <span className="task-tag">Archived</span>}
-                          <TaskTags tags={task.tags} rules={tagSettings.rules} />
+                          <TaskTags tags={task.tags} rules={settings.tagRules} />
                           {activities.has(task.id) && <AgentIndicators activity={activities.get(task.id)!} />}
                         </span>}
                       </button>
@@ -219,7 +222,7 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
         </Tabs.Content>
         {catalog && opened.map((task) => (
           <Tabs.Content key={task.id} value={taskTab(task.id)} forceMount className="flex min-h-0 flex-1 p-2 data-[state=inactive]:hidden">
-            {visited.has(taskTab(task.id)) && <TaskScreen root={catalog.root} task={task} active={selected === taskTab(task.id)} />}
+            {visited.has(taskTab(task.id)) && <TaskScreen root={catalog.root} task={task} active={selected === taskTab(task.id)} piScrollSensitivity={settings.piScrollSensitivity} />}
           </Tabs.Content>
         ))}
       </Tabs.Root>

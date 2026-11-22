@@ -12,6 +12,9 @@ const api: DesktopApi = {
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
   attachTerminal: (root, task, program, size) => ipcRenderer.invoke(channels.attachTerminal, root, task, program, size),
   readTerminal: (id) => ipcRenderer.invoke(channels.readTerminal, id),
+  previewPiResponse: (id, href) => ipcRenderer.invoke(channels.previewPiResponse, id, href),
+  insertPiDraft: (root, taskId, text) => ipcRenderer.invoke(channels.insertPiDraft, root, taskId, text),
+  appendPiDraft: (root, taskId, text) => ipcRenderer.invoke(channels.appendPiDraft, root, taskId, text),
   writeTerminal: (id, text) => ipcRenderer.invoke(channels.writeTerminal, id, text),
   resizeTerminal: (id, size) => ipcRenderer.invoke(channels.resizeTerminal, id, size),
   detachTerminal: (id) => ipcRenderer.invoke(channels.detachTerminal, id),
@@ -24,11 +27,11 @@ const api: DesktopApi = {
     return () => { ipcRenderer.removeListener(channels.repositoryChanged, changed); };
   },
   samplePerformance: () => ipcRenderer.invoke(channels.performanceSample),
-  getTagSettings: (root) => ipcRenderer.invoke(channels.tagSettings, root),
-  onTagSettingsChanged: (listener) => {
+  getWorkspaceSettings: (root) => ipcRenderer.invoke(channels.workspaceSettings, root),
+  onWorkspaceSettingsChanged: (listener) => {
     const changed = () => listener();
-    ipcRenderer.on(channels.tagSettingsChanged, changed);
-    return () => { ipcRenderer.removeListener(channels.tagSettingsChanged, changed); };
+    ipcRenderer.on(channels.workspaceSettingsChanged, changed);
+    return () => { ipcRenderer.removeListener(channels.workspaceSettingsChanged, changed); };
   },
   getAgentActivity: (root) => ipcRenderer.invoke(channels.agentActivity, root),
   onAgentActivityChanged: (listener) => {

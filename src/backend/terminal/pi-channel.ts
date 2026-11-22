@@ -1,0 +1,70 @@
+import { lstat, mkdtemp, rmdir } from 'node:fs/promises';
+import { createConnection } from 'node:net';
+import { dirname, join } from 'node:path';
+import type { PiResponseRef } from '../../shared/desktop-api';
+
+// Keep the label and socket naming compatible with running sessions.
+export const piChannelLabel = 'workspace-pi-preview';
+const directoryPrefix = 'workspace-pi-';
+const maxTextBytes = 48 * 1024;
+type PiTextCommand = 'insert-draft' | 'append-draft';
+
+export function piSocket(directory: unknown): string | undefined {
+  return typeof directory === 'string' && /^workspace-pi-[a-zA-Z0-9]{6}$/.test(directory) ? join('/tmp', directory, 'pi.sock') : undefined;
+}
+
+export async function allocatePiChannel(): Promise<string | undefined> {
+  if (process.platform === 'win32') return;
+  return (await mkdtemp(join('/tmp', directoryPrefix))).slice('/tmp/'.length);
+}
+
+export async function discardPiChannel(directory: string): Promise<void> {
+  await rmdir(join('/tmp', directory)).catch(() => {});
+}
+
+async function request(path: string, input: PiResponseRef | { command: PiTextCommand; text: string }, maxReplyBytes: number) {
+  const folder = await lstat(dirname(path)).catch(() => null);
+  const endpoint = await lstat(path).catch(() => null);
+  if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.() || !endpoint?.isSocket()) {
+    throw new Error('The Workspace extension is unavailable in this Pi session.');
+  }
+  return new Promise<{ markdown?: unknown; inserted?: unknown; error?: unknown } | null>((resolve, reject) => {
+    const socket = createConnection(path);
+    const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
+    socket.setTimeout(2000, () => fail('Pi did not acknowledge the request. Check the session before retrying.'));
+    socket.on('error', () => fail('Could not connect to the Workspace extension in Pi.'));
+    socket.once('connect', () => { socket.write(`${JSON.stringify(input)}\n`); });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    socket.on('data', (chunk: Buffer) => {
+      size += chunk.byteLength;
+      if (size > maxReplyBytes) { fail('The reply from Pi is too large.'); return; }
+      chunks.push(chunk);
+    });
+    socket.on('end', () => {
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { fail('Invalid response from the Workspace extension in Pi.'); }
+    });
+  });
+}
+
+export async function readPiResponse(path: string, ref: PiResponseRef): Promise<string> {
+  const reply = await request(path, ref, 3 * 1024 * 1024);
+  if (typeof reply?.markdown === 'string') return reply.markdown;
+  if (reply?.error === 'too-large') throw new Error('The Pi response is too large to preview.');
+  throw new Error('This response is not available in the current Pi conversation.');
+}
+
+async function deliverPiText(path: string, text: string, command: PiTextCommand): Promise<void> {
+  const normalized = text.replace(/\r\n?/g, '\n');
+  if (!normalized.trim() || Buffer.byteLength(normalized) > maxTextBytes || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(normalized)) {
+    throw new Error('Text is empty, contains control characters, or exceeds 48 KiB.');
+  }
+  const reply = await request(path, { command, text: normalized }, 1024);
+  if (reply?.inserted === true) return;
+  if (reply?.error === 'draft-unavailable') throw new Error('Pi could not insert the text in its current editor.');
+  throw new Error('This Pi session does not support that action. Reload its Workspace extension or start a new Pi session.');
+}
+
+export const insertPiDraft = (path: string, text: string) => deliverPiText(path, text, 'insert-draft');
+export const appendPiDraft = (path: string, text: string) => deliverPiText(path, text, 'append-draft');

@@ -1,15 +1,50 @@
-import { Columns2, Rows2, X } from 'lucide-react';
+import { Columns2, Maximize, Minimize, Rows2, X } from 'lucide-react';
 import { useRef } from 'react';
-import type { PointerEvent, ReactNode } from 'react';
+import type { CSSProperties, PointerEvent, ReactNode } from 'react';
 import type { SplitDirection, ZoneTree } from './zone-tree';
 
 interface ZoneLayoutProps<Module> {
   tree: ZoneTree<Module>;
+  maximizedZone: string | undefined;
+  onToggleMaximize(id: string): void;
   onSplit(id: string, direction: SplitDirection): void;
   onResize(id: string, ratio: number): void;
   onClose(id: string): void;
-  renderModule(module: Module, controls: ReactNode): ReactNode;
+  renderModule(module: Module, controls: ReactNode, id: string): ReactNode;
   renderEmpty(id: string): ReactNode;
+}
+
+type Length = { fraction: number; px: number };
+type Span = { start: Length; size: Length };
+type Bounds = { x: Span; y: Span };
+type Placement<Module> =
+  | { node: Extract<ZoneTree<Module>, { kind: 'zone' }>; bounds: Bounds; kind: 'zone' }
+  | { node: Extract<ZoneTree<Module>, { kind: 'split' }>; bounds: Bounds; available: Length; kind: 'split' };
+
+const dividerSize = 8;
+const full: Span = { start: { fraction: 0, px: 0 }, size: { fraction: 1, px: 0 } };
+const add = (a: Length, b: Length): Length => ({ fraction: a.fraction + b.fraction, px: a.px + b.px });
+const scale = (length: Length, ratio: number): Length => ({ fraction: length.fraction * ratio, px: length.px * ratio });
+const cssLength = ({ fraction, px }: Length) => `calc(${fraction * 100}% ${px < 0 ? '-' : '+'} ${Math.abs(px)}px)`;
+
+function position({ x, y }: Bounds): CSSProperties {
+  return { left: cssLength(x.start), top: cssLength(y.start), width: cssLength(x.size), height: cssLength(y.size) };
+}
+
+function* place<Module>(node: ZoneTree<Module>, bounds: Bounds): Generator<Placement<Module>> {
+  if (node.kind === 'zone') {
+    yield { kind: 'zone', node, bounds };
+    return;
+  }
+  const axis = node.direction === 'side-by-side' ? 'x' : 'y';
+  const { start, size } = bounds[axis];
+  const available = { ...size, px: size.px - dividerSize };
+  const first = scale(available, node.ratio);
+  const divider = { fraction: 0, px: dividerSize };
+  const dividerStart = add(start, first);
+  yield* place(node.first, { ...bounds, [axis]: { start, size: first } });
+  yield { kind: 'split', node, bounds: { ...bounds, [axis]: { start: dividerStart, size: divider } }, available };
+  yield* place(node.second, { ...bounds, [axis]: { start: add(dividerStart, divider), size: scale(available, 1 - node.ratio) } });
 }
 
 export function ZoneHeader({ title, detail, actions, controls }: { title: string; detail?: ReactNode; actions?: ReactNode; controls: ReactNode }) {
@@ -26,54 +61,75 @@ export function ZoneIconButton({ label, children, onClick, disabled }: { label: 
   return <button type="button" aria-label={label} title={label} className="zone-icon-button" onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
-export function ZoneLayout<Module>(props: ZoneLayoutProps<Module>) {
-  const { tree, onSplit, onResize, onClose, renderModule, renderEmpty } = props;
+function ZoneDivider({ direction, ratio, bounds, available, onResize }: {
+  direction: SplitDirection;
+  ratio: number;
+  bounds: Bounds;
+  available: Length;
+  onResize(ratio: number): void;
+}) {
   const drag = useRef<{ origin: number; ratio: number; size: number } | undefined>(undefined);
-  if (tree.kind === 'split') {
-    const columns = tree.direction === 'side-by-side';
-    const tracks = `minmax(0, ${tree.ratio}fr) 8px minmax(0, ${1 - tree.ratio}fr)`;
-    const axis = (event: PointerEvent) => columns ? event.clientX : event.clientY;
-    return (
-      <div className="grid min-h-0 min-w-0 flex-1" style={columns ? { gridTemplateColumns: tracks, gridTemplateRows: 'minmax(0, 1fr)' } : { gridTemplateRows: tracks, gridTemplateColumns: 'minmax(0, 1fr)' }}>
-        <ZoneLayout {...props} tree={tree.first} />
-        <div role="separator" aria-label="Resize zones" aria-orientation={columns ? 'vertical' : 'horizontal'}
-          aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(tree.ratio * 100)} tabIndex={0}
-          className={`zone-divider ${columns ? 'zone-divider-columns' : 'zone-divider-rows'}`}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !event.isPrimary) return;
-            const bounds = event.currentTarget.parentElement!.getBoundingClientRect();
-            drag.current = { origin: axis(event), ratio: tree.ratio, size: (columns ? bounds.width : bounds.height) - 8 };
-            event.currentTarget.setPointerCapture(event.pointerId);
-            event.preventDefault();
-          }}
-          onPointerMove={(event) => {
-            const start = drag.current;
-            if (start && start.size > 0 && event.currentTarget.hasPointerCapture(event.pointerId)) {
-              onResize(tree.id, start.ratio + (axis(event) - start.origin) / start.size);
-            }
-          }}
-          onLostPointerCapture={() => { drag.current = undefined; }}
-          onDoubleClick={() => onResize(tree.id, 0.5)}
-          onKeyDown={(event) => {
-            const [less, more] = columns ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
-            const ratio = event.key === less ? tree.ratio - 0.05 : event.key === more ? tree.ratio + 0.05
-              : event.key === 'Home' ? 0.15 : event.key === 'End' ? 0.85 : undefined;
-            if (ratio === undefined) return;
-            event.preventDefault();
-            onResize(tree.id, ratio);
-          }}
-        />
-        <ZoneLayout {...props} tree={tree.second} />
-      </div>
-    );
-  }
+  const columns = direction === 'side-by-side';
+  const axis = (event: PointerEvent) => columns ? event.clientX : event.clientY;
+  return <div role="separator" aria-label="Resize zones" aria-orientation={columns ? 'vertical' : 'horizontal'}
+    aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(ratio * 100)} tabIndex={0}
+    className={`absolute zone-divider ${columns ? 'zone-divider-columns' : 'zone-divider-rows'}`}
+    style={position(bounds)}
+    onPointerDown={(event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const container = event.currentTarget.parentElement!.getBoundingClientRect();
+      const size = (columns ? container.width : container.height) * available.fraction + available.px;
+      drag.current = { origin: axis(event), ratio, size };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    }}
+    onPointerMove={(event) => {
+      const start = drag.current;
+      if (start && start.size > 0 && event.currentTarget.hasPointerCapture(event.pointerId)) {
+        onResize(start.ratio + (axis(event) - start.origin) / start.size);
+      }
+    }}
+    onLostPointerCapture={() => { drag.current = undefined; }}
+    onDoubleClick={() => onResize(0.5)}
+    onKeyDown={(event) => {
+      const [less, more] = columns ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+      const next = event.key === less ? ratio - 0.05 : event.key === more ? ratio + 0.05
+        : event.key === 'Home' ? 0.15 : event.key === 'End' ? 0.85 : undefined;
+      if (next === undefined) return;
+      event.preventDefault();
+      onResize(next);
+    }}
+  />;
+}
 
-  const controls = <>
-    <ZoneIconButton label="Split side by side" onClick={() => onSplit(tree.id, 'side-by-side')}><Columns2 /></ZoneIconButton>
-    <ZoneIconButton label="Split top and bottom" onClick={() => onSplit(tree.id, 'top-and-bottom')}><Rows2 /></ZoneIconButton>
-    <ZoneIconButton label="Close zone" onClick={() => onClose(tree.id)}><X /></ZoneIconButton>
-  </>;
-  return <section aria-label="Zone" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
-    {tree.module === null ? <><ZoneHeader title="Empty zone" controls={controls} />{renderEmpty(tree.id)}</> : renderModule(tree.module, controls)}
-  </section>;
+export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
+  // Keep each zone mounted under the same React parent, even while hidden.
+  const fullBounds = { x: full, y: full };
+  return <div className="relative min-h-0 min-w-0 flex-1">
+    {Array.from(place(tree, fullBounds), (entry) => {
+      if (entry.kind === 'split') {
+        if (maximizedZone !== undefined) return null;
+        const { id, direction, ratio } = entry.node;
+        return <ZoneDivider key={`split:${id}`} direction={direction} ratio={ratio} bounds={entry.bounds}
+          available={entry.available} onResize={(next) => onResize(id, next)} />;
+      }
+      const { id, module } = entry.node;
+      const maximized = id === maximizedZone;
+      const hidden = maximizedZone !== undefined && !maximized;
+      const controls = <>
+        {module !== null && tree.kind === 'split' && (
+          <ZoneIconButton label={maximized ? 'Restore layout' : 'Maximize zone'} onClick={() => onToggleMaximize(id)}>
+            {maximized ? <Minimize /> : <Maximize />}
+          </ZoneIconButton>
+        )}
+        <ZoneIconButton label="Split side by side" disabled={maximized} onClick={() => onSplit(id, 'side-by-side')}><Columns2 /></ZoneIconButton>
+        <ZoneIconButton label="Split top and bottom" disabled={maximized} onClick={() => onSplit(id, 'top-and-bottom')}><Rows2 /></ZoneIconButton>
+        <ZoneIconButton label="Close zone" onClick={() => onClose(id)}><X /></ZoneIconButton>
+      </>;
+      return <section key={`zone:${id}`} aria-label="Zone" inert={hidden} style={position(maximized ? fullBounds : entry.bounds)}
+        className={`${hidden ? 'invisible ' : ''}absolute flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border focus-within:border-ring focus-within:ring-1 focus-within:ring-ring`}>
+        {module === null ? <><ZoneHeader title="Empty zone" controls={controls} />{renderEmpty(id)}</> : renderModule(module, controls, id)}
+      </section>;
+    })}
+  </div>;
 }
