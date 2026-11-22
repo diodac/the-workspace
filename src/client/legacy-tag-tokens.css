@@ -1,0 +1,46 @@
+/* Preserve the semantic color names supported by legacy workspace settings. */
+:root {
+  --background: var(--color-background);
+  --foreground: var(--color-foreground);
+  --card: var(--color-card);
+  --card-foreground: var(--color-card-foreground);
+  --popover: light-dark(oklch(1 0 0), oklch(0.205 0 0));
+  --popover-foreground: var(--color-foreground);
+  --primary: light-dark(oklch(0.205 0 0), oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0), oklch(0.205 0 0));
+  --secondary: var(--color-muted);
+  --secondary-foreground: var(--color-accent-foreground);
+  --muted: var(--color-muted);
+  --muted-foreground: var(--color-muted-foreground);
+  --accent: var(--color-accent);
+  --accent-foreground: var(--color-accent-foreground);
+  --destructive: light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --border: var(--color-border);
+  --input: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 15%));
+  --ring: var(--color-ring);
+  --sidebar: light-dark(oklch(0.97 0 0), oklch(0.205 0 0));
+  --sidebar-selected: light-dark(oklch(0.89 0 0), oklch(0.269 0 0));
+  --success: light-dark(#dcfce7, #052e16);
+  --success-foreground: light-dark(#14532d, #bbf7d0);
+  --success-border: light-dark(#86c9a0, #398451);
+  --warning: light-dark(#fef3c7, #451a03);
+  --warning-foreground: light-dark(#78350f, #fde68a);
+  --warning-border: light-dark(#d9ad49, #a66b2d);
+  --warning-indicator: light-dark(#b45309, #fbbf24);
+  --error: light-dark(#fee2e2, #450a0a);
+  --error-foreground: light-dark(#7f1d1d, #f87171);
+  --error-border: light-dark(#e9a0a0, #a54848);
+  --info: light-dark(#dbeafe, #172554);
+  --info-foreground: light-dark(#1e3a8a, #bfdbfe);
+  --info-border: light-dark(#93b8e8, #466fa9);
+  --attachment: var(--color-blue-500);
+  --attachment-foreground: light-dark(var(--color-blue-600), var(--color-blue-400));
+  --message-user: light-dark(#e5f1fc, #1b3c70);
+  --message-user-foreground: light-dark(#172f50, #f8fafc);
+  --message-user-border: light-dark(#c6dff3, #31558a);
+  --message-user-attachment: light-dark(#1e40af, #bfdbfe);
+  --message-user-attachment-text: #172f50;
+  --message-user-attachment-background: light-dark(#bfd6f1, #bfdbfe);
+  --message-user-attachment-border: light-dark(#8daed2, #93c5fd);
+  --message-user-attachment-hover: light-dark(#accbe9, #dbeafe);
+}

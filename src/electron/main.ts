@@ -1,11 +1,14 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
+import { unwatchFile, watchFile } from 'node:fs';
+import { tagSettingsPath } from '../backend/tag-settings';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from '../backend/server';
 import { channels } from '../shared/desktop-api';
 import type { TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
+import { samplePerformance } from './performance';
 import { createLastWorkspaceStore } from './last-workspace';
 import questionExtension from '../backend/terminal/pi-question-status.ts?asset';
 
@@ -15,6 +18,23 @@ const devUrl = !app.isPackaged ? process.env.ELECTRON_RENDERER_URL : undefined;
 const rendererUrl = devUrl ? new URL(devUrl).href : pathToFileURL(rendererFile).href;
 let window: BrowserWindow | null = null;
 let activeRoot: string | undefined;
+let stopWatchingSettings: (() => void) | undefined;
+
+function activateWorkspace(root: string) {
+  if (activeRoot === root) return;
+  detachTerminalViews();
+  stopWatchingSettings?.();
+  activeRoot = root;
+  server.repositories.start(root);
+  const file = tagSettingsPath(root);
+  const changed = () => {
+    if (activeRoot === root && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      window.webContents.send(channels.tagSettingsChanged);
+    }
+  };
+  watchFile(file, { persistent: false, interval: 1000 }, changed);
+  stopWatchingSettings = () => unwatchFile(file, changed);
+}
 let choosing = false;
 let restoring: Promise<WorkspaceCatalog | null> | undefined;
 let terminalGeneration = 0;
@@ -95,7 +115,7 @@ app.whenReady().then(async () => {
       if (currentPath !== root) throw new Error('The saved location is no longer available. Choose a workspace to continue.');
       const catalog = await server.listTasks(root);
       if (owner.isDestroyed()) return null;
-      activeRoot = catalog.root;
+      activateWorkspace(catalog.root);
       return catalog;
     })().finally(() => { restoring = undefined; });
   });
@@ -116,12 +136,23 @@ app.whenReady().then(async () => {
       if (owner.isDestroyed()) return null;
       await lastWorkspace.save(catalog.root);
       if (owner.isDestroyed()) return null;
-      if (activeRoot !== catalog.root) detachTerminalViews();
-      activeRoot = catalog.root;
+      activateWorkspace(catalog.root);
       return catalog;
     } finally {
       choosing = false;
     }
+  });
+  ipcMain.handle(channels.listFiles, (event, root: unknown, taskId: unknown, path: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || (path !== null && typeof path !== 'string')) {
+      throw new Error('Invalid file browser request.');
+    }
+    return server.listFiles(activeRoot, taskId, path);
+  });
+  ipcMain.handle(channels.readFile, (event, root: unknown, path: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof path !== 'string') throw new Error('Invalid file preview request.');
+    return server.readFile(activeRoot, path);
   });
   ipcMain.handle(channels.readTask, (event, root: unknown, id: unknown) => {
     requireApplicationWindow(event);
@@ -162,10 +193,48 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     return server.terminal.end(attachmentId(id));
   });
+  ipcMain.handle(channels.repositoryStatus, (event, root: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
+    return server.repositories.status(activeRoot);
+  });
+  ipcMain.handle(channels.repositoryRefresh, (event, root: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
+    return server.repositories.refresh(activeRoot);
+  });
+  server.repositories.onChanged((status) => {
+    if (activeRoot === status.root && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      window.webContents.send(channels.repositoryChanged, status);
+    }
+  });
+  ipcMain.handle(channels.performanceSample, (event) => {
+    requireApplicationWindow(event);
+    return samplePerformance(activeRoot ? server.getAgentPids(activeRoot) : []);
+  });
+  ipcMain.handle(channels.tagSettings, (event, root: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
+    return server.getTagSettings(activeRoot);
+  });
   ipcMain.handle(channels.agentActivity, (event, root: unknown) => {
     requireApplicationWindow(event);
     if (!activeRoot || activeRoot !== root) throw new Error('Invalid workspace selection.');
     return server.getAgentActivity(activeRoot);
+  });
+  const notifications = new Set<Notification>();
+  server.onTurnCompleted(({ root, taskId }) => {
+    if (activeRoot !== root || !Notification.isSupported()) return;
+    const notification = new Notification({ title: 'Pi finished its turn', body: taskId, silent: false, ...(process.platform === 'darwin' ? { sound: 'Glass' } : {}) });
+    notifications.add(notification);
+    notification.on('click', () => {
+      if (window && !window.isDestroyed()) { window.show(); window.focus(); }
+      else void openWindow().catch(reportStartupError);
+      notifications.delete(notification);
+    });
+    notification.on('close', () => { notifications.delete(notification); });
+    notification.on('failed', () => { notifications.delete(notification); });
+    notification.show();
   });
   server.onAgentActivityChanged((root) => {
     if (activeRoot === root && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
@@ -175,6 +244,8 @@ app.whenReady().then(async () => {
   app.on('will-quit', () => {
     detachTerminalViews();
     server.terminal.stopObservers();
+    stopWatchingSettings?.();
+    server.repositories.stop();
   });
   app.on('activate', () => {
     if (!window) void openWindow().catch(reportStartupError);

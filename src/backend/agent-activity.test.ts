@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activityFromReport } from './terminal/activity';
+import { activityFromReport, trackCompletedTurn } from './terminal/activity';
 
 const question = { state: 'blocked', kind: 'question' };
 
@@ -17,4 +17,18 @@ test('plain idle, permission blocking and an exited process are distinct', () =>
   assert.deepEqual(activityFromReport({ status: question }), { state: 'blocked', question: true });
   assert.deepEqual(activityFromReport({ state: 'finished', status: question }), { state: 'exited', question: false });
   assert.deepEqual(activityFromReport({ state: 'lost', status: question }), { state: 'unknown', question: false });
+});
+
+test('only a newly completed working turn asks for a notification', () => {
+  const completed = trackCompletedTurn();
+  const send = (state: Parameters<typeof completed>[0]['state'], live = true) => completed({ state, question: false }, live);
+  assert.equal(send('done', false), false);
+  assert.equal(send('working', false), false);
+  assert.equal(send('blocked'), false);
+  assert.equal(send('done'), true);
+  assert.equal(send('done'), false);
+  assert.equal(send('working'), false);
+  assert.equal(send('done', false), false);
+  assert.equal(send('working'), false);
+  assert.equal(send('exited'), false);
 });

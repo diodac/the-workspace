@@ -1,10 +1,19 @@
+import type { PerformanceSample, RepositoryStatus } from './runtime-status';
+import type { TagColorRule } from './tag-colors';
+
 export type BackendStatus = { state: 'ready' };
 
 export type TaskSummary = { id: string; title: string; archived: boolean; tags: string[]; error: string | null };
 export type TaskDetail = TaskSummary & { markdown: string };
 export type WorkspaceCatalog = { root: string; tasks: TaskSummary[] };
 
+export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' };
+export type FileDirectory = { path: string; entries: FileEntry[]; truncated: boolean };
+export type TextFile = { path: string; text: string };
+
 export interface WorkspaceOperations {
+  listFiles(root: string, taskId: string, path: string | null): Promise<FileDirectory>;
+  readFile(root: string, path: string): Promise<TextFile>;
   readTask(root: string, id: string): Promise<TaskDetail>;
 }
 
@@ -28,6 +37,12 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   getBackendStatus(): Promise<BackendStatus>;
   chooseWorkspace(): Promise<WorkspaceCatalog | null>;
   restoreWorkspace(): Promise<WorkspaceCatalog | null>;
+  getRepositoryStatus(root: string): Promise<RepositoryStatus | null>;
+  refreshRepositories(root: string): Promise<void>;
+  onRepositoryStatusChanged(listener: (status: RepositoryStatus) => void): () => void;
+  samplePerformance(): Promise<PerformanceSample>;
+  getTagSettings(root: string): Promise<TagColorRule[]>;
+  onTagSettingsChanged(listener: () => void): () => void;
   getAgentActivity(root: string): Promise<TaskAgentActivity[]>;
   onAgentActivityChanged(listener: () => void): () => void;
 }
@@ -37,12 +52,20 @@ export const channels = {
   chooseWorkspace: 'workspace:choose',
   restoreWorkspace: 'workspace:restore',
   readTask: 'workspace:read-task',
+  listFiles: 'workspace:list-files',
+  readFile: 'workspace:read-file',
   attachTerminal: 'terminal:attach',
   readTerminal: 'terminal:read',
   writeTerminal: 'terminal:write',
   resizeTerminal: 'terminal:resize',
   detachTerminal: 'terminal:detach',
   endTerminal: 'terminal:end',
+  repositoryStatus: 'repositories:status',
+  repositoryRefresh: 'repositories:refresh',
+  repositoryChanged: 'repositories:changed',
+  performanceSample: 'performance:sample',
+  tagSettings: 'workspace:tag-settings',
+  tagSettingsChanged: 'workspace:tag-settings-changed',
   agentActivity: 'agent:activity',
   agentActivityChanged: 'agent:activity-changed',
 } as const;

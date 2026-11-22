@@ -1,11 +1,13 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
-import { useEffect, useRef, useState } from 'react';
+import { Plug, Square } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ZoneHeader, ZoneIconButton } from '../layout/zone-layout';
 import type { TerminalProgram, TerminalSize } from '../../shared/desktop-api';
 import { displayError } from './display-error';
 import '@xterm/xterm/css/xterm.css';
 
-export function TerminalView({ root, taskId, program }: { root: string; taskId: string; program: TerminalProgram }) {
+export function TerminalView({ root, taskId, program, controls }: { root: string; taskId: string; program: TerminalProgram; controls: ReactNode }) {
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -116,13 +118,13 @@ export function TerminalView({ root, taskId, program }: { root: string; taskId: 
 
   return (
     <div className="flex h-full min-h-0 flex-col" aria-label="Terminal session">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-2 py-1.5 text-xs">
-        <h2 className="font-medium">{program === 'pi' ? 'Terminal' : 'Shell'}</h2>
-        <span className="text-muted-foreground" role="status">{state.kind === 'connecting' ? 'Connecting…' : state.kind === 'attached' ? 'Attached' : 'Disconnected'}</span>
-        {state.message && <span className="text-muted-foreground">{state.message}</span>}
-        {state.kind === 'closed' && <button type="button" className="action ml-auto" onClick={() => { setState({ kind: 'connecting' }); setAttempt(attempt + 1); }}>Reconnect</button>}
-        {state.kind === 'attached' && <button type="button" className="action ml-auto" disabled={ending} onClick={() => void end()}>End session</button>}
-      </div>
+      <ZoneHeader title={program === 'pi' ? 'Terminal' : 'Shell'} controls={controls} detail={<>
+        <span role="status" aria-live="polite" className="shrink-0">{state.kind === 'connecting' ? 'Connecting…' : state.kind === 'attached' ? 'Attached' : 'Disconnected'}</span>
+        <span className="min-w-0 truncate" title={state.message ?? taskId}>{state.message ?? taskId}</span>
+      </>} actions={<>
+        {state.kind === 'closed' && <ZoneIconButton label="Reconnect" onClick={() => { setState({ kind: 'connecting' }); setAttempt(attempt + 1); }}><Plug /></ZoneIconButton>}
+        {state.kind === 'attached' && <ZoneIconButton label="End session" disabled={ending} onClick={() => void end()}><Square /></ZoneIconButton>}
+      </>} />
       <div ref={host} className="min-h-0 flex-1 overflow-hidden p-1" />
     </div>
   );

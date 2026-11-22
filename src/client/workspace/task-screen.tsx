@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import Markdown from 'react-markdown';
+import { MarkdownPreview } from './markdown-preview';
+import { FileBrowser } from './file-browser';
 import type { TaskDetail, TaskSummary } from '../../shared/desktop-api';
-import { ZoneLayout } from '../layout/zone-layout';
-import { closeZone, fillZone, splitZone } from '../layout/zone-tree';
+import { ZoneHeader, ZoneLayout } from '../layout/zone-layout';
+import { closeZone, fillZone, resizeSplit, splitZone } from '../layout/zone-tree';
 import type { SplitDirection, ZoneTree } from '../layout/zone-tree';
 import { displayError } from './display-error';
 import { TerminalView } from './terminal-view';
 
-type TaskModule = 'pi' | 'shell' | 'briefing';
+type TaskModule = 'pi' | 'shell' | 'briefing' | 'files';
 type BriefingState = { detail: TaskDetail } | { error: string } | null;
 
 function Briefing({ root, task }: { root: string; task: TaskSummary }) {
@@ -28,13 +29,7 @@ function Briefing({ root, task }: { root: string; task: TaskSummary }) {
   if ('error' in state || state.detail.error) {
     return <p role="alert" className="p-4 text-sm">{'error' in state ? state.error : state.detail.error}</p>;
   }
-  return (
-    <article aria-label="Briefing" className="briefing p-5">
-      <Markdown skipHtml components={{ a: ({ children }) => <span>{children}</span>, img: ({ alt }) => alt ? <span>{alt}</span> : null }}>
-        {state.detail.markdown}
-      </Markdown>
-    </article>
-  );
+  return <MarkdownPreview label="Briefing" text={state.detail.markdown} />;
 }
 
 export function TaskScreen({ root, task, active }: { root: string; task: TaskSummary; active: boolean }) {
@@ -65,13 +60,21 @@ export function TaskScreen({ root, task, active }: { root: string; task: TaskSum
       <ZoneLayout<TaskModule>
         tree={tree}
         onSplit={split}
+        onResize={(id, ratio) => setTree((current) => resizeSplit(current, id, ratio))}
         onClose={(id) => setTree((current) => closeZone(current, id) ?? { kind: 'zone', id, module: null })}
-        renderModule={(module) => module === 'briefing' ? <Briefing root={root} task={task} /> : <TerminalView root={root} taskId={task.id} program={module} />}
+        renderModule={(module, controls) => module === 'briefing' ? <>
+          <ZoneHeader title="Briefing" controls={controls} />
+          <div className="min-h-0 flex-1 overflow-auto"><Briefing root={root} task={task} /></div>
+        </> : module === 'files' ? <>
+          <ZoneHeader title="Files" controls={controls} />
+          <div className="min-h-0 flex-1"><FileBrowser root={root} taskId={task.id} /></div>
+        </> : <TerminalView root={root} taskId={task.id} program={module} controls={controls} />}
         renderEmpty={(id) => (
           <div className="flex flex-wrap gap-2 p-4">
             {canRun && <button type="button" className="action" onClick={() => add(id, 'pi')}>Open Pi terminal</button>}
             {canRun && <button type="button" className="action" onClick={() => add(id, 'shell')}>Open Shell</button>}
             <button type="button" className="action" onClick={() => add(id, 'briefing')}>Add Briefing</button>
+            <button type="button" className="action" onClick={() => add(id, 'files')}>Browse files</button>
           </div>
         )}
       />

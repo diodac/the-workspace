@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./legacy-tag-tokens.css";
 
 @theme {
   /* shadcn/ui Neutral, with light-dark() for system and manual themes. */
@@ -48,9 +49,39 @@ html[data-theme='dark'] { color-scheme: dark; }
     @apply relative max-w-60 shrink-0;
   }
 
+  .task-tab[data-drop]::after {
+    @apply pointer-events-none absolute top-1 bottom-0 w-0.5 rounded bg-foreground;
+    content: '';
+  }
+  .task-tab[data-drop='before']::after { @apply left-0; }
+  .task-tab[data-drop='after']::after { @apply right-0; }
+
   .close-task-tab {
     @apply absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 cursor-pointer place-items-center rounded-sm text-base leading-none text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring;
   }
+
+  .zone-header {
+    @apply flex h-8 min-w-0 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-b border-border bg-card px-2 text-xs;
+  }
+
+  .zone-controls {
+    @apply flex shrink-0 items-center gap-0.5 opacity-0;
+  }
+
+  .zone-header:is(:hover, :focus-within) .zone-controls { @apply opacity-100; }
+  @media (hover: none) { .zone-controls { @apply opacity-100; } }
+
+  .zone-icon-button {
+    @apply grid size-6 cursor-pointer place-items-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50;
+  }
+
+  .zone-icon-button > svg { @apply size-3.5; }
+  .zone-divider { @apply touch-none select-none rounded-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-ring; }
+  .zone-divider-columns { @apply cursor-col-resize; }
+  .zone-divider-rows { @apply cursor-row-resize; }
+
+  .status-button { @apply inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded px-2 py-1 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring; }
+  .status-popover { @apply z-50 w-84 max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-card p-3 text-xs text-card-foreground shadow-lg; }
 
   .dashboard-heading {
     @apply text-2xl leading-tight font-semibold tracking-tight;
@@ -59,6 +90,13 @@ html[data-theme='dark'] { color-scheme: dark; }
   .task-card {
     @apply flex w-full cursor-pointer flex-col rounded-md border border-border bg-card text-left text-sm text-card-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring;
   }
+
+  .pin-task {
+    @apply absolute top-1.5 right-1.5 grid size-7 cursor-pointer place-items-center rounded text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring;
+  }
+  .task-card-slot:is(:hover, :focus-within) .pin-task,
+  .pin-task[data-pinned='true'] { @apply opacity-100; }
+  @media (hover: none) { .pin-task { @apply opacity-100; } }
 
   .task-card-tags {
     @apply mt-auto flex flex-wrap gap-1.5 border-t border-border px-3 py-2;
@@ -101,6 +139,8 @@ html[data-theme='dark'] { color-scheme: dark; }
   .briefing :is(p, ul, ol, pre, blockquote) { @apply mb-3; }
   .briefing ul { @apply list-disc pl-5; }
   .briefing ol { @apply list-decimal pl-5; }
+  .briefing table { @apply mb-3 w-full border-collapse text-left; }
+  .briefing :is(th, td) { @apply border border-border px-2 py-1; }
   .briefing pre { @apply overflow-auto rounded-md bg-muted p-3; }
   .briefing blockquote { @apply border-l border-border pl-3 text-muted-foreground; }
 }

@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import type { AgentActivity, AgentState } from '../../shared/desktop-api';
 import { frame, HerdrConnection } from './herdr';
 
@@ -15,7 +16,20 @@ export function activityFromReport(report: Record<string, unknown>): AgentActivi
   return { state, question };
 }
 
-export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity) => void): () => void {
+export function trackCompletedTurn() {
+  let working = false;
+  return (activity: AgentActivity, live: boolean): boolean => {
+    if (activity.state === 'working') working = true;
+    else if (activity.state !== 'blocked') {
+      const completed = working && live && activity.state === 'done';
+      working = false;
+      return completed;
+    }
+    return false;
+  };
+}
+
+export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean) => void, setPid: (pid: number | undefined) => void): () => void {
   let stopped = false;
   let peer: HerdrConnection | undefined;
   let retry: NodeJS.Timeout | undefined;
@@ -28,17 +42,23 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
     peer?.close();
   }
 
-  function publishReport(report: Record<string, unknown>) {
+  function publishReport(report: Record<string, unknown>, live = false) {
     const activity = activityFromReport(report);
-    publish(activity);
+    publish(activity, live);
     if (activity.state === 'exited') stop();
+  }
+
+  function trackPid(report: Record<string, unknown>) {
+    const pid = report.pid;
+    setPid(report.state !== 'finished' && report.state !== 'lost' && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined);
   }
 
   function disconnected() {
     clearTimeout(heartbeat);
     clearTimeout(retry);
     if (stopped) return;
-    publish({ state: 'unknown', question: false });
+    setPid(undefined);
+    publish({ state: 'unknown', question: false }, false);
     retry = setTimeout(() => void connect(), 1500);
     retry.unref();
   }
@@ -49,7 +69,7 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
       if (stopped) { connection.close(); return; }
       peer = connection;
       if (coreId !== connection.coreId) {
-        publish({ state: 'unknown', question: false });
+        publish({ state: 'unknown', question: false }, false);
         stop();
         return;
       }
@@ -64,20 +84,29 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
         if (typeof payload.seq !== 'number' || !Array.isArray(payload.terminals)) throw new Error('Invalid terminal activity snapshot.');
         seq = payload.seq;
         const terminal = payload.terminals.map(record).find((entry) => entry.address === address);
+        trackPid(terminal ?? {});
         publishReport(terminal ?? { state: 'finished' });
       }
-      function receive(bytes: Buffer) {
-        const message = record(JSON.parse(bytes.toString()));
+      function receive(line: string) {
+        const message = record(JSON.parse(line));
         const params = record(message.params);
         if (message.method === 'missed') { snapshot(params); return; }
         if (message.method !== 'event' || typeof params.seq !== 'number' || params.seq <= seq) return;
         seq = params.seq;
         if (params.terminal !== address) return;
         const data = record(params.data);
-        if (params.type === 'status' || params.type === 'restarted' || params.type === 'created') publishReport(data);
-        else if (params.type === 'finished' || params.type === 'removed') publishReport({ state: 'finished' });
-        else if (params.type === 'lost') publishReport({ state: 'lost' });
+        if (params.type === 'status') publishReport(data, true);
+        else if (params.type === 'restarted' || params.type === 'created') {
+          trackPid(data);
+          publishReport(data);
+        } else if (params.type === 'finished' || params.type === 'removed' || params.type === 'lost') {
+          setPid(undefined);
+          publishReport({ state: params.type === 'lost' ? 'lost' : 'finished' });
+        }
       }
+      // The channel is a byte stream of newline-delimited notifications, not one JSON message per frame.
+      const decoder = new StringDecoder('utf8');
+      let pending = '';
       let channel: number | undefined;
       const early: { channel: number; kind: number; bytes: Buffer }[] = [];
       function onFrame(id: number, kind: number, bytes: Buffer) {
@@ -85,7 +114,15 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
         if (id !== channel) return;
         if (kind === frame.close) { connection.close(new Error('Terminal activity subscription closed.')); return; }
         if (kind !== frame.data) return;
-        receive(bytes);
+        pending += decoder.write(bytes);
+        let start = 0;
+        for (let end = pending.indexOf('\n'); end >= 0 && !stopped; end = pending.indexOf('\n', start)) {
+          const line = pending.slice(start, end).trim();
+          if (line) receive(line);
+          start = end + 1;
+        }
+        pending = pending.slice(start);
+        if (pending.length > 16 * 1024 * 1024) throw new Error('Terminal notification exceeds the frame limit.');
         if (!stopped) {
           armHeartbeat();
           const credit = Buffer.alloc(4);

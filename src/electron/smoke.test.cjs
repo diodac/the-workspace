@@ -16,12 +16,15 @@ const piBinary = process.env.WORKSPACE_TEST_PI_BIN;
 async function createFixture(root) {
   const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
   const tools = path.join(root, 'tools');
-  await Promise.all([scripts, tools, path.join(root, 'tasks/first'), path.join(root, 'tasks/second')].map((dir) => mkdir(dir, { recursive: true })));
+  await Promise.all([scripts, tools, path.join(root, '.the-workspace'), path.join(root, 'tasks/first'), path.join(root, 'tasks/second')].map((dir) => mkdir(dir, { recursive: true })));
+  await writeFile(path.join(root, 'tasks/first', 'hello.md'), '# Local Markdown\n\n| One | Two |\n| --- | --- |\n| A | B |');
+  await writeFile(path.join(root, 'tasks/first', 'example.ts'), 'export const example = 42;');
+  await writeFile(path.join(root, '.the-workspace/settings.json'), JSON.stringify({ version: 1, tagSettings: [{ pattern: '^frontend$', preset: 'blue' }, { pattern: '^needs-review$', preset: 'danger', priority: 10 }] }));
   await writeFile(path.join(tools, 'run-with-node.sh'), 'printf "Fixture Node version notice\\n"; exec "$@"\n');
   await writeFile(path.join(scripts, 'task.mjs'), `
     import { resolve } from 'node:path';
     const tasks = [
-      { id: 'first', title: 'First task', archived: false, tags: ['frontend'], error: null },
+      { id: 'first', title: 'First task', archived: false, tags: ['frontend', 'needs-review'], error: null },
       { id: 'second', title: 'Second task', archived: false, error: null },
     ].map((task) => ({ ...task, path: resolve('../../../../tasks', task.id) }));
     const args = process.argv.slice(2);
@@ -50,11 +53,14 @@ test('the built app reads a workspace and keeps each task layout independent', {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] });
     }, root);
     const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6000);
+    const rendererErrors = [];
+    page.on('pageerror', (error) => rendererErrors.push(error.message));
     await page.getByRole('status').filter({ hasText: 'Backend ready' }).waitFor();
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['attachTerminal', 'chooseWorkspace', 'detachTerminal', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'onAgentActivityChanged', 'readTask', 'readTerminal', 'resizeTerminal', 'restoreWorkspace', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: ['attachTerminal', 'chooseWorkspace', 'detachTerminal', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getRepositoryStatus', 'getTagSettings', 'listFiles', 'onAgentActivityChanged', 'onRepositoryStatusChanged', 'onTagSettingsChanged', 'readFile', 'readTask', 'readTerminal', 'refreshRepositories', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'writeTerminal'] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
 
     const windowHandle = await desktop.browserWindow(page);
@@ -90,8 +96,23 @@ test('the built app reads a workspace and keeps each task layout independent', {
     }
     await openWorkspace.click();
     const tasks = page.getByRole('list', { name: 'Workspace tasks' });
-    const first = tasks.getByRole('button', { name: /First task/ });
-    await first.getByText('frontend', { exact: true }).waitFor();
+    const first = tasks.getByRole('button', { name: /^First task/ });
+    const tag = first.locator('[data-task-tag="frontend"]');
+    await tag.locator('xpath=..').locator('[data-task-tag="needs-review"] svg').waitFor();
+    assert.deepEqual(await first.locator('[data-task-tag]').allTextContents(), ['needs-review', 'frontend']);
+    const painted = await tag.evaluate((element) => getComputedStyle(element).backgroundColor);
+    await theme.selectOption('dark');
+    assert.notEqual(await tag.evaluate((element) => getComputedStyle(element).backgroundColor), painted);
+    await theme.selectOption('system');
+    const footer = page.getByRole('contentinfo', { name: 'Application status' });
+    await footer.getByRole('button', { name: 'Repositories', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Repository synchronization' }).getByText('No reference repositories.').waitFor();
+    await page.keyboard.press('Escape');
+    await footer.getByRole('button', { name: 'Performance monitor' }).click();
+    await page.getByRole('dialog', { name: 'Performance details' }).getByText(/^Renderer \(\d+\)$/).waitFor();
+    await page.keyboard.press('Escape');
+    await tasks.getByRole('button', { name: 'Pin task: Second task', exact: true }).click();
+    assert.match(await tasks.getByRole('listitem').first().innerText(), /Second task/);
     async function checkDashboardColumns(width, expected) {
       await windowHandle.evaluate((window, nextWidth) => window.setContentSize(nextWidth, 750), width);
       await page.waitForFunction(({ nextWidth, columns }) => {
@@ -106,17 +127,55 @@ test('the built app reads a workspace and keeps each task layout independent', {
     const zones = page.getByRole('tabpanel').getByRole('region', { name: 'Zone', exact: true });
     await page.getByRole('heading', { name: 'Terminal', exact: true }).waitFor();
     assert.equal(await zones.count(), 1);
+    const controls = zones.first().getByRole('group', { name: 'Zone layout' });
+    assert.equal(await controls.evaluate((node) => getComputedStyle(node).opacity), '0');
+    await zones.first().locator('.zone-header').hover();
+    assert.equal(await controls.evaluate((node) => getComputedStyle(node).opacity), '1');
     await zones.first().getByRole('button', { name: 'Split side by side' }).click();
     assert.equal(await zones.count(), 2);
+    const divider = page.getByRole('separator', { name: 'Resize zones' });
+    const bounds = await divider.boundingBox();
+    await page.mouse.move(bounds.x + 4, bounds.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + 140, bounds.y + 20, { steps: 5 });
+    await page.mouse.up();
+    assert.ok(Number(await divider.getAttribute('aria-valuenow')) > 55);
+    await divider.press('Home');
+    assert.equal(await divider.getAttribute('aria-valuenow'), '15');
+    await divider.press('ArrowRight');
+    assert.equal(await divider.getAttribute('aria-valuenow'), '20');
+    await divider.dblclick();
+    assert.equal(await divider.getAttribute('aria-valuenow'), '50');
     await zones.nth(1).getByRole('button', { name: 'Add Briefing' }).click();
     await page.getByRole('heading', { name: 'Briefing for first' }).waitFor();
     await zones.nth(1).getByRole('button', { name: 'Split top and bottom' }).click();
     assert.equal(await zones.count(), 3);
+    await zones.nth(2).getByRole('button', { name: 'Browse files' }).click();
+    const files = zones.nth(2);
+    await files.getByRole('button', { name: 'hello.md', exact: true }).click();
+    await files.getByRole('heading', { name: 'Local Markdown' }).waitFor();
+    await files.getByRole('table').waitFor();
+    await files.getByRole('button', { name: 'Source', exact: true }).click();
+    await files.locator('.monaco-editor').waitFor();
+    await files.getByRole('button', { name: 'example.ts', exact: true }).click();
+    const code = files.locator('.view-lines');
+    try { await code.getByText(/example/).first().waitFor(); }
+    catch (error) { throw new Error(`Monaco failed: ${JSON.stringify(rendererErrors)}; ${await files.innerText()}`, { cause: error }); }
+    await code.getByText(/example/).first().click();
+    await page.keyboard.type('SHOULD_NOT_EDIT');
+    assert.doesNotMatch(await code.textContent(), /SHOULD_NOT_EDIT/);
+    await assert.rejects(page.evaluate((workspaceRoot) => window.workspace.readFile(workspaceRoot, '../outside'), await realpath(root)), /outside the workspace/);
 
     await dashboard.click();
-    await tasks.getByRole('button', { name: /Second task/ }).click();
+    await tasks.getByRole('button', { name: /^Second task/ }).click();
     await page.getByRole('heading', { name: 'Terminal', exact: true }).waitFor();
     assert.equal(await zones.count(), 1);
+    const firstTab = page.getByRole('tab', { name: 'First task' });
+    const secondTab = page.getByRole('tab', { name: 'Second task' });
+    await secondTab.dragTo(firstTab, { targetPosition: { x: 8, y: 12 } });
+    assert.deepEqual(await page.getByRole('tab').allTextContents(), ['The Workspace', 'Second task', 'First task']);
+    await secondTab.press('Alt+ArrowRight');
+    assert.deepEqual(await page.getByRole('tab').allTextContents(), ['The Workspace', 'First task', 'Second task']);
     await dashboard.click();
     await first.click();
     assert.equal(await page.getByRole('tab', { name: 'First task' }).count(), 1);
@@ -139,8 +198,10 @@ test('the built app reads a workspace and keeps each task layout independent', {
     await desktop.close();
     desktop = await launch();
     const restarted = await desktop.firstWindow();
-    await restarted.getByRole('list', { name: 'Workspace tasks' }).getByRole('button', { name: /First task/ }).waitFor();
+    await restarted.getByRole('list', { name: 'Workspace tasks' }).getByRole('button', { name: /^First task/ }).waitFor();
     assert.equal(await restarted.getByRole('tab').count(), 1, 'Task tabs should not be restored');
+    await restarted.getByRole('button', { name: 'Unpin task: Second task', exact: true }).waitFor();
+    assert.match(await restarted.getByRole('list', { name: 'Workspace tasks' }).getByRole('listitem').first().innerText(), /Second task/);
 
     await desktop.close();
     await rename(root, path.join(scratch, 'moved workspace'));
@@ -199,7 +260,7 @@ test('Pi survives pane closure and Electron restart without losing its draft', {
     }, root);
     const page = await desktop.firstWindow();
     await page.getByRole('button', { name: 'Open Workspace' }).click();
-    await page.getByRole('button', { name: /First task/ }).click();
+    await page.getByRole('button', { name: /^First task/ }).click();
     const zones = page.getByRole('tabpanel').getByRole('region', { name: 'Zone', exact: true });
     const pi = zones.filter({ has: page.getByRole('heading', { name: 'Terminal', exact: true }) });
     await pi.getByText('Attached', { exact: true }).waitFor();
@@ -242,21 +303,43 @@ test('Pi survives pane closure and Electron restart without losing its draft', {
     try { await pi.locator('.xterm-rows').getByText(/v\d+\.\d+\.\d+/).first().waitFor({ timeout: 5000 }); }
     catch (error) { throw new Error(`Pi screen: ${await piText()}`, { cause: error }); }
     const before = await activePi();
-    await writeFile(stimulus, 'working open one');
+    if (process.platform !== 'win32') await page.waitForFunction(async () => (await window.workspace.samplePerformance()).pi?.count === 1, undefined, { timeout: 5000, polling: 200 });
+    await writeFile(stimulus, 'working - -');
     await taskTab.getByText('Agent working', { exact: true }).waitFor();
-    await taskTab.getByText('Question awaiting an answer', { exact: true }).waitFor({ state: 'attached' });
     await pi.locator('.xterm-helper-textarea').focus();
     await page.keyboard.type('unsent draft for reattach');
     await pi.locator('.xterm-rows').getByText(/unsent draft for reattach/).waitFor();
     await pi.getByRole('button', { name: 'Close zone' }).click();
     assert.equal((await activePi()).pid, before.pid);
-    await writeFile(stimulus, 'done - -');
     await dashboard.click();
+    await desktop.evaluate(({ Notification }) => {
+      globalThis.deliveredNotifications = [];
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function () { globalThis.deliveredNotifications.push({ title: this.title, body: this.body, silent: this.silent, sound: this.sound }); };
+      new Notification({ title: 'Test probe' }).show();
+      if (globalThis.deliveredNotifications.length !== 1) throw new Error('Could not mock native Notification.show');
+      globalThis.deliveredNotifications.length = 0;
+    });
     const taskCard = page.getByRole('list', { name: 'Workspace tasks' }).getByRole('button', { name: /^First task/ });
+    await writeFile(stimulus, 'idle - -');
+    await taskCard.getByText('Agent idle', { exact: true }).waitFor();
+    await writeFile(stimulus, 'working - -');
+    await taskCard.getByText('Agent working', { exact: true }).waitFor();
+    await writeFile(stimulus, 'done open one');
     await taskCard.getByText('Turn complete', { exact: true }).waitFor();
     await taskCard.getByText('Question awaiting an answer', { exact: true }).waitFor();
+    const delivered = await desktop.evaluate(() => globalThis.deliveredNotifications);
+    assert.equal(delivered.length, 1, JSON.stringify(delivered));
+    assert.equal(delivered[0].title, 'Pi finished its turn');
+    assert.equal(delivered[0].silent, false);
+    if (process.platform === 'darwin') assert.equal(delivered[0].sound, 'Glass');
     await taskCard.click();
-    await taskTab.getByText('Question awaiting an answer', { exact: true }).waitFor({ state: 'attached' });
+    await taskTab.getByText('Question awaiting an answer', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await taskTab.getByText('Turn complete', { exact: true }).count(), 0);
+    await dashboard.click();
+    assert.equal(await taskCard.getByText('Question awaiting an answer', { exact: true }).count(), 0);
+    assert.equal(await taskCard.getByText('Turn complete', { exact: true }).count(), 0);
+    await taskCard.click();
     await writeFile(stimulus, '- close one');
     await taskTab.getByText('Question awaiting an answer', { exact: true }).waitFor({ state: 'detached' });
     await shell.getByRole('button', { name: 'Split top and bottom' }).click();
@@ -273,7 +356,7 @@ test('Pi survives pane closure and Electron restart without losing its draft', {
     assert.equal(JSON.parse(await hc('ls', '--json')).terminals.length, 1);
     await writeFile(stimulus, 'working open restart');
     await taskTab.getByText('Agent working', { exact: true }).waitFor({ state: 'attached' });
-    await taskTab.getByText('Question awaiting an answer', { exact: true }).waitFor({ state: 'attached' });
+    await page.waitForFunction(async (root) => (await window.workspace.getAgentActivity(root)).some(({ taskId, activity }) => taskId === 'first' && activity.question), await realpath(root));
     await desktop.close();
     desktop = undefined;
     assert.equal((await activePi()).pid, before.pid, 'Quitting Electron must not stop a herdr session');
@@ -297,7 +380,7 @@ test('Pi survives pane closure and Electron restart without losing its draft', {
     const restored = await activePi();
     assert.equal(restored.address, before.address);
     assert.equal(restored.pid, before.pid);
-    await reopened.getByRole('tab', { name: /^First task/ }).getByText('Turn complete', { exact: true }).waitFor({ state: 'attached' });
+    assert.equal(await reopened.getByRole('tab', { name: /^First task/ }).getByText('Turn complete', { exact: true }).count(), 0);
 
     reopened.once('dialog', (dialog) => dialog.accept());
     await restoredPi.getByRole('button', { name: 'End session' }).click();

@@ -11,6 +11,11 @@ npm run dev
 
 Choose **Open Workspace** and select a trusted root folder. The app runs that folder’s `task.mjs` through its Node wrapper to read the catalog and briefings. Select a task card from the dashboard to open or activate its tab. Split a zone and choose **Add Briefing**, **Open Pi terminal**, or **Open Shell**. **Close zone** only detaches the view. **End session** stops the process after confirmation. Reopening a terminal for the same task reconnects to its live session, even after restarting the app with the same profile. On startup, the dashboard shows activity and pending questions for recovered Pi sessions without reopening task tabs or restoring their layout. The app does not take over sessions started outside it.
 
+- Use **Browse files** in an empty zone for a read-only preview. It starts in the task directory and can browse the selected workspace. Markdown opens rendered; **Source** and other text files open in Monaco. Symlinks, Git metadata, binary files, and files over 512 KiB are excluded from preview.
+- Drag split dividers to resize zones, and drag task tabs to reorder them. The dashboard stays first. Zone actions appear when you hover over the header or focus a control. Pin a task from its dashboard card to keep it at the top in this workspace and profile.
+- Dashboard tag styles come from `.the-workspace/settings.json`, using legacy `tagSettings` or the older `tagColors` key. Pi turn completions send a native notification with sound when allowed by the OS. Opening the task marks its attention indicators as seen for the current app session without resolving any question in Pi.
+- The bottom bar shows repository synchronization and performance. The app fetches `origin` on workspace open and once an hour; it only fast-forwards clean reference checkouts in `repos/` that track the default branch. It never advances task worktrees.
+
 Install `hc` (herdr-core) and `pi` for terminal features. The app uses `hc connect` to attach, and does not bypass Pi's own project trust prompt. `WORKSPACE_HC_BIN` and `WORKSPACE_PI_BIN` can point to explicit executables.
 
 - `src/client`: React renderer, task screens, and generic layout.

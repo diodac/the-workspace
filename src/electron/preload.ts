@@ -6,6 +6,8 @@ const api: DesktopApi = {
   getBackendStatus: () => ipcRenderer.invoke(channels.backendStatus),
   chooseWorkspace: () => ipcRenderer.invoke(channels.chooseWorkspace),
   restoreWorkspace: () => ipcRenderer.invoke(channels.restoreWorkspace),
+  listFiles: (root, task, path) => ipcRenderer.invoke(channels.listFiles, root, task, path),
+  readFile: (root, path) => ipcRenderer.invoke(channels.readFile, root, path),
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
   attachTerminal: (root, task, program, size) => ipcRenderer.invoke(channels.attachTerminal, root, task, program, size),
   readTerminal: (id) => ipcRenderer.invoke(channels.readTerminal, id),
@@ -13,6 +15,20 @@ const api: DesktopApi = {
   resizeTerminal: (id, size) => ipcRenderer.invoke(channels.resizeTerminal, id, size),
   detachTerminal: (id) => ipcRenderer.invoke(channels.detachTerminal, id),
   endTerminal: (id) => ipcRenderer.invoke(channels.endTerminal, id),
+  getRepositoryStatus: (root) => ipcRenderer.invoke(channels.repositoryStatus, root),
+  refreshRepositories: (root) => ipcRenderer.invoke(channels.repositoryRefresh, root),
+  onRepositoryStatusChanged: (listener) => {
+    const changed = (_event: unknown, status: Parameters<typeof listener>[0]) => listener(status);
+    ipcRenderer.on(channels.repositoryChanged, changed);
+    return () => { ipcRenderer.removeListener(channels.repositoryChanged, changed); };
+  },
+  samplePerformance: () => ipcRenderer.invoke(channels.performanceSample),
+  getTagSettings: (root) => ipcRenderer.invoke(channels.tagSettings, root),
+  onTagSettingsChanged: (listener) => {
+    const changed = () => listener();
+    ipcRenderer.on(channels.tagSettingsChanged, changed);
+    return () => { ipcRenderer.removeListener(channels.tagSettingsChanged, changed); };
+  },
   getAgentActivity: (root) => ipcRenderer.invoke(channels.agentActivity, root),
   onAgentActivityChanged: (listener) => {
     const changed = () => listener();

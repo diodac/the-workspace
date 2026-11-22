@@ -2,7 +2,20 @@ export type SplitDirection = 'side-by-side' | 'top-and-bottom';
 
 export type ZoneTree<Module> =
   | { kind: 'zone'; id: string; module: Module | null }
-  | { kind: 'split'; direction: SplitDirection; first: ZoneTree<Module>; second: ZoneTree<Module> };
+  | { kind: 'split'; id: string; direction: SplitDirection; ratio: number; first: ZoneTree<Module>; second: ZoneTree<Module> };
+
+export const clampRatio = (ratio: number) => Math.round(Math.max(0.15, Math.min(0.85, ratio)) * 1000) / 1000;
+
+export function resizeSplit<Module>(tree: ZoneTree<Module>, id: string, ratio: number): ZoneTree<Module> {
+  if (tree.kind === 'zone') return tree;
+  if (tree.id === id) {
+    const next = clampRatio(ratio);
+    return tree.ratio === next ? tree : { ...tree, ratio: next };
+  }
+  const first = resizeSplit(tree.first, id, ratio);
+  const second = resizeSplit(tree.second, id, ratio);
+  return first === tree.first && second === tree.second ? tree : { ...tree, first, second };
+}
 
 export function closeZone<Module>(tree: ZoneTree<Module>, id: string): ZoneTree<Module> | null {
   if (tree.kind === 'zone') return tree.id === id ? null : tree;
@@ -23,7 +36,7 @@ export function fillZone<Module>(tree: ZoneTree<Module>, id: string, module: Mod
 export function splitZone<Module>(tree: ZoneTree<Module>, id: string, direction: SplitDirection, newZoneId: string): ZoneTree<Module> {
   if (tree.kind === 'zone') {
     return tree.id === id
-      ? { kind: 'split', direction, first: tree, second: { kind: 'zone', id: newZoneId, module: null } }
+      ? { kind: 'split', id: newZoneId, direction, ratio: 0.5, first: tree, second: { kind: 'zone', id: newZoneId, module: null } }
       : tree;
   }
   const first = splitZone(tree.first, id, direction, newZoneId);

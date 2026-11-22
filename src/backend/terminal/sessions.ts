@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { AgentActivity, TaskAgentActivity, TerminalProgram, TerminalSize } from '../../shared/desktop-api';
 import type { WorkspaceInventory, WorkspaceReader } from '../workspace-cli';
-import { watchAgent } from './activity';
+import { trackCompletedTurn, watchAgent } from './activity';
 import { prepareLaunch } from './agent';
 import { HerdrConnection } from './herdr';
 import { TerminalStream } from './stream';
@@ -24,8 +24,9 @@ function insideTasks(tasksDir: string, cwd: string): boolean {
   return Boolean(subpath) && !isAbsolute(subpath) && subpath !== '..' && !subpath.startsWith(`..${sep}`);
 }
 
-export function createTerminalSessions(workspace: WorkspaceReader, profile: string, questionExtension: string | undefined, onActivity: (root: string) => void) {
-  const agents = new Map<string, Map<string, { coreId: string; address: string; activity: AgentActivity; stop: () => void }>>();
+export function createTerminalSessions(workspace: WorkspaceReader, profile: string, questionExtension: string | undefined, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string) => void) {
+  type ObservedAgent = { coreId: string; address: string; pid?: number; activity: AgentActivity; stop: () => void };
+  const agents = new Map<string, Map<string, ObservedAgent>>();
   let stopped = false;
 
   function observe(root: string, taskId: string, coreId: string, address: string) {
@@ -35,13 +36,15 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
     const previous = tasks.get(taskId);
     if (previous?.coreId === coreId && previous.address === address) return;
     previous?.stop();
-    const entry = { coreId, address, activity: { state: 'unknown', question: false } as AgentActivity, stop: () => {} };
+    const entry: ObservedAgent = { coreId, address, activity: { state: 'unknown', question: false }, stop: () => {} };
     tasks.set(taskId, entry);
-    entry.stop = watchAgent(coreId, address, (activity) => {
+    const completedTurn = trackCompletedTurn();
+    entry.stop = watchAgent(coreId, address, (activity, live) => {
+      if (completedTurn(activity, live)) onCompletedTurn(root, taskId);
       if (entry.activity.state === activity.state && entry.activity.question === activity.question) return;
       entry.activity = activity;
       onActivity(root);
-    });
+    }, (pid) => { entry.pid = pid; });
     onActivity(root);
   }
   const opening = new Map<string, Promise<string>>();
@@ -124,6 +127,9 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
   }
 
   return {
+    getAgentPids(root: string): number[] {
+      return [...new Set([...(agents.get(root)?.values() ?? [])].flatMap(({ pid }) => pid ?? []))];
+    },
     restoreActivity,
     getActivity(root: string): TaskAgentActivity[] {
       return [...agents.get(root) ?? []].map(([taskId, { activity }]) => ({ taskId, activity }));

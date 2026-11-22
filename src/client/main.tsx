@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DesktopApi, WorkspaceCatalog } from '../shared/desktop-api';
 import { displayError } from './workspace/display-error';
+import { StatusBar } from './workspace/status-bar';
 import { WorkspaceView } from './workspace/workspace-view';
 import './styles.css';
 
@@ -32,6 +33,9 @@ document.documentElement.dataset.theme = initialTheme;
 
 function App() {
   const [theme, setTheme] = useState(initialTheme);
+  const [showMetrics, setShowMetrics] = useState(() => {
+    try { return localStorage.getItem('ui:show-performance') !== 'false'; } catch { return true; }
+  });
   const [status, setStatus] = useState<'connecting' | 'ready' | 'unavailable'>('connecting');
   const [catalog, setCatalog] = useState<WorkspaceCatalog | null>(null);
   const [opening, setOpening] = useState(false);
@@ -101,11 +105,18 @@ function App() {
             <button type="button" className="action" disabled={restoring || opening || status !== 'ready'} onClick={() => void chooseWorkspace()}>
               {restoring ? 'Restoring…' : opening ? 'Opening…' : 'Open Workspace'}
             </button>
-            <span role="status" className="text-xs text-muted-foreground">{statusText[status]}</span>
+            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <input type="checkbox" checked={showMetrics} onChange={(event) => {
+                const checked = event.target.checked;
+                setShowMetrics(checked);
+                try { localStorage.setItem('ui:show-performance', String(checked)); } catch { /* Keep the current window preference. */ }
+              }} /> Show performance
+            </label>
           </div>
         )}
         dashboardError={error}
       />
+      <StatusBar root={catalog?.root} backend={statusText[status]} showMetrics={showMetrics} />
     </div>
   );
 }
