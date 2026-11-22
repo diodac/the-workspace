@@ -1,7 +1,7 @@
 import { isTagPreset, tagColor } from './tag-palette';
 import { RE2JS } from 're2js';
 import { z } from 'zod';
-import dynamicIconImports from 'lucide-react/dynamicIconImports';
+import { dynamicIconImports } from 'lucide-react/dynamic';
 
 const color = z.string().min(1).max(100).regex(/^[#\w\s.,%()/-]+$/);
 const priority = z.number().finite().optional();
@@ -13,7 +13,12 @@ const rule = z.union([
 ]);
 export type TagColorRule = z.infer<typeof rule>;
 export function parseTagColorRules(value: unknown): TagColorRule[] {
-  const rules = z.array(rule).max(100).parse(value);
+  const parsed = z.array(rule).max(100).safeParse(value);
+  if (!parsed.success) {
+    const index = parsed.error.issues[0]?.path[0];
+    throw new Error(typeof index === 'number' ? `Invalid tag style in rule ${index + 1}. Check its pattern, colors, and icon.` : 'Tag styles must be an array of at most 100 rules.');
+  }
+  const rules = parsed.data;
   for (const rule of rules) {
     try { RE2JS.compile(rule.pattern); } catch { throw new Error(`Invalid or unsupported regex: ${rule.pattern}`); }
     if ('background' in rule) for (const value of [rule.background, rule.text, rule.border]) if (value) tagColor(value);

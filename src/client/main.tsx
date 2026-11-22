@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { DesktopApi, WorkspaceCatalog } from '../shared/desktop-api';
+import type { DesktopApi, OpenedWorkspace } from '../shared/desktop-api';
 import { displayError } from './workspace/display-error';
 import { StatusBar } from './workspace/status-bar';
 import { WorkspaceView } from './workspace/workspace-view';
@@ -37,7 +37,7 @@ function App() {
     try { return localStorage.getItem('ui:show-performance') !== 'false'; } catch { return true; }
   });
   const [status, setStatus] = useState<'connecting' | 'ready' | 'unavailable'>('connecting');
-  const [catalog, setCatalog] = useState<WorkspaceCatalog | null>(null);
+  const [catalog, setCatalog] = useState<OpenedWorkspace | null>(null);
   const [opening, setOpening] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [error, setError] = useState<string | null>(null);

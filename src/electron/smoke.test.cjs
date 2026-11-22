@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { mkdir, mkdtemp, realpath, rename, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -13,13 +13,35 @@ const exec = promisify(execFile);
 const hcBinary = process.env.WORKSPACE_TEST_HC_BIN;
 const piBinary = process.env.WORKSPACE_TEST_PI_BIN;
 
+async function launchDesktop(profile, env) {
+  const desktop = await _electron.launch({
+    executablePath: electron,
+    args: [appDir, `--user-data-dir=${profile}`, '--workspace-hidden-test-window'],
+    env,
+  });
+  try {
+    const page = await desktop.firstWindow();
+    const window = await desktop.browserWindow(page);
+    assert.deepEqual(await window.evaluate((view) => ({ visible: view.isVisible(), focused: view.isFocused() })), { visible: false, focused: false });
+    await desktop.evaluate(({ Notification }) => {
+      globalThis.deliveredNotifications = [];
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function () { globalThis.deliveredNotifications.push({ title: this.title, body: this.body, silent: this.silent, sound: this.sound }); };
+    });
+    return desktop;
+  } catch (error) {
+    await desktop.close();
+    throw error;
+  }
+}
+
 async function createFixture(root) {
   const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
   const tools = path.join(root, 'tools');
   await Promise.all([scripts, tools, path.join(root, '.the-workspace'), path.join(root, 'tasks/first'), path.join(root, 'tasks/second')].map((dir) => mkdir(dir, { recursive: true })));
   await writeFile(path.join(root, 'tasks/first', 'hello.md'), '# Local Markdown\n\n| One | Two |\n| --- | --- |\n| A | B |');
   await writeFile(path.join(root, 'tasks/first', 'example.ts'), 'export const example = 42;');
-  await writeFile(path.join(root, '.the-workspace/settings.json'), JSON.stringify({ version: 1, tagSettings: [{ pattern: '^frontend$', preset: 'blue' }, { pattern: '^needs-review$', preset: 'danger', priority: 10 }] }));
+  await writeFile(path.join(root, '.the-workspace/settings.json'), JSON.stringify({ version: 1, tagSettings: [{ pattern: '^frontend$', preset: 'blue' }, { pattern: '^needs-review$', preset: 'danger', priority: 10, icon: 'trophy' }] }));
   await writeFile(path.join(tools, 'run-with-node.sh'), 'printf "Fixture Node version notice\\n"; exec "$@"\n');
   await writeFile(path.join(scripts, 'task.mjs'), `
     import { resolve } from 'node:path';
@@ -40,11 +62,7 @@ async function createFixture(root) {
 test('the built app reads a workspace and keeps each task layout independent', { timeout: 30_000 }, async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), 'workspace-desktop-'));
   const root = path.join(scratch, 'fixture workspace');
-  const launch = () => _electron.launch({
-    executablePath: electron,
-    args: [appDir, `--user-data-dir=${path.join(scratch, 'profile')}`],
-    env: { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') },
-  });
+  const launch = () => launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
   let desktop;
   try {
     await createFixture(root);
@@ -60,7 +78,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['attachTerminal', 'chooseWorkspace', 'detachTerminal', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getRepositoryStatus', 'getTagSettings', 'listFiles', 'onAgentActivityChanged', 'onRepositoryStatusChanged', 'onTagSettingsChanged', 'readFile', 'readTask', 'readTerminal', 'refreshRepositories', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: ['attachTerminal', 'chooseWorkspace', 'detachTerminal', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getRepositoryStatus', 'getTagSettings', 'listFiles', 'onAgentActivityChanged', 'onRepositoryStatusChanged', 'onTagSettingsChanged', 'readFile', 'readTask', 'readTerminal', 'refreshRepositories', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveOpenTabs', 'writeTerminal'] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
 
     const windowHandle = await desktop.browserWindow(page);
@@ -98,7 +116,8 @@ test('the built app reads a workspace and keeps each task layout independent', {
     const tasks = page.getByRole('list', { name: 'Workspace tasks' });
     const first = tasks.getByRole('button', { name: /^First task/ });
     const tag = first.locator('[data-task-tag="frontend"]');
-    await tag.locator('xpath=..').locator('[data-task-tag="needs-review"] svg').waitFor();
+    await first.locator('[data-task-tag="needs-review"] svg.lucide-trophy').waitFor();
+    assert.equal(await page.getByText('Could not load tag styles:', { exact: false }).count(), 0);
     assert.deepEqual(await first.locator('[data-task-tag]').allTextContents(), ['needs-review', 'frontend']);
     const painted = await tag.evaluate((element) => getComputedStyle(element).backgroundColor);
     await theme.selectOption('dark');
@@ -195,15 +214,28 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.equal(await dashboard.getAttribute('aria-selected'), 'true');
 
     await first.click();
+    await dashboard.click();
+    await tasks.getByRole('button', { name: /^Second task/ }).click();
+    await dashboard.click();
+    await page.getByRole('tab', { name: 'Second task' }).press('Alt+ArrowLeft');
+    assert.deepEqual(await page.getByRole('tab').allTextContents(), ['The Workspace', 'Second task', 'First task']);
     await desktop.close();
+    const tabsFile = path.join(root, '.the-workspace/app/open-tabs.json');
+    const saved = JSON.parse(await readFile(tabsFile, 'utf8'));
+    assert.deepEqual(saved, { version: 1, taskIds: ['second', 'first'] });
+    await writeFile(tabsFile, JSON.stringify({ version: 1, taskIds: [...saved.taskIds, 'missing-task'] }));
     desktop = await launch();
     const restarted = await desktop.firstWindow();
     await restarted.getByRole('list', { name: 'Workspace tasks' }).getByRole('button', { name: /^First task/ }).waitFor();
-    assert.equal(await restarted.getByRole('tab').count(), 1, 'Task tabs should not be restored');
+    assert.deepEqual(await restarted.getByRole('tab').allTextContents(), ['The Workspace', 'Second task', 'First task']);
+    assert.equal(await restarted.getByRole('tab', { name: 'The Workspace' }).getAttribute('aria-selected'), 'true');
+    assert.equal(await restarted.locator('.xterm').count(), 0, 'Restoring tabs must not open their terminals');
+    await restarted.getByRole('button', { name: 'Close tab: Second task' }).click();
     await restarted.getByRole('button', { name: 'Unpin task: Second task', exact: true }).waitFor();
     assert.match(await restarted.getByRole('list', { name: 'Workspace tasks' }).getByRole('listitem').first().innerText(), /Second task/);
 
     await desktop.close();
+    assert.deepEqual(JSON.parse(await readFile(tabsFile, 'utf8')).taskIds, ['first']);
     await rename(root, path.join(scratch, 'moved workspace'));
     desktop = await launch();
     const missing = await desktop.firstWindow();
@@ -249,11 +281,7 @@ test('Pi survives pane closure and Electron restart without losing its draft', {
     const core = JSON.parse(await hc('server', 'start', '--json'));
     coreStarted = true;
     assert.equal(core.live, 0, 'The test must never run against a user core');
-    const launch = () => _electron.launch({
-      executablePath: electron,
-      args: [appDir, `--user-data-dir=${path.join(scratch, 'profile')}`],
-      env: { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper, SHELL: '/bin/sh' },
-    });
+    const launch = () => launchDesktop(path.join(scratch, 'profile'), { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper, SHELL: '/bin/sh' });
     desktop = await launch();
     await desktop.evaluate(({ dialog }, fixture) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] });
@@ -312,14 +340,7 @@ test('Pi survives pane closure and Electron restart without losing its draft', {
     await pi.getByRole('button', { name: 'Close zone' }).click();
     assert.equal((await activePi()).pid, before.pid);
     await dashboard.click();
-    await desktop.evaluate(({ Notification }) => {
-      globalThis.deliveredNotifications = [];
-      Notification.isSupported = () => true;
-      Notification.prototype.show = function () { globalThis.deliveredNotifications.push({ title: this.title, body: this.body, silent: this.silent, sound: this.sound }); };
-      new Notification({ title: 'Test probe' }).show();
-      if (globalThis.deliveredNotifications.length !== 1) throw new Error('Could not mock native Notification.show');
-      globalThis.deliveredNotifications.length = 0;
-    });
+    await desktop.evaluate(() => { globalThis.deliveredNotifications.length = 0; });
     const taskCard = page.getByRole('list', { name: 'Workspace tasks' }).getByRole('button', { name: /^First task/ });
     await writeFile(stimulus, 'idle - -');
     await taskCard.getByText('Agent idle', { exact: true }).waitFor();
@@ -366,7 +387,9 @@ test('Pi survives pane closure and Electron restart without losing its draft', {
     const restoredCard = reopened.getByRole('button', { name: /^First task/ });
     await restoredCard.getByText('Agent working', { exact: true }).waitFor();
     await restoredCard.getByText('Question awaiting an answer', { exact: true }).waitFor();
-    assert.deepEqual(await reopened.getByRole('tab').allTextContents(), ['The Workspace']);
+    assert.equal(await reopened.getByRole('tab').count(), 2);
+    await reopened.getByRole('tab', { name: /^First task/ }).waitFor();
+    assert.equal(await reopened.locator('.xterm').count(), 0);
     assert.equal((await activePi()).pid, before.pid);
     await writeFile(stimulus, 'done - -');
     await restoredCard.getByText('Turn complete', { exact: true }).waitFor();

@@ -6,6 +6,7 @@ export type BackendStatus = { state: 'ready' };
 export type TaskSummary = { id: string; title: string; archived: boolean; tags: string[]; error: string | null };
 export type TaskDetail = TaskSummary & { markdown: string };
 export type WorkspaceCatalog = { root: string; tasks: TaskSummary[] };
+export type OpenedWorkspace = WorkspaceCatalog & { openTabs: string[]; tabsWarning?: string };
 
 export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' };
 export type FileDirectory = { path: string; entries: FileEntry[]; truncated: boolean };
@@ -35,8 +36,9 @@ export interface TerminalApi {
 
 export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   getBackendStatus(): Promise<BackendStatus>;
-  chooseWorkspace(): Promise<WorkspaceCatalog | null>;
-  restoreWorkspace(): Promise<WorkspaceCatalog | null>;
+  chooseWorkspace(): Promise<OpenedWorkspace | null>;
+  restoreWorkspace(): Promise<OpenedWorkspace | null>;
+  saveOpenTabs(root: string, taskIds: string[]): Promise<void>;
   getRepositoryStatus(root: string): Promise<RepositoryStatus | null>;
   refreshRepositories(root: string): Promise<void>;
   onRepositoryStatusChanged(listener: (status: RepositoryStatus) => void): () => void;
@@ -51,6 +53,7 @@ export const channels = {
   backendStatus: 'backend:status',
   chooseWorkspace: 'workspace:choose',
   restoreWorkspace: 'workspace:restore',
+  saveOpenTabs: 'workspace:save-open-tabs',
   readTask: 'workspace:read-task',
   listFiles: 'workspace:list-files',
   readFile: 'workspace:read-file',

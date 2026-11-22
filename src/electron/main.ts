@@ -7,10 +7,14 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from '../backend/server';
 import { channels } from '../shared/desktop-api';
-import type { TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
+import type { OpenedWorkspace, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
+import { createOpenTabsStore } from './open-tabs';
 import { samplePerformance } from './performance';
 import { createLastWorkspaceStore } from './last-workspace';
 import questionExtension from '../backend/terminal/pi-question-status.ts?asset';
+
+const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
+if (hiddenTestWindow && process.platform === 'darwin') app.setActivationPolicy('prohibited');
 
 const server = createServer(undefined, { profile: app.getPath('userData'), questionExtension });
 const rendererFile = join(__dirname, '../renderer/index.html');
@@ -36,7 +40,7 @@ function activateWorkspace(root: string) {
   stopWatchingSettings = () => unwatchFile(file, changed);
 }
 let choosing = false;
-let restoring: Promise<WorkspaceCatalog | null> | undefined;
+let restoring: Promise<OpenedWorkspace | null> | undefined;
 let terminalGeneration = 0;
 
 function detachTerminalViews(): void {
@@ -69,6 +73,7 @@ async function openWindow(): Promise<void> {
     title: 'The Workspace',
     width: 1100,
     height: 750,
+    show: !hiddenTestWindow,
     ...(process.platform === 'darwin' ? {
       titleBarStyle: 'hiddenInset' as const,
       trafficLightPosition: { x: 14, y: 13 },
@@ -78,6 +83,7 @@ async function openWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: !hiddenTestWindow,
     },
   });
   window = next;
@@ -100,6 +106,16 @@ function reportStartupError(error: unknown): void {
 
 app.whenReady().then(async () => {
   const lastWorkspace = createLastWorkspaceStore(join(app.getPath('userData'), 'last-workspace.json'));
+  const tabs = createOpenTabsStore();
+  let tabWrites = 0;
+
+  async function withOpenTabs(catalog: WorkspaceCatalog): Promise<OpenedWorkspace> {
+    try { return { ...catalog, openTabs: await tabs.load(catalog.root) }; }
+    catch (error) {
+      console.error('Could not load workspace tabs:', error);
+      return { ...catalog, openTabs: [], tabsWarning: 'Could not restore saved task tabs.' };
+    }
+  }
 
   ipcMain.handle(channels.backendStatus, (event) => {
     requireApplicationWindow(event);
@@ -113,7 +129,7 @@ app.whenReady().then(async () => {
       if (!root) return null;
       const currentPath = await realpath(root).catch(() => null);
       if (currentPath !== root) throw new Error('The saved location is no longer available. Choose a workspace to continue.');
-      const catalog = await server.listTasks(root);
+      const catalog = await withOpenTabs(await server.listTasks(root));
       if (owner.isDestroyed()) return null;
       activateWorkspace(catalog.root);
       return catalog;
@@ -132,7 +148,7 @@ app.whenReady().then(async () => {
         properties: ['openDirectory'],
       });
       if (choice.canceled || !choice.filePaths[0] || owner.isDestroyed()) return null;
-      const catalog = await server.listTasks(choice.filePaths[0]);
+      const catalog = await withOpenTabs(await server.listTasks(choice.filePaths[0]));
       if (owner.isDestroyed()) return null;
       await lastWorkspace.save(catalog.root);
       if (owner.isDestroyed()) return null;
@@ -141,6 +157,13 @@ app.whenReady().then(async () => {
     } finally {
       choosing = false;
     }
+  });
+  ipcMain.handle(channels.saveOpenTabs, async (event, root: unknown, ids: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
+    tabWrites++;
+    try { await tabs.save(activeRoot, ids); }
+    finally { tabWrites--; }
   });
   ipcMain.handle(channels.listFiles, (event, root: unknown, taskId: unknown, path: unknown) => {
     requireApplicationWindow(event);
@@ -241,7 +264,12 @@ app.whenReady().then(async () => {
       window.webContents.send(channels.agentActivityChanged);
     }
   });
-  app.on('will-quit', () => {
+  app.on('will-quit', (event) => {
+    if (tabWrites > 0) {
+      event.preventDefault();
+      void tabs.flush().then(() => app.quit());
+      return;
+    }
     detachTerminalViews();
     server.terminal.stopObservers();
     stopWatchingSettings?.();

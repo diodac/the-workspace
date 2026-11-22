@@ -1,8 +1,8 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import { Pin, PinOff } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
-import type { TaskSummary, WorkspaceCatalog } from '../../shared/desktop-api';
+import type { OpenedWorkspace, TaskSummary } from '../../shared/desktop-api';
 import { AgentIndicators, useAgentActivity } from './agent-indicators';
 import { useSeenActivity } from './seen-activity';
 import { TaskScreen } from './task-screen';
@@ -23,11 +23,28 @@ function readPins(root: string | undefined): string[] {
 }
 
 export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
-  catalog: WorkspaceCatalog | null;
+  catalog: OpenedWorkspace | null;
   dashboardActions: ReactNode;
   dashboardError: string | null;
 }) {
-  const [opened, setOpened] = useState<TaskSummary[]>([]);
+  const [opened, setOpened] = useState<TaskSummary[]>(() => {
+    const byId = new Map(catalog?.tasks.map((task) => [task.id, task]));
+    return (catalog?.openTabs ?? []).flatMap((id) => byId.get(id) ?? []);
+  });
+  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set());
+  const lastWrite = useRef(opened);
+  const [tabsWarning, setTabsWarning] = useState(catalog?.tabsWarning);
+  useLayoutEffect(() => {
+    if (!catalog?.root || lastWrite.current === opened) return;
+    lastWrite.current = opened;
+    let current = true;
+    void window.workspace.saveOpenTabs(catalog.root, opened.map(({ id }) => id)).then(() => {
+      if (current) setTabsWarning(undefined);
+    }, () => {
+      if (current) setTabsWarning('Could not save open task tabs in this workspace.');
+    });
+    return () => { current = false; };
+  }, [catalog?.root, opened]);
   const [pins, setPins] = useState(() => readPins(catalog?.root));
   const pinned = new Set(pins);
   useEffect(() => {
@@ -43,9 +60,14 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
   const activities = useSeenActivity(reportedActivity, opened.find((task) => taskTab(task.id) === selected)?.id);
   const tagSettings = useTagRules(catalog?.root);
 
+  function selectTab(tab: string) {
+    setSelected(tab);
+    if (tab !== dashboard) setVisited((current) => current.has(tab) ? current : new Set([...current, tab]));
+  }
+
   function openTask(task: TaskSummary) {
     setOpened((current) => current.some(({ id }) => id === task.id) ? current : [...current, task]);
-    setSelected(taskTab(task.id));
+    selectTab(taskTab(task.id));
   }
 
   function moveTab(id: string, target: string, after: boolean) {
@@ -75,11 +97,12 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
       tabList.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
     }
     setOpened((current) => current.filter((task) => task.id !== id));
+    setVisited((current) => new Set([...current].filter((tab) => tab !== taskTab(id))));
   }
 
   return (
     <main className="flex min-h-0 flex-1 flex-col">
-      <Tabs.Root value={selected} onValueChange={setSelected} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
+      <Tabs.Root value={selected} onValueChange={selectTab} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
         <header className={`window-titlebar ${inMacTitleBar ? 'window-titlebar-mac' : ''}`}>
           <Tabs.List ref={tabList} aria-label="Workspace screens" className="screen-tabs">
             <Tabs.Trigger ref={dashboardTab} value={dashboard} className="screen-tab">The Workspace</Tabs.Trigger>
@@ -133,6 +156,7 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
             {dashboardActions}
           </div>
           {tagSettings.error && <p role="status" className="mt-3 text-xs text-muted-foreground">Could not load tag styles: {tagSettings.error}</p>}
+          {tabsWarning && <p role="status" className="mt-3 text-xs text-muted-foreground">{tabsWarning}</p>}
           {dashboardError && <p role="alert" className="mt-3 text-sm">{dashboardError}</p>}
           {!catalog ? (
             <p className="mt-2 text-sm text-muted-foreground">Select a trusted The Workspace folder to browse its tasks.</p>
@@ -165,7 +189,7 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError }: {
         </Tabs.Content>
         {catalog && opened.map((task) => (
           <Tabs.Content key={task.id} value={taskTab(task.id)} forceMount className="flex min-h-0 flex-1 p-2 data-[state=inactive]:hidden">
-            <TaskScreen root={catalog.root} task={task} active={selected === taskTab(task.id)} />
+            {visited.has(taskTab(task.id)) && <TaskScreen root={catalog.root} task={task} active={selected === taskTab(task.id)} />}
           </Tabs.Content>
         ))}
       </Tabs.Root>

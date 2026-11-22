@@ -6,6 +6,7 @@ const api: DesktopApi = {
   getBackendStatus: () => ipcRenderer.invoke(channels.backendStatus),
   chooseWorkspace: () => ipcRenderer.invoke(channels.chooseWorkspace),
   restoreWorkspace: () => ipcRenderer.invoke(channels.restoreWorkspace),
+  saveOpenTabs: (root, ids) => ipcRenderer.invoke(channels.saveOpenTabs, root, ids),
   listFiles: (root, task, path) => ipcRenderer.invoke(channels.listFiles, root, task, path),
   readFile: (root, path) => ipcRenderer.invoke(channels.readFile, root, path),
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
