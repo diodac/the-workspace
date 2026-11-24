@@ -39,19 +39,21 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
       onRenameModule: (moduleId: string, title?: string) => setTree((current) => renameModule(current, moduleId, title)),
       onMoveModule: (sourceId: string, moduleId: string, destinationId: string) => setTree((current) => moveModule(current, sourceId, moduleId, destinationId)),
     },
-    showPreview: (sourceModuleId: string, value: Module) => {
+    showPreview: (sourceModuleId: string, value: Module, automatic = false) => {
       const previewId = crypto.randomUUID();
+      const focusedZone = automatic ? document.activeElement?.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
       setLayout((current) => {
         const zone = findZone(current.tree, ({ modules }) => modules.some((module) => module.value === value));
         const preview = zone?.modules.find((module) => module.value === value);
-        if (zone && preview) return { ...current, maximizedZone: undefined, tree: activateModule(current.tree, zone.id, preview.id) };
+        if (zone && preview) return automatic ? current : { ...current, maximizedZone: undefined, tree: activateModule(current.tree, zone.id, preview.id) };
         const source = findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === sourceModuleId));
         if (!source) return current;
         const { tree } = current;
         const rightZone = tree.kind === 'split' && tree.direction === 'side-by-side' && tree.first === source && tree.second.kind === 'zone'
           ? tree.second : undefined;
         const destination = rightZone ? tree : splitZone(tree, source.id, 'side-by-side', previewId);
-        return { ...current, maximizedZone: undefined, tree: addModule(destination, rightZone?.id ?? previewId, { id: previewId, value }) };
+        return { ...current, maximizedZone: automatic ? current.maximizedZone : undefined,
+          tree: addModule(destination, rightZone?.id ?? previewId, { id: previewId, value }, !rightZone || rightZone.id !== focusedZone) };
       });
     },
   };

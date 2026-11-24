@@ -9,7 +9,7 @@ import { watchActiveTasks } from './task-watcher';
 import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
 import { createTerminalSessions } from './terminal/sessions';
-import { appendPiDraft, insertPiDraft, readPiResponse } from './terminal/pi-channel';
+import { appendPiDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse } from './terminal/pi-channel';
 import { herdrProvider } from './terminal/herdr-provider';
 import type { TerminalProvider } from './terminal/provider';
 
@@ -31,6 +31,8 @@ type Commands = {
   'terminal.attach': { request: AttachRequest; response: string };
   'terminal.end': { request: string; response: void };
   'pi.preview-response': { request: { attachment: string; ref: PiResponseRef }; response: string };
+  'pi.view-state': { request: string; response: Awaited<ReturnType<typeof readPiViewState>> };
+  'pi.close-mcp-app': { request: { attachment: string; id: string }; response: void };
   'pi.insert-draft': { request: { root: string; taskId: string; text: string; target?: PiTarget }; response: void };
   'pi.append-draft': Commands['pi.insert-draft'];
 };
@@ -84,6 +86,8 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   bus.register('terminal.attach', ({ root, context, target, size }) => terminal.attach(root, context, target, size));
   bus.register('terminal.end', (id) => terminal.end(id));
   bus.register('pi.preview-response', ({ attachment, ref }) => readPiResponse(terminal.piChannelForAttachment(attachment), ref));
+  bus.register('pi.view-state', (attachment) => readPiViewState(terminal.piChannelForAttachment(attachment)));
+  bus.register('pi.close-mcp-app', ({ attachment, id }) => closePiMcpApp(terminal.piChannelForAttachment(attachment), id));
   bus.register('pi.insert-draft', async ({ root, taskId, text, target }) => insertPiDraft(await terminal.findPiChannel(root, taskId, target), text));
   bus.register('pi.append-draft', async ({ root, taskId, text, target }) => appendPiDraft(await terminal.findPiChannel(root, taskId, target), text));
 
@@ -142,6 +146,8 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     onJiraSyncUpdate: (listener: (update: JiraSyncUpdate) => void) => bus.subscribe('jira.updated', listener),
     onWorkspaceSettingsChanged: (listener: (root: string) => void) => bus.subscribe('workspace.settings-changed', listener),
     previewPiResponse: (attachment: string, ref: PiResponseRef) => bus.execute('pi.preview-response', { attachment, ref }),
+    getPiViewState: (attachment: string) => bus.execute('pi.view-state', attachment),
+    closePiMcpApp: (attachment: string, id: string) => bus.execute('pi.close-mcp-app', { attachment, id }),
     insertPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.insert-draft', { root, taskId, text, target }),
     appendPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.append-draft', { root, taskId, text, target }),
     getBackendStatus: () => bus.execute('backend.status', undefined),

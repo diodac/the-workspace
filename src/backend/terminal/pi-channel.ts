@@ -2,6 +2,7 @@ import { lstat, mkdtemp, rmdir } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
 import type { PiResponseRef } from '../../shared/desktop-api';
+import { readMcpApps } from '../../shared/mcp-app';
 
 // Keep the label and socket naming compatible with running sessions.
 export const piChannelLabel = 'workspace-pi-preview';
@@ -22,13 +23,18 @@ export async function discardPiChannel(directory: string): Promise<void> {
   await rmdir(join('/tmp', directory)).catch(() => {});
 }
 
-async function request(path: string, input: PiResponseRef | { command: PiTextCommand; text: string }, maxReplyBytes: number) {
+type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
+  | { command: 'list-mcp-apps' } | { command: 'close-mcp-app'; id: string };
+
+type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown };
+
+async function request(path: string, input: PiRequest, maxReplyBytes: number) {
   const folder = await lstat(dirname(path)).catch(() => null);
   const endpoint = await lstat(path).catch(() => null);
   if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.() || !endpoint?.isSocket()) {
     throw new Error('The Workspace extension is unavailable in this Pi session.');
   }
-  return new Promise<{ markdown?: unknown; inserted?: unknown; error?: unknown } | null>((resolve, reject) => {
+  return new Promise<PiReply | null>((resolve, reject) => {
     const socket = createConnection(path);
     const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
     socket.setTimeout(2000, () => fail('Pi did not acknowledge the request. Check the session before retrying.'));
@@ -46,6 +52,16 @@ async function request(path: string, input: PiResponseRef | { command: PiTextCom
       catch { fail('Invalid response from the Workspace extension in Pi.'); }
     });
   });
+}
+
+export async function readPiViewState(path: string) {
+  const reply = await request(path, { command: 'list-mcp-apps' }, 32 * 1024);
+  return { apps: readMcpApps(reply?.apps) };
+}
+
+export async function closePiMcpApp(path: string, id: string): Promise<void> {
+  const reply = await request(path, { command: 'close-mcp-app', id }, 1024);
+  if (reply?.closed !== true) throw new Error('Pi could not close this MCP App.');
 }
 
 export async function readPiResponse(path: string, ref: PiResponseRef): Promise<string> {

@@ -2,11 +2,12 @@ import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
 import { createZone, findZone } from '../layout/zone-tree';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import type { ZoneLayoutState } from '../layout/use-zone-layout';
+import { isMcpAppsModule, type McpAppsModule } from './mcp-apps';
 
 export type SubagentModule = `subagent:${string}`;
 export type ParentModule = `parent:${string}`;
 export type TaskPreviewModule = 'pi-response' | 'image-preview';
-export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | TaskPreviewModule | SubagentModule | ParentModule;
+export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule;
 export const isSubagentModule = (value: unknown): value is SubagentModule => typeof value === 'string' && value.startsWith('subagent:') && isTerminalKey(value.slice(9));
 export const isParentModule = (value: unknown): value is ParentModule => typeof value === 'string' && value.startsWith('parent:') && isPiSessionKey(value.slice(7));
 export const isLeadPiModule = (value: TaskModule) => value === 'pi' || isParentModule(value);
@@ -32,6 +33,6 @@ export function restoreTaskLayout(key: string, canRun: boolean): TaskLayout {
 
 export function saveTaskLayout(key: string, layout: TaskLayout) {
   // Previews are transient and may contain conversation content. Save only the layout.
-  const saved = persistedZoneLayout(layout, (value) => value !== 'pi-response' && value !== 'image-preview');
+  const saved = persistedZoneLayout(layout, (value) => value !== 'pi-response' && value !== 'image-preview' && !isMcpAppsModule(value));
   localStorage.setItem(key, JSON.stringify({ ...saved, seenSubagents: layout.seenSubagents }));
 }

@@ -53,6 +53,23 @@ Click an image to open **Image preview** beside the terminal. Use the zoom butto
 
 The terminal uses the [Kitty graphics overlay](src/client/vendor/webterm/README.md) from the legacy app. xterm and its fit addon are pinned to compatible versions because the overlay relies on xterm’s APC parser. The Electron smoke suite checks rendering, the preview controls, and reattachment to the same Pi process through Herdr. This does not change how images are pasted or how the Markdown preview renders them.
 
+### MCP Apps in the Workspace
+
+When a tool opens an MCP App, Workspace adds an **MCP Apps** module for that Pi terminal. In a two-column layout, a terminal on the left opens the module in the existing right zone without moving keyboard focus. Later calls add views to the same list, even when they call the same tool. Switch between views without resetting them, or close them individually. Closing the module closes all its views. Views belong to the live Pi process, not the saved layout or chat history.
+
+MCP Apps run in the adapter's sandbox; a view that requests tool access asks for consent inside the module. Sign-in and OAuth are unchanged.
+
+This feature uses the local fork `pi-mcp-adapter` on branch `workspace/mcp-apps`, based on upstream `v7.0.1`. Install its dependencies from that checkout:
+
+```sh
+cd /path/to/pi-mcp-adapter
+npm ci
+```
+
+In the Pi agent directory's `settings.json` (normally `~/.pi/agent/settings.json`), replace the `npm:pi-mcp-adapter` package entry with `"/path/to/pi-mcp-adapter"` (use your absolute path). If you used the earlier patched copy, remove both its package entry and the disabled npm entry. Leave other `packages` entries untouched.
+
+The fork only embeds views in Pi terminals that load Workspace's extension; other Pi terminals retain their usual viewer. Reload Pi (`/reload`) after launching the updated Workspace build. Leave `openUi` enabled for each server whose views you want to use. To revert, restore the npm package entry in place of the local path.
+
 ### Restart the app from Pi
 
 In a built app started with `npm start`, ask Pi to restart The Workspace. If you changed the app, build it first with `npm run build`. The `app_restart` tool asks for confirmation after Pi finishes responding. It does not build, commit, or publish anything. If Pi was already open when you installed this update, run `/reload` in that terminal to load the tool.
@@ -86,4 +103,4 @@ Install `hc` (herdr-core) and `pi` for terminal features. The app uses `hc conne
 - `src/backend`: Electron-independent backend and in-process message bus.
 - `src/shared`: contract used by both sides.
 
-Run `npm test` for backend tests and `npm run test:electron` for the production build and desktop smoke tests. The smoke tests use hidden windows and capture native notifications instead of showing or playing them. Set `WORKSPACE_TEST_HC_BIN` and `WORKSPACE_TEST_PI_BIN` to the installed executables to also run an isolated herdr-core and offline Pi integration test. Run both commands through the same Node wrapper.
+Run `npm test` for backend tests and `npm run test:electron` for the production build and desktop smoke tests. The smoke tests use hidden windows and capture native notifications instead of showing or playing them. Set `WORKSPACE_TEST_HC_BIN` and `WORKSPACE_TEST_PI_BIN` to the installed executables to also run an isolated herdr-core and offline Pi integration test. Set `WORKSPACE_TEST_MCP_ADAPTER` to the local adapter fork's checkout with dependencies installed to include the MCP Apps smoke test. Run both commands through the same Node wrapper.

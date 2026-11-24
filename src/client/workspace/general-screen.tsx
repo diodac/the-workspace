@@ -14,6 +14,7 @@ import { AgentIndicators } from './agent-indicators';
 import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { FileBrowser } from './file-browser';
 import { requestPiResponse } from './pi-response-preview';
+import { isMcpAppsModule, useMcpAppModules, type McpAppsModule } from './mcp-apps';
 import { TerminalView } from './terminal-view';
 import { useScreenPiFocus } from './use-screen-pi-focus';
 
@@ -24,9 +25,9 @@ const choices = [
 ] as const;
 
 type StartModule = typeof choices[number]['value'];
-type GeneralModule = StartModule | 'pi-response' | 'image-preview';
+type GeneralModule = StartModule | 'pi-response' | 'image-preview' | McpAppsModule;
 type GeneralLayout = ZoneLayoutState<GeneralModule>;
-const titles: Record<GeneralModule, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview' };
+const titles: Record<Exclude<GeneralModule, McpAppsModule>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview' };
 const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
 
 const storageKey = (root: string, id: string) => `workspace-general-layout:v1:${JSON.stringify([root, id])}`;
@@ -63,6 +64,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
   const [response, setResponse] = useState<{ href: string; markdown: string }>();
   const [image, setImage] = useState<{ key: string; source: ImageSource }>();
   const { controls, close, setTree, showPreview } = useZoneLayout<GeneralModule, GeneralLayout>(setLayout);
+  const mcpApps = useMcpAppModules(layout.tree, showPreview, close);
   useAcknowledgeVisibleCompletions(active, agents, layout.tree, layout.maximizedZone, matchesAgent, onCompletionsSeen);
 
   useLayoutEffect(() => {
@@ -80,9 +82,13 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
 
   return <>
     {saveFailed && <p role="status" className="px-2 text-xs text-muted-foreground">Could not save this screen layout.</p>}
+    {mcpApps.closeError && <p role="alert" className="px-2 text-xs">{mcpApps.closeError}</p>}
     <ZoneLayout<GeneralModule> tree={layout.tree} maximizedZone={layout.maximizedZone} {...controls} moduleChoices={choices} onAddModule={add}
+      onCloseModule={(zoneId, moduleId) => mcpApps.dismiss(zoneId, moduleId, () => controls.onCloseModule(zoneId, moduleId))}
+      onCloseZone={(zoneId) => mcpApps.dismiss(zoneId, undefined, () => controls.onCloseZone(zoneId))}
       onEnterModule={({ id, value }) => setFocusModule(value === 'pi' || value === 'shell' ? id : undefined)}
-      showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)} moduleTitle={(module) => titles[module]}
+      showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
+      moduleTitle={(module) => isMcpAppsModule(module) ? 'MCP Apps' : titles[module]}
       renderTabIndicator={(module) => {
         const agent = agents?.findLast((agent) => matchesAgent(module, agent));
         return agent ? <AgentIndicators activities={[agent.activity]} /> : null;
@@ -97,6 +103,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
           <MarkdownPreview key={response.href} label="Pi response" text={response.markdown} copyMarkdown />
         </div>;
         if (module === 'image-preview') return image && <ImageViewer key={image.key} image={image.source} label="Image preview" alt="Terminal image" />;
+        if (isMcpAppsModule(module)) return mcpApps.render(module);
         return <TerminalView root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
           actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={onAttachmentChange}
           focusWhenAttached={active && selected && focusModule === moduleId && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
@@ -105,6 +112,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
             const response = await requestPiResponse(window.workspace, attachment, href);
             if (response && !signal.aborted) { setResponse(response); showPreview(moduleId, 'pi-response'); }
           } : undefined}
+          onMcpApps={(snapshot) => mcpApps.update(moduleId, snapshot)}
           onImageActivate={(source) => { setImage({ key: crypto.randomUUID(), source }); showPreview(moduleId, 'image-preview'); }} />;
       }} />
   </>;

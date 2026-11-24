@@ -15,6 +15,7 @@ import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { TerminalView } from './terminal-view';
 import { useScreenPiFocus } from './use-screen-pi-focus';
 import { requestPiResponse } from './pi-response-preview';
+import { isMcpAppsModule, useMcpAppModules } from './mcp-apps';
 import { isLeadPiModule, isParentModule, isSubagentModule, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
 import type { TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
 import { childValue, discoverSubagentTabs, isParentOf, ParentAgentButton, parentValue, SubagentMenu } from './subagent-tabs';
@@ -108,6 +109,7 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
   const { tree, seenSubagents, maximizedZone } = layout;
   useAcknowledgeVisibleCompletions(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
   const { setTree, setMaximizedZone, close, controls, showPreview } = useZoneLayout<TaskModule, TaskLayout>(setLayout);
+  const mcpApps = useMcpAppModules(tree, showPreview, close);
   useEffect(() => {
     if (canRun && subagents) setLayout((current) => {
       const next = discoverSubagentTabs(current, subagents);
@@ -211,17 +213,20 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
   return (
     <ReviewProvider insert={insertReview} appendSelection={appendSelection}><div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {layoutSaveFailed && <p role="status" className="px-2 text-xs text-muted-foreground">Could not save this task layout.</p>}
+      {mcpApps.closeError && <p role="alert" className="px-2 text-xs">{mcpApps.closeError}</p>}
       <ZoneLayout<TaskModule>
         tree={tree}
         maximizedZone={maximizedZone}
         {...controls}
+        onCloseModule={(zoneId, moduleId) => mcpApps.dismiss(zoneId, moduleId, () => controls.onCloseModule(zoneId, moduleId))}
+        onCloseZone={(zoneId) => mcpApps.dismiss(zoneId, undefined, () => controls.onCloseZone(zoneId))}
         moduleChoices={moduleChoices}
         onAddModule={add}
         onEnterModule={({ id, value }) => setTerminalFocus(isLeadPiModule(value) || isSubagentModule(value) || value === 'shell'
           ? { moduleId: id, source: 'activation' } : undefined)}
         showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
         moduleTitle={(module) => module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
-          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : moduleTitles[module]}
+          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? 'MCP Apps' : moduleTitles[module]}
         renderTabIndicator={renderAgentIndicator}
         renderTabActions={renderAgentActions}
         moduleHandlesClose={(module) => isLeadPiModule(module) || isSubagentModule(module) || module === 'shell'}
@@ -232,7 +237,7 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
             ? response && <ReviewableMarkdown key={response.href} label="Pi response" source={response.href} text={response.markdown} copyMarkdown />
           : module === 'image-preview'
             ? image && <ImageViewer key={image.key} image={image.source} label={moduleTitles['image-preview']} alt="Terminal image" />
-            : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
+            : isMcpAppsModule(module) ? mcpApps.render(module) : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
           onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={onAttachmentChange}
           onLinkActivate={module === 'shell' ? undefined : async ({ attachment, href, signal }) => {
             const response = await requestPiResponse(window.workspace, attachment, href);
@@ -240,6 +245,7 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
             if (response && !signal.aborted) openResponse(moduleId, response.href, response.markdown);
           }}
           onImageActivate={(source) => openImage(moduleId, source)}
+          onMcpApps={(snapshot) => mcpApps.update(moduleId, snapshot)}
           onFocus={isLeadPiModule(module) ? () => setLastPi(moduleId) : undefined}
           focusWhenAttached={active && selected && moduleId === terminalFocus?.moduleId && (!maximizedZone || maximizedZone === zoneId)}
           onFocusHandled={() => setTerminalFocus((current) => current?.moduleId === moduleId ? undefined : current)} />}

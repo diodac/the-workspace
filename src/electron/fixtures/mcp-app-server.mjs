@@ -1,0 +1,72 @@
+import { createInterface } from 'node:readline';
+
+const uri = 'ui://fixture/chart';
+const html = `<!doctype html><html><body>
+<h1>Fixture chart</h1><p id="result">Waiting for data</p>
+<label>Local state <input></label>
+<button id="details">Load details</button><p id="details-result"></p>
+<script>
+  const send = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, location.origin);
+  let receivedInput = false;
+  addEventListener('message', ({ source, origin, data }) => {
+    if (source !== window.parent || origin !== location.origin) return;
+    if (data.id === 1 && data.result) {
+      document.documentElement.dataset.hostTheme = data.result.hostContext.theme;
+      send({ method: 'ui/notifications/initialized' });
+    }
+    if (data.method === 'ui/notifications/host-context-changed' && data.params.theme) {
+      document.documentElement.dataset.hostTheme = data.params.theme;
+    }
+    if (data.method === 'ui/notifications/tool-input') receivedInput = true;
+    if (receivedInput && data.method === 'ui/notifications/tool-result') document.querySelector('#result').textContent = data.params.content[0].text;
+    if (data.id === 2 && data.result) document.querySelector('#details-result').textContent = data.result.content[0].text;
+    if (data.method === 'ui/resource-teardown') {
+      const result = document.querySelector('#result').textContent;
+      console.log('Fixture teardown requested: ' + result);
+      if (result === 'Result Gamma') return;
+      setTimeout(() => {
+        send({ id: data.id, result: {} });
+        console.log('Fixture teardown acknowledged: ' + result);
+      }, 250);
+    }
+  });
+  // Simulate an app that loads a remote bundle before starting the handshake.
+  setTimeout(() => send({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture chart', version: '1' }, appCapabilities: {} } }), 750);
+  document.querySelector('#details').onclick = () => send({ id: 2, method: 'tools/call', params: { name: 'details', arguments: {} } });
+</script></body></html>`;
+
+const respond = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');
+const text = (value) => ({ content: [{ type: 'text', text: value }] });
+let waiting;
+
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) continue;
+  let result;
+  switch (method) {
+    case 'initialize':
+      result = { protocolVersion: params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'charts', version: '1' } };
+      break;
+    case 'tools/list':
+      result = { tools: [
+        { name: 'chart', inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] }, _meta: { ui: { resourceUri: uri } } },
+        { name: 'details', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } },
+      ] };
+      break;
+    case 'resources/read':
+      result = { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: html }] };
+      break;
+    case 'resources/list': result = { resources: [] }; break;
+    case 'resources/templates/list': result = { resourceTemplates: [] }; break;
+    case 'tools/call':
+      if (params.name === 'chart' && params.arguments.label === 'Beta') { waiting = id; continue; }
+      if (params.name === 'details' && waiting !== undefined) {
+        respond(waiting, text('Result Beta'));
+        waiting = undefined;
+      }
+      result = text(params.name === 'chart' ? `Result ${params.arguments.label}` : 'Details loaded');
+      break;
+    default: process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Not implemented' } }) + '\n'); continue;
+  }
+  respond(id, result);
+}

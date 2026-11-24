@@ -52,6 +52,8 @@ const api: DesktopApi = {
   },
   readTerminal: (id) => ipcRenderer.invoke(channels.readTerminal, id),
   previewPiResponse: (id, href) => ipcRenderer.invoke(channels.previewPiResponse, id, href),
+  getPiViewState: (id) => ipcRenderer.invoke(channels.getPiViewState, id),
+  closePiMcpApp: (attachment, id) => ipcRenderer.invoke(channels.closePiMcpApp, attachment, id),
   insertPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.insertPiDraft, root, taskId, text, target),
   appendPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.appendPiDraft, root, taskId, text, target),
   writeTerminal: (id, text) => ipcRenderer.invoke(channels.writeTerminal, id, text),

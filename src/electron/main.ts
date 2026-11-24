@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from '../backend/server';
 import { channels, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget, parsePiResponseLink } from '../shared/desktop-api';
+import { isMcpAppId } from '../shared/mcp-app';
 import type { OpenedWorkspace, TabMenuAction, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
 import { createOpenTabsStore } from './open-tabs';
 import { samplePerformance } from './performance';
@@ -106,8 +107,9 @@ async function openWindow(): Promise<void> {
     window = null;
     rendererReady = false;
   });
-  next.webContents.on('did-start-loading', () => {
-    if (window !== next) return;
+  next.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    // An embedded MCP App navigates its own frames without reloading Workspace.
+    if (window !== next || !isMainFrame || isSameDocument) return;
     rendererReady = false;
     detachTerminalViews();
   });
@@ -355,6 +357,15 @@ app.whenReady().then(async () => {
     const ref = typeof href === 'string' && parsePiResponseLink(href);
     if (!ref) throw new Error('Invalid Pi response link.');
     return server.previewPiResponse(attachmentId(id), ref);
+  });
+  ipcMain.handle(channels.getPiViewState, (event, attachment: unknown) => {
+    requireApplicationWindow(event);
+    return server.getPiViewState(attachmentId(attachment));
+  });
+  ipcMain.handle(channels.closePiMcpApp, (event, attachment: unknown, id: unknown) => {
+    requireApplicationWindow(event);
+    if (!isMcpAppId(id)) throw new Error('Invalid MCP App.');
+    return server.closePiMcpApp(attachmentId(attachment), id);
   });
   for (const [channel, deliver] of [[channels.insertPiDraft, server.insertPiDraft], [channels.appendPiDraft, server.appendPiDraft]] as const) {
     ipcMain.handle(channel, (event, root: unknown, taskId: unknown, text: unknown, target: unknown) => {

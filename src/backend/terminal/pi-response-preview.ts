@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { rmdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname } from 'node:path';
@@ -16,7 +17,10 @@ type Context = {
   };
 };
 type Turn = { messageEntryId: string; message: Message; entries: unknown[] };
+type AppView = { url: string; server: string; tool: string; close(): Promise<void> };
+type AppHostRequest = { open?: (view: AppView) => (() => void) | undefined };
 type Pi = {
+  events?: { on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void };
   on(name: 'session_start' | 'session_tree', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
   on(name: 'session_shutdown', handler: (event: { reason: string }) => void | Promise<void>): void;
   on(name: 'turn_end', handler: (event: Turn) => { entries: unknown[] } | undefined): void;
@@ -43,6 +47,16 @@ export default function installResponsePreview(pi: Pi): void {
   let insertDraft: ((text: string, append: boolean) => boolean) | undefined;
   let listening = false;
   let linked = new Set<string>();
+  const apps = new Map<string, AppView>();
+  pi.events?.on('workspace:mcp-apps:host:v1', (request) => {
+    if (!listening || !session || request.open) return;
+    request.open = (view) => {
+      if (!listening || !session || apps.size >= 12) return;
+      const id = randomUUID();
+      apps.set(id, view);
+      return () => { apps.delete(id); };
+    };
+  });
 
   function updateLinks() {
     linked = new Set(session?.getBranch().flatMap((entry) => entry.type === 'custom' && entry.customType === card && validId(entry.data?.entryId) ? [entry.data.entryId] : []));
@@ -65,6 +79,18 @@ export default function installResponsePreview(pi: Pi): void {
       socket.off('data', read);
       try {
         const request = JSON.parse(input);
+        if (request?.command === 'list-mcp-apps') {
+          socket.end(JSON.stringify({ apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
+          return;
+        }
+        if (request?.command === 'close-mcp-app') {
+          const app = typeof request.id === 'string' ? apps.get(request.id) : undefined;
+          void Promise.resolve(app?.close()).then(
+            () => socket.end('{"closed":true}'),
+            () => socket.end('{"closed":false}'),
+          );
+          return;
+        }
         if (request?.command === 'insert-draft' || request?.command === 'append-draft') {
           const text: unknown = request.text;
           const valid = typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 48 * 1024 && !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text);
@@ -105,6 +131,8 @@ export default function installResponsePreview(pi: Pi): void {
   pi.on('session_shutdown', async ({ reason }) => {
     session = undefined;
     insertDraft = undefined;
+    await Promise.allSettled(Array.from(apps.values(), (app) => app.close()));
+    apps.clear();
     if (!listening) return;
     listening = false;
     await new Promise<void>((resolve) => { server.close(() => resolve()); });

@@ -3,6 +3,7 @@ import type { JiraLink } from './jira-links';
 import type { JiraSyncStatus, PerformanceSample, RepositoryStatus } from './runtime-status';
 import type { WorkspaceSettings } from './workspace-settings';
 import type { OpenTabsState, OpenTab } from './screen-tabs';
+import type { McpApp } from './mcp-app';
 
 export type BackendStatus = { state: 'ready' };
 
@@ -87,6 +88,8 @@ export type TabMenuAction = 'rename' | 'detach';
 
 export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   previewPiResponse(attachment: string, href: string): Promise<string>;
+  getPiViewState(attachment: string): Promise<{ apps: McpApp[] }>;
+  closePiMcpApp(attachment: string, id: string): Promise<void>;
   updateTag(root: string, id: string, action: 'add' | 'remove', tag: string): Promise<string[]>;
   openWebLink(href: string): Promise<void>;
   onOpenSettings(listener: () => void): () => void;
@@ -142,6 +145,8 @@ export const channels = {
   attachTerminal: 'terminal:attach',
   readTerminal: 'terminal:read',
   previewPiResponse: 'pi:preview-response',
+  getPiViewState: 'pi:view-state',
+  closePiMcpApp: 'pi:close-mcp-app',
   insertPiDraft: 'pi:insert-draft',
   appendPiDraft: 'pi:append-draft',
   writeTerminal: 'terminal:write',

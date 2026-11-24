@@ -8,11 +8,12 @@ import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
 import type { ImageSource } from '../image-source';
 import type { TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import { displayError } from './display-error';
+import type { McpAppsSnapshot } from './mcp-apps';
 import '@xterm/xterm/css/xterm.css';
 
 const terminalInset = 5;
 
-export function TerminalView({ root, context, target, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange }: {
+export function TerminalView({ root, context, target, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps }: {
   root: string; context: TerminalContext; target: TerminalTarget; actionsHost: HTMLElement; piScrollSensitivity: number;
   onFocus?(): void;
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
@@ -21,6 +22,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   focusWhenAttached: boolean;
   onFocusHandled(): void;
   onAttachmentChange(attachment?: string): void;
+  onMcpApps?(snapshot: McpAppsSnapshot): void;
 }) {
   const { kind: contextKind, id: contextId } = context;
   const kind = target.kind;
@@ -30,6 +32,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   const imageActivated = useEffectEvent(onImageActivate);
   const focusHandled = useEffectEvent(onFocusHandled);
   const attachmentChanged = useEffectEvent(onAttachmentChange);
+  const appsChanged = useEffectEvent((snapshot: McpAppsSnapshot) => onMcpApps?.(snapshot));
   const getPiScrollSensitivity = useEffectEvent(() => piScrollSensitivity);
   const currentTerminal = useRef<Terminal | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -44,6 +47,26 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     let active = true;
     let id: string | null = null;
     let linkRequest: AbortController | undefined;
+    let appsTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastApps = '';
+
+    async function observePi(attachment: string) {
+      const view = await api.getPiViewState(attachment).catch(() => undefined);
+      if (!active || id !== attachment) return;
+      if (view) {
+        const { apps } = view;
+        const ids = apps.map(({ id }) => id).join(',');
+        if (ids !== lastApps) { lastApps = ids; appsChanged({ attachment, apps }); }
+      }
+      appsTimer = setTimeout(() => void observePi(attachment), view ? 750 : 2500);
+    }
+
+    function stopObservingPi() {
+      clearTimeout(appsTimer);
+      if (id && lastApps) appsChanged({ attachment: id, apps: [] });
+      lastApps = '';
+    }
+
     const terminal = new Terminal({
       allowProposedApi: true, cursorBlink: true, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace',
       scrollbar: { width: terminalInset },
@@ -106,6 +129,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
       if (!active) return;
       linkRequest?.abort();
       setState({ kind: 'closed', message: reason });
+      stopObservingPi();
       if (id) void api.detachTerminal(id).catch(() => {});
       id = null;
       current.current = null;
@@ -139,6 +163,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
         if (!active) return;
         attachmentChanged(attachment);
         setState({ kind: 'attached' });
+        if (program === 'pi') void observePi(attachment);
         while (active) {
           const output = await api.readTerminal(attachment);
           if (!active) break;
@@ -155,6 +180,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     return () => {
       active = false;
       linkRequest?.abort();
+      stopObservingPi();
       if (id) void api.detachTerminal(id).catch(() => {});
       current.current = null;
       attachmentChanged();
@@ -187,6 +213,10 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     if (!attachment || !window.confirm('End this session and close its terminal tab?')) return;
     setEnding(true);
     try {
+      if (program === 'pi') {
+        const { apps } = await window.workspace.getPiViewState(attachment).catch(() => ({ apps: [] }));
+        await Promise.all(apps.map(({ id }) => window.workspace.closePiMcpApp(attachment, id)));
+      }
       await window.workspace.endTerminal(attachment);
       onClose();
     } catch (error) {

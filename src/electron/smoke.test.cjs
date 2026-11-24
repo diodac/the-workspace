@@ -12,6 +12,7 @@ const appDir = path.resolve(__dirname, '../..');
 const exec = promisify(execFile);
 const hcBinary = process.env.WORKSPACE_TEST_HC_BIN;
 const piBinary = process.env.WORKSPACE_TEST_PI_BIN;
+const adapterSource = process.env.WORKSPACE_TEST_MCP_ADAPTER && path.resolve(process.env.WORKSPACE_TEST_MCP_ADAPTER);
 
 async function launchDesktop(profile, env) {
   const desktop = await _electron.launch({
@@ -1312,6 +1313,122 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
     if (relaunchedPid) {
       try { process.kill(relaunchedPid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
+    try { await desktop?.close(); }
+    finally {
+      try { if (coreStarted) await hc('server', 'stop', '--json'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  }
+});
+
+test('MCP Apps open in the existing right zone and preserve independent views, consent and teardown', { timeout: 45_000, skip: !hcBinary || !piBinary || !adapterSource }, async () => {
+  const scratch = await mkdtemp(path.join('/tmp', 'ws-mcp-apps-'));
+  const root = path.join(scratch, 'workspace');
+  const piHome = path.join(scratch, 'pi-home');
+  const wrapper = path.join(scratch, 'pi-fixture');
+  const browser = path.join(scratch, 'fixture-browser');
+  const launchLog = path.join(scratch, 'browser-launched');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'MCP_UI_VIEWER']) delete env[key];
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
+  const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+  let desktop;
+  let coreStarted = false;
+  try {
+    await Promise.all([createFixture(root), mkdir(piHome), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    await writeFile(path.join(piHome, 'settings.json'), JSON.stringify({ packages: [adapterSource], extensions: ['-builtin:mcp'] }));
+    await writeFile(path.join(piHome, 'mcp-adapter.json'), JSON.stringify({ mcpServers: { charts: {
+      command: process.execPath, args: [path.join(__dirname, 'fixtures', 'mcp-app-server.mjs')],
+    } } }));
+    const fixture = path.join(scratch, 'fixture.ts');
+    await writeFile(fixture, `export default function (pi) {
+      pi.registerCommand('fixture-chart', { handler: async (label, ctx) => {
+        const request = { version: 1, server: 'charts', tool: 'chart', args: { label } };
+        pi.events.emit('pi-mcp-adapter:runtime-tool-call:v1', request);
+        const outcome = await request.result;
+        ctx.ui.notify(outcome?.ok ? JSON.stringify(outcome.result.content.map(block => block.text)).replace(/http:\\/\\/[^ ]+/g, '[local URL]') : String(outcome?.error ?? 'Adapter unavailable'));
+      } });
+    }`);
+    await writeFile(browser, `#!/bin/sh\ntouch ${quote(launchLog)}\n`, { mode: 0o700 });
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(piHome)} BROWSER=${quote(browser)}\nexec ${quote(piBinary)} --offline --no-approve --no-skills --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+    const core = await hc('server', 'start', '--json');
+    coreStarted = true;
+    assert.equal(core.live, 0);
+    desktop = await launchDesktop(path.join(scratch, 'profile'), { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+    await desktop.evaluate(({ dialog }, fixture) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] }); }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6500);
+    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const zones = page.getByRole('region', { name: 'Zone', exact: true });
+    const input = zones.first().locator('[data-terminal-input]');
+    await zones.first().getByRole('button', { name: 'Split side by side' }).click();
+    const right = zones.nth(1);
+    await right.getByRole('button', { name: 'Add Briefing' }).click();
+    const briefing = right.getByRole('tab', { name: 'Briefing', exact: true });
+    await briefing.waitFor();
+    await zones.first().locator('.xterm-rows').getByText('MCP: 1 server enabled', { exact: false }).waitFor();
+    async function chart(label) {
+      await input.focus();
+      await page.keyboard.insertText(`/fixture-chart ${label}`);
+      await page.keyboard.press('Enter');
+    }
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    await chart('Alpha');
+    const module = right.getByRole('region', { name: 'MCP Apps', exact: true });
+    try { await module.waitFor(); } catch (error) {
+      throw new Error(`MCP App did not open. Pi terminal:\n${await zones.first().locator('.xterm-rows').innerText()}`, { cause: error });
+    }
+    assert.equal(await zones.count(), 2);
+    assert.equal(await briefing.count(), 1);
+    assert.equal(await input.evaluate((el) => document.activeElement === el), true);
+    const host = (index) => module.frameLocator('iframe[title="charts · chart"]').nth(index);
+    const appFrame = (index) => host(index).frameLocator('#mcp-app').frameLocator('#mcp-app');
+    const first = appFrame(0);
+    await first.getByText('Result Alpha', { exact: true }).waitFor();
+    assert.equal(await first.locator('body').evaluate(() => typeof window.workspace), 'undefined');
+    await first.getByRole('textbox', { name: 'Local state' }).fill('keep Alpha state');
+    await first.locator('html[data-host-theme="dark"]').waitFor({ state: 'attached' });
+    await host(0).locator('html[data-theme="dark"]').waitFor({ state: 'attached' });
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    await first.locator('html[data-host-theme="light"]').waitFor({ state: 'attached' });
+    await host(0).locator('html[data-theme="light"]').waitFor({ state: 'attached' });
+    assert.equal(await first.getByRole('textbox', { name: 'Local state' }).inputValue(), 'keep Alpha state');
+    await chart('Beta');
+    const secondChoice = module.getByRole('button', { name: '2. charts · chart', exact: true });
+    await secondChoice.waitFor();
+    assert.equal(await secondChoice.getAttribute('aria-pressed'), 'false');
+    assert.equal(await page.getByRole('tab', { name: 'MCP Apps', exact: true }).count(), 1);
+    assert.equal(await input.evaluate((el) => document.activeElement === el), true);
+    await first.getByText('Result Alpha', { exact: true }).waitFor();
+    await secondChoice.click();
+    const second = appFrame(1);
+    // Beta does not return until its own app has called the details tool.
+    await second.getByText('Waiting for data', { exact: true }).waitFor();
+    await second.getByRole('button', { name: 'Load details' }).click();
+    await host(1).getByRole('button', { name: 'Allow', exact: true }).waitFor();
+    assert.equal(await second.getByText('Details loaded', { exact: true }).count(), 0);
+    await host(1).getByRole('button', { name: 'Allow', exact: true }).click();
+    await second.getByText('Details loaded', { exact: true }).waitFor();
+    await second.getByText('Result Beta', { exact: true }).waitFor();
+    const teardownMessage = (phase, label) => page.waitForEvent('console', {
+      predicate: (msg) => msg.text() === `Fixture teardown ${phase}: Result ${label}`,
+    });
+    await Promise.all([teardownMessage('acknowledged', 'Beta'), module.getByRole('button', { name: /^Close MCP App 2:/ }).click()]);
+    await secondChoice.waitFor({ state: 'detached' });
+    assert.equal(await first.getByRole('textbox', { name: 'Local state' }).inputValue(), 'keep Alpha state');
+    await chart('Gamma');
+    await secondChoice.click();
+    await appFrame(1).getByText('Result Gamma', { exact: true }).waitFor();
+    await Promise.all([
+      teardownMessage('acknowledged', 'Alpha'), teardownMessage('requested', 'Gamma'),
+      right.getByRole('button', { name: 'Close MCP Apps', exact: true }).click(),
+    ]);
+    await module.waitFor({ state: 'detached' });
+    assert.equal(await briefing.count(), 1);
+    await assert.rejects(readFile(launchLog), { code: 'ENOENT' });
+  } finally {
     try { await desktop?.close(); }
     finally {
       try { if (coreStarted) await hc('server', 'stop', '--json'); }
