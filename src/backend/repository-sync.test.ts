@@ -12,11 +12,12 @@ async function git(cwd: string, ...args: string[]) {
   return (await execute('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', '-c', 'commit.gpgsign=false', ...args], { cwd })).stdout.trim();
 }
 
-test('repository sync fast-forwards clean references only, and leaves dirty clones and task worktrees intact', async () => {
+test('repository sync updates clean references without fetching editable checkouts or changing dirty clones and worktrees', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workspace-repo-sync-'));
   const source = join(root, 'origin');
   const clean = join(root, 'repos', 'group', 'clean');
   const dirty = join(root, 'repos', 'dirty');
+  const editable = join(root, 'repos', 'group', 'editable');
   const local = join(root, 'repos', 'offline');
   const task = join(root, 'tasks', 'example');
   const sync = createRepositorySync(root, () => {});
@@ -29,6 +30,9 @@ test('repository sync fast-forwards clean references only, and leaves dirty clon
     await git(source, 'commit', '-m', 'First');
     await git(root, 'clone', source, clean);
     await git(root, 'clone', source, dirty);
+    await git(root, 'clone', source, editable);
+    await git(editable, 'config', '--local', 'workspace.editable', 'true');
+    await git(clean, 'config', '--local', 'workspace.editable', 'false');
     await git(root, 'init', local);
     await git(clean, 'worktree', 'add', '-b', 'task', task);
     const first = await git(clean, 'rev-parse', 'HEAD');
@@ -38,10 +42,12 @@ test('repository sync fast-forwards clean references only, and leaves dirty clon
     const second = await git(source, 'rev-parse', 'HEAD');
     await sync.refresh();
     const { entries, running, nextCheck } = sync.snapshot();
-    assert.deepEqual(Object.fromEntries(entries.map(({ name, state }) => [name, state])), { dirty: 'blocked', 'group/clean': 'updated', offline: 'local' });
+    assert.deepEqual(Object.fromEntries(entries.map(({ name, state }) => [name, state])), { dirty: 'blocked', 'group/clean': 'updated', 'group/editable': 'local', offline: 'local' });
     assert.equal(running, false);
     assert.ok(nextCheck && nextCheck > Date.now());
     assert.equal(await git(clean, 'rev-parse', 'HEAD'), second);
+    assert.equal(await git(editable, 'rev-parse', 'HEAD'), first);
+    assert.equal(await git(editable, 'rev-parse', 'origin/main'), first);
     assert.equal(await git(dirty, 'rev-parse', 'HEAD'), first);
     assert.equal(await git(dirty, 'rev-parse', 'origin/main'), second);
     assert.equal(await git(task, 'rev-parse', 'HEAD'), first);

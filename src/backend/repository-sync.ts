@@ -67,6 +67,11 @@ export function createRepositorySync(root: string, onChanged: (status: Repositor
         }
         try {
           set('checking');
+          const editable = await git(path, 'config', '--local', '--bool', '--get', 'workspace.editable').catch((error: NodeJS.ErrnoException) => {
+            if (Number(error.code) === 1) return 'false'; // Git exits 1 for an unset key.
+            throw error;
+          });
+          if (editable === 'true') { set('local', 'Editable checkout; automatic sync is disabled.'); continue; }
           if (!(await git(path, 'remote')).split(/\s+/).includes('origin')) { set('local'); continue; }
           set('fetching');
           await git(path, 'fetch', '--no-recurse-submodules', 'origin');
