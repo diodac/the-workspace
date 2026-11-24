@@ -1,7 +1,13 @@
-import { Columns2, Maximize, Minimize, Rows2, X } from 'lucide-react';
-import { useRef } from 'react';
-import type { CSSProperties, PointerEvent, ReactNode } from 'react';
-import type { SplitDirection, ZoneTree } from './zone-tree';
+import * as Popover from '@radix-ui/react-popover';
+import { Columns2, Maximize, Minimize, Plus, Rows2, X } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties, DragEvent, PointerEvent, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import type { TabMenuAction } from '../../shared/desktop-api';
+import { TabNameDialog } from '../ui/tab-name-dialog';
+import type { SplitDirection, ZoneModule, ZoneTree } from './zone-tree';
+
+type ModuleChoice<Module> = { value: Module; label: string };
 
 interface ZoneLayoutProps<Module> {
   tree: ZoneTree<Module>;
@@ -9,8 +15,20 @@ interface ZoneLayoutProps<Module> {
   onToggleMaximize(id: string): void;
   onSplit(id: string, direction: SplitDirection): void;
   onResize(id: string, ratio: number): void;
-  onClose(id: string): void;
-  renderModule(module: Module, controls: ReactNode, id: string): ReactNode;
+  onCloseZone(id: string): void;
+  onCloseModule(zoneId: string, moduleId: string): void;
+  onActivateModule(zoneId: string, moduleId: string): void;
+  onEnterModule?(module: ZoneModule<Module>): void;
+  onMoveModule(sourceId: string, moduleId: string, destinationId: string): void;
+  moduleChoices: readonly ModuleChoice<Module>[];
+  onAddModule(zoneId: string, module: Module): void;
+  moduleTitle(module: Module): string;
+  showTabMenu(x: number, y: number, canDetach: boolean, attachment?: string): Promise<TabMenuAction | null>;
+  onRenameModule(moduleId: string, title?: string): void;
+  renderTabIndicator?(module: ZoneModule<Module>): ReactNode;
+  renderTabActions?(module: ZoneModule<Module>, zoneId: string): ReactNode;
+  moduleHandlesClose?(module: Module): boolean;
+  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; actionsHost: HTMLElement; onAttachmentChange(attachment?: string): void }): ReactNode;
   renderEmpty(id: string): ReactNode;
 }
 
@@ -47,18 +65,57 @@ function* place<Module>(node: ZoneTree<Module>, bounds: Bounds): Generator<Place
   yield* place(node.second, { ...bounds, [axis]: { start: add(dividerStart, divider), size: scale(available, 1 - node.ratio) } });
 }
 
-export function ZoneHeader({ title, detail, actions, controls }: { title: string; detail?: ReactNode; actions?: ReactNode; controls: ReactNode }) {
-  return <header className="zone-header group">
-    <h2 className="shrink-0 font-medium">{title}</h2>
-    <div className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">{detail}</div>
-    <div role="group" aria-label="Zone layout" className="zone-controls">
-      {actions}{controls}
-    </div>
-  </header>;
+function ModuleMount<Module>({ entry, zoneId, selected, panelId, onAttachmentChange, render }: {
+  entry: ZoneModule<Module>;
+  zoneId: string;
+  selected: boolean;
+  panelId: string;
+  onAttachmentChange(attachment?: string): void;
+  render: ZoneLayoutProps<Module>['renderModule'];
+}) {
+  const [body] = useState(() => Object.assign(document.createElement('div'), { className: 'zone-module-body' }));
+  const [actionsHost] = useState(() => Object.assign(document.createElement('span'), { className: 'zone-tab-actions' }));
+
+  // The portal containers stay the same when a module moves, preserving its React and DOM state.
+  useLayoutEffect(() => {
+    function mount(host: HTMLElement, slotId: string) {
+      const slot = document.getElementById(slotId)!;
+      if (host.parentElement !== slot) slot.appendChild(host);
+    }
+    mount(body, panelId);
+    mount(actionsHost, `${panelId}-actions`);
+  });
+
+  useLayoutEffect(() => {
+    if (!selected) return;
+    const tab = document.getElementById(`${panelId}-tab`)!.parentElement!;
+    const list = tab.parentElement!;
+    const visible = list.getBoundingClientRect();
+    const bounds = tab.getBoundingClientRect();
+    if (bounds.left < visible.left) list.scrollLeft += bounds.left - visible.left;
+    else if (bounds.right > visible.right) list.scrollLeft += Math.min(bounds.left - visible.left, bounds.right - visible.right);
+  }, [panelId, selected, zoneId]);
+
+  return createPortal(render(entry.value, { moduleId: entry.id, zoneId, selected, actionsHost, onAttachmentChange }), body);
 }
 
 export function ZoneIconButton({ label, children, onClick, disabled }: { label: string; children: ReactNode; onClick(): void; disabled?: boolean }) {
   return <button type="button" aria-label={label} title={label} className="zone-icon-button" onClick={onClick} disabled={disabled}>{children}</button>;
+}
+
+function AddModuleMenu<Module>({ choices, onAdd }: { choices: readonly ModuleChoice<Module>[]; onAdd(module: Module): void }) {
+  return <Popover.Root>
+    <Popover.Trigger aria-label="Add module" title="Add module" className="zone-icon-button">
+      <Plus aria-hidden />
+    </Popover.Trigger>
+    <Popover.Portal>
+      <Popover.Content aria-label="Add module" align="end" sideOffset={4} collisionPadding={8} className="zone-module-picker">
+        {choices.map(({ value, label }) => (
+          <Popover.Close key={label} className="zone-module-option" onClick={() => onAdd(value)}>{label}</Popover.Close>
+        ))}
+      </Popover.Content>
+    </Popover.Portal>
+  </Popover.Root>;
 }
 
 function ZoneDivider({ direction, ratio, bounds, available, onResize }: {
@@ -102,34 +159,163 @@ function ZoneDivider({ direction, ratio, bounds, available, onResize }: {
   />;
 }
 
-export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
-  // Keep each zone mounted under the same React parent, even while hidden.
+const moduleDragType = 'application/x-workspace-zone-module';
+const dropZone = (target: EventTarget | null) => target instanceof Element
+  ? target.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
+
+export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
+  onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onRenameModule,
+  renderTabIndicator, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
+  const prefix = useId();
+  const panelId = (moduleId: string) => `${prefix}-module-${moduleId}`;
+  const drag = useRef<{ zoneId: string; moduleId: string }>(undefined);
+  const attachments = useRef(new Map<string, string>());
+  const [target, setTarget] = useState<string>();
+  const [nameEditor, setNameEditor] = useState<{ id: string; title: string; customized: boolean }>();
+
+  async function openTabMenu(zoneId: string, module: ZoneModule<Module>, title: string, x: number, y: number) {
+    const canDetach = moduleHandlesClose?.(module.value) ?? false;
+    try {
+      const action = await showTabMenu(x, y, canDetach, attachments.current.get(module.id));
+      if (action === 'rename') setNameEditor({ id: module.id, title, customized: module.title !== undefined });
+      else if (action === 'detach' && canDetach) onCloseModule(zoneId, module.id);
+    } catch { /* A workspace change may invalidate the menu. */ }
+  }
+
+  function saveName(title?: string) {
+    if (nameEditor) onRenameModule(nameEditor.id, title);
+    setNameEditor(undefined);
+  }
+
+  function endDrag() {
+    drag.current = undefined;
+    setTarget(undefined);
+  }
+
+  function destination(event: DragEvent) {
+    if (!drag.current || !event.dataTransfer.types.includes(moduleDragType)) return undefined;
+    const zoneId = dropZone(event.target);
+    return zoneId !== drag.current.zoneId ? zoneId : undefined;
+  }
+
+  // Keep zones mounted while maximized, and keep module mounts independent of zone placement.
   const fullBounds = { x: full, y: full };
-  return <div className="relative min-h-0 min-w-0 flex-1">
-    {Array.from(place(tree, fullBounds), (entry) => {
+  const placements = Array.from(place(tree, fullBounds));
+  return <div className="relative min-h-0 min-w-0 flex-1"
+    onDragOver={(event) => {
+      const zoneId = destination(event);
+      if (zoneId) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+      }
+      setTarget(zoneId);
+    }}
+    onDragLeave={(event) => {
+      const nextZone = dropZone(event.relatedTarget);
+      setTarget((current) => nextZone === current ? current : undefined);
+    }}
+    onDrop={(event) => {
+      const zoneId = destination(event);
+      const source = drag.current;
+      if (!zoneId || !source) return;
+      event.preventDefault();
+      endDrag();
+      onMoveModule(source.zoneId, source.moduleId, zoneId);
+    }}>
+    {placements.map((entry) => {
       if (entry.kind === 'split') {
         if (maximizedZone !== undefined) return null;
         const { id, direction, ratio } = entry.node;
         return <ZoneDivider key={`split:${id}`} direction={direction} ratio={ratio} bounds={entry.bounds}
           available={entry.available} onResize={(next) => onResize(id, next)} />;
       }
-      const { id, module } = entry.node;
+      const { id, modules, activeId } = entry.node;
       const maximized = id === maximizedZone;
       const hidden = maximizedZone !== undefined && !maximized;
       const controls = <>
-        {module !== null && tree.kind === 'split' && (
+        {modules.length > 0 && tree.kind === 'split' && (
           <ZoneIconButton label={maximized ? 'Restore layout' : 'Maximize zone'} onClick={() => onToggleMaximize(id)}>
             {maximized ? <Minimize /> : <Maximize />}
           </ZoneIconButton>
         )}
         <ZoneIconButton label="Split side by side" disabled={maximized} onClick={() => onSplit(id, 'side-by-side')}><Columns2 /></ZoneIconButton>
         <ZoneIconButton label="Split top and bottom" disabled={maximized} onClick={() => onSplit(id, 'top-and-bottom')}><Rows2 /></ZoneIconButton>
-        <ZoneIconButton label="Close zone" onClick={() => onClose(id)}><X /></ZoneIconButton>
+        {modules.length === 0 && <ZoneIconButton label="Close zone" onClick={() => onCloseZone(id)}><X /></ZoneIconButton>}
+        {moduleChoices.length > 0 && <AddModuleMenu choices={moduleChoices} onAdd={(module) => onAddModule(id, module)} />}
       </>;
       return <section key={`zone:${id}`} aria-label="Zone" inert={hidden} style={position(maximized ? fullBounds : entry.bounds)}
+        data-zone-id={id} data-module-drop={target === id || undefined}
         className={`${hidden ? 'invisible ' : ''}absolute flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border focus-within:border-ring focus-within:ring-1 focus-within:ring-ring`}>
-        {module === null ? <><ZoneHeader title="Empty zone" controls={controls} />{renderEmpty(id)}</> : renderModule(module, controls, id)}
+        <header className="zone-header">
+          {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
+            : <div role="tablist" aria-label="Zone modules" className="zone-tabs">
+              {modules.map((module, index) => {
+                const title = module.title ?? moduleTitle(module.value);
+                const panel = panelId(module.id);
+                const selected = module.id === activeId;
+                const indicator = renderTabIndicator?.(module);
+                return <div key={module.id} className="zone-tab" data-active={selected}>
+                  <button type="button" id={`${panel}-tab`} role="tab" aria-selected={selected} aria-controls={panel}
+                    aria-label={title} aria-describedby={indicator ? `${panel}-indicator` : undefined} aria-haspopup="menu"
+                    tabIndex={selected ? 0 : -1} className="zone-tab-label" draggable title={title}
+                    onClick={() => {
+                      onActivateModule(id, module.id);
+                      onEnterModule?.(module);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      void openTabMenu(id, module, title, event.clientX, event.clientY);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                        event.preventDefault();
+                        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+                        void openTabMenu(id, module, title, left, bottom);
+                        return;
+                      }
+                      const count = modules.length;
+                      const next = event.key === 'ArrowLeft' ? (index + count - 1) % count
+                        : event.key === 'ArrowRight' ? (index + 1) % count
+                        : event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : undefined;
+                      if (next === undefined) return;
+                      event.preventDefault();
+                      onActivateModule(id, modules[next].id);
+                      // Keep arrow navigation in the tab list; Enter or Space enters the module.
+                      document.getElementById(`${panelId(modules[next].id)}-tab`)?.focus();
+                    }}
+                    onDragStart={(event) => {
+                      drag.current = { zoneId: id, moduleId: module.id };
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData(moduleDragType, module.id);
+                    }}
+                    onDragEnd={endDrag}>
+                    {indicator && <span id={`${panel}-indicator`} className="inline-flex shrink-0">{indicator}</span>}
+                    <span className="truncate">{title}</span>
+                  </button>
+                  {renderTabActions?.(module, id)}
+                  <span id={`${panel}-actions`} />
+                  {!moduleHandlesClose?.(module.value) &&
+                    <ZoneIconButton label={`Close ${title}`} onClick={() => onCloseModule(id, module.id)}><X /></ZoneIconButton>}
+                </div>;
+              })}
+            </div>}
+          <div role="group" aria-label="Zone layout" className="zone-controls">{controls}</div>
+        </header>
+        {modules.length === 0 ? renderEmpty(id) : modules.map(({ id: moduleId }) => {
+          const panel = panelId(moduleId);
+          return <div key={moduleId} role="tabpanel" id={panel} aria-labelledby={`${panel}-tab`}
+            hidden={activeId !== moduleId} className="min-h-0 flex-1" />;
+        })}
       </section>;
     })}
+    {placements.flatMap(({ node }) => node.kind === 'zone' ? node.modules.map((entry) => (
+      <ModuleMount key={entry.id} entry={entry} zoneId={node.id} selected={node.activeId === entry.id}
+        panelId={panelId(entry.id)} render={renderModule} onAttachmentChange={(attachment) => {
+          if (attachment) attachments.current.set(entry.id, attachment);
+          else attachments.current.delete(entry.id);
+        }} />
+    )) : [])}
+    {nameEditor && <TabNameDialog title={nameEditor.title} onSave={saveName} onCancel={() => setNameEditor(undefined)}
+      onReset={nameEditor.customized ? () => saveName() : undefined} />}
   </div>;
 }

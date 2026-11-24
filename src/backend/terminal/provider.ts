@@ -1,0 +1,39 @@
+import type { AgentActivity, TerminalOutput, TerminalSize } from '../../shared/desktop-api';
+
+export type TerminalLabels = Record<string, string>;
+export type LiveTerminal = {
+  address: string;
+  cwd: string;
+  name?: string;
+  parent?: string;
+  labels: Record<string, unknown>;
+  activity: AgentActivity;
+};
+export type TerminalLaunch = {
+  argv: string[];
+  cwd: string;
+  size: TerminalSize;
+  name: string;
+  env: Record<string, string>;
+  labels: TerminalLabels;
+};
+export interface SessionStream {
+  next(): Promise<TerminalOutput>;
+  write(text: string): void;
+  resize(size: TerminalSize): void;
+  close(): void;
+}
+export interface TerminalControl {
+  coreId: string;
+  list(labels?: TerminalLabels): Promise<LiveTerminal[]>;
+  launch(request: TerminalLaunch): Promise<string>;
+  setLabels(address: string, labels: TerminalLabels): Promise<void>;
+  attach(address: string, size: TerminalSize): Promise<SessionStream>;
+  end(address: string): Promise<void>;
+  close(): void;
+}
+export interface TerminalProvider {
+  connect(): Promise<TerminalControl>;
+  watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean) => void, setPid: (pid: number | undefined) => void): () => void;
+  watchList(labels: TerminalLabels, changed: () => void): () => void;
+}

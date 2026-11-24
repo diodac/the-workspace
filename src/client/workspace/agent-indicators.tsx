@@ -1,17 +1,28 @@
+import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleQuestionMark, CircleX, LoaderCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { AgentActivity, AgentState } from '../../shared/desktop-api';
+import type { AgentActivity, AgentState, SessionActivity } from '../../shared/desktop-api';
+import { screenTabKey } from '../../shared/screen-tabs';
 
-const noActivities: ReadonlyMap<string, AgentActivity> = new Map();
+type ActivityByScreen = ReadonlyMap<string, readonly SessionActivity[]>;
+const noActivities: ActivityByScreen = new Map();
 
-export function useAgentActivity(root: string | undefined): ReadonlyMap<string, AgentActivity> {
-  const [snapshot, setSnapshot] = useState<{ root: string; activities: ReadonlyMap<string, AgentActivity> }>();
+export function useAgentActivity(root: string | undefined): ActivityByScreen {
+  const [snapshot, setSnapshot] = useState<{ root: string; activities: ActivityByScreen }>();
   useEffect(() => {
     if (!root) return;
     let generation = 0;
     const refresh = () => {
       const current = ++generation;
       void window.workspace.getAgentActivity(root).then((items) => {
-        if (current === generation) setSnapshot({ root, activities: new Map(items.map(({ taskId, activity }) => [taskId, activity])) });
+        if (current !== generation) return;
+        const activities = new Map<string, SessionActivity[]>();
+        for (const item of items) {
+          const key = screenTabKey({ kind: item.context.kind === 'task' ? 'task' : 'general', id: item.context.id });
+          const agents = activities.get(key);
+          if (agents) agents.push(item);
+          else activities.set(key, [item]);
+        }
+        setSnapshot({ root, activities });
       }).catch(() => {
         if (current === generation) setSnapshot({ root, activities: noActivities });
       });
@@ -23,26 +34,33 @@ export function useAgentActivity(root: string | undefined): ReadonlyMap<string, 
   return snapshot && snapshot.root === root ? snapshot.activities : noActivities;
 }
 
-const stateLabel: Record<AgentState, string> = {
-  unknown: 'Agent status unknown',
-  idle: 'Agent idle',
-  working: 'Agent working',
-  done: 'Turn complete',
-  blocked: 'Agent needs input',
-  error: 'Agent error',
-  exited: 'Agent exited',
-};
+const markers = {
+  working: [LoaderCircle, 'Agent working'],
+  done: [CircleCheck, 'Turn complete'],
+  question: [CircleQuestionMark, 'Question awaiting an answer'],
+  blocked: [CircleQuestionMark, 'Agent needs input'],
+  error: [CircleAlert, 'Agent error'],
+  idle: [Circle, 'Agent idle'],
+  unknown: [CircleDashed, 'Agent status unknown'],
+  exited: [CircleX, 'Agent exited'],
+} satisfies Record<AgentState | 'question', [typeof Circle, string]>;
+type Marker = keyof typeof markers;
+const markerOrder = Object.keys(markers) as Marker[];
 
-export function AgentIndicators({ activity, compact = false }: { activity: { state?: AgentState; question: boolean }; compact?: boolean }) {
-  return (
-    <span className={`inline-flex shrink-0 items-center ${compact ? 'gap-1.5' : 'gap-2'}`} aria-label="Agent activity">
-      {activity.state && <span className={compact ? 'inline-flex items-center' : 'task-tag inline-flex items-center gap-1.5'} title={stateLabel[activity.state]}>
-        <span aria-hidden="true" className="agent-state-dot" data-state={activity.state} />
-        <span className={compact ? 'sr-only' : undefined}>{stateLabel[activity.state]}</span>
-      </span>}
-      {activity.question && <span className={compact ? 'agent-question-icon' : 'task-tag font-semibold'} title="Question awaiting an answer">
-        {compact ? <><span aria-hidden="true">?</span><span className="sr-only">Question awaiting an answer</span></> : 'Question awaiting an answer'}
-      </span>}
-    </span>
-  );
+export function AgentIndicators({ activities, hideRedundantIdle = false }: { activities: readonly AgentActivity[]; hideRedundantIdle?: boolean }) {
+  const markersPresent = new Set<Marker>(activities.map(({ state }) => state));
+  if (activities.some(({ question }) => question)) {
+    markersPresent.delete('blocked');
+    markersPresent.add('question');
+  }
+  if (hideRedundantIdle && markersPresent.size > 1) markersPresent.delete('idle');
+  return <span className="inline-flex shrink-0 items-center gap-1.5">
+    {markerOrder.filter((marker) => markersPresent.has(marker)).map((marker) => {
+      const [Icon, label] = markers[marker];
+      return <span key={marker} className={marker === 'question' ? 'agent-question-icon inline-flex items-center' : 'inline-flex items-center'} title={label}>
+        <Icon aria-hidden="true" className={`agent-marker size-3 shrink-0 ${marker === 'working' ? 'motion-safe:animate-spin' : ''}`} data-state={marker === 'question' ? 'blocked' : marker} />
+        <span className="sr-only">{label}</span>
+      </span>;
+    })}
+  </span>;
 }

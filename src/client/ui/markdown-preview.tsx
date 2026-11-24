@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef, type ComponentType, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import Markdown, { type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { webUrl } from '../../shared/web-url';
 import { MermaidDiagram } from './mermaid-diagram';
 import { SortableMarkdownTable } from './sortable-markdown-table';
 import type { OnReviewTarget, ReviewTarget } from './review';
@@ -21,6 +22,7 @@ const block = (node: Node | null) => (node instanceof Element ? node : node?.par
 function reviewSelection(host: HTMLElement, onTarget: OnReviewTarget, clicked?: EventTarget) {
   const selection = window.getSelection();
   const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+  if (!range && clicked instanceof Element && clicked.closest('a[href]')) { onTarget(undefined); return; }
   const start = block(range?.startContainer ?? (clicked instanceof Node ? clicked : null));
   const end = range ? block(range.endContainer) : start;
   if (!start || !end || !host.contains(start) || !host.contains(end)) { onTarget(undefined); return; }
@@ -32,9 +34,18 @@ function reviewSelection(host: HTMLElement, onTarget: OnReviewTarget, clicked?: 
   onTarget(quote && last > first ? { start: first, end: last, quote } : undefined, anchor);
 }
 
-function previewComponents(codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>): Components {
+function previewComponents(openLink: (href: string) => void, codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>): Components {
   return {
-    a: ({ children }) => <span>{children}</span>,
+    a: ({ href, title, children }) => {
+      const url = webUrl(href);
+      if (!url) return <span>{children}</span>;
+      return <a href={url.href} title={title} draggable={false} className="underline underline-offset-2 hover:text-muted-foreground" onClick={(event) => {
+        event.preventDefault();
+        const selection = window.getSelection();
+        if (event.detail && selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return;
+        openLink(url.href);
+      }}>{children}</a>;
+    },
     img: ({ alt }) => alt ? <span>{alt}</span> : null,
     h1: ({ node, ...props }) => <h1 {...props} {...anchor(node)} />,
     h2: ({ node, ...props }) => <h2 {...props} {...anchor(node)} />,
@@ -62,15 +73,28 @@ function previewComponents(codeBlockRenderers?: ReadonlyMap<string, BlockRendere
   };
 }
 
-export const MarkdownPreview = memo(function MarkdownPreview({ text, label, codeBlockRenderers, onReviewTarget, markedTargets }: {
+export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copyMarkdown, codeBlockRenderers, onReviewTarget, markedTargets }: {
   text: string;
   label: string;
+  copyMarkdown?: boolean;
   codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>;
   onReviewTarget?: OnReviewTarget;
   markedTargets?: readonly ReviewTarget[];
 }) {
   const host = useRef<HTMLElement>(null);
-  const components = useMemo(() => previewComponents(codeBlockRenderers), [codeBlockRenderers]);
+  const [copyStatus, setCopyStatus] = useState('');
+  const [linkError, setLinkError] = useState(false);
+  const components = useMemo(() => previewComponents((href) => {
+    setLinkError(false);
+    void window.workspace.openWebLink(href).catch(() => setLinkError(true));
+  }, codeBlockRenderers), [codeBlockRenderers]);
+
+  async function copySource() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyStatus('Markdown copied.');
+    } catch { setCopyStatus('Could not copy Markdown.'); }
+  }
   useEffect(() => {
     for (const node of host.current?.querySelectorAll<HTMLElement>('[data-review-start]') ?? []) {
       const start = Number(node.dataset.reviewStart);
@@ -78,9 +102,16 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, code
       node.classList.toggle('review-mark', markedTargets?.some((target) => start >= target.start && end <= target.end) ?? false);
     }
   }, [markedTargets, components, text]);
-  return <article ref={host} aria-label={label} className="markdown-preview p-5" tabIndex={onReviewTarget ? 0 : undefined}
-    onMouseUp={onReviewTarget && ((event) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('button'))) reviewSelection(event.currentTarget, onReviewTarget, event.target); })}
-    onKeyUp={onReviewTarget && ((event) => { if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key)) reviewSelection(event.currentTarget, onReviewTarget); })}>
-    <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>{text}</Markdown>
-  </article>;
+  return <>
+    {copyMarkdown && <div className="flex items-center gap-2 px-5 pt-3">
+      <button type="button" className="action" onClick={() => void copySource()}>Copy Markdown</button>
+      <span role="status" className="text-xs text-muted-foreground">{copyStatus}</span>
+    </div>}
+    {linkError && <p role="alert" className="px-5 pt-3 text-sm">Could not open link in the browser.</p>}
+    <article ref={host} aria-label={label} className="markdown-preview p-5" tabIndex={onReviewTarget ? 0 : undefined}
+      onMouseUp={onReviewTarget && ((event) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('button'))) reviewSelection(event.currentTarget, onReviewTarget, event.target); })}
+      onKeyUp={onReviewTarget && ((event) => { if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key)) reviewSelection(event.currentTarget, onReviewTarget); })}>
+      <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}>{text}</Markdown>
+    </article>
+  </>;
 });

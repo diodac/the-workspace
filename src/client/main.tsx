@@ -1,8 +1,9 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { DesktopApi, OpenedWorkspace } from '../shared/desktop-api';
+import type { DesktopApi, JiraSyncUpdate, OpenedWorkspace } from '../shared/desktop-api';
 import { displayError } from './workspace/display-error';
 import { StatusBar } from './workspace/status-bar';
+import { JiraSettingsDialog } from './workspace/jira-settings-dialog';
 import { WorkspaceView } from './workspace/workspace-view';
 import './styles.css';
 
@@ -31,6 +32,12 @@ function readTheme(): Theme {
 const initialTheme = readTheme();
 document.documentElement.dataset.theme = initialTheme;
 
+type JiraTagUpdate = Extract<JiraSyncUpdate, { kind: 'tags' }>;
+
+function withUpdatedTags(catalog: OpenedWorkspace | null, { root, id, tags }: Omit<JiraTagUpdate, 'kind'>) {
+  return catalog?.root === root ? { ...catalog, tasks: catalog.tasks.map(task => task.id === id ? { ...task, tags } : task) } : catalog;
+}
+
 function App() {
   const [theme, setTheme] = useState(initialTheme);
   const [showMetrics, setShowMetrics] = useState(() => {
@@ -40,7 +47,50 @@ function App() {
   const [catalog, setCatalog] = useState<OpenedWorkspace | null>(null);
   const [opening, setOpening] = useState(false);
   const [restoring, setRestoring] = useState(true);
+  const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const openingUpdates = useRef<JiraTagUpdate[] | null>(null);
+  const tagRevision = useRef(0);
+  const [catalogError, setCatalogError] = useState<{ root: string; message: string }>();
+  const root = catalog?.root;
+
+  useEffect(() => window.workspace.onOpenSettings(() => setShowSettings(true)), []);
+
+  useEffect(() => window.workspace.onJiraSyncUpdate(update => {
+    if (update.kind !== 'tags') return;
+    openingUpdates.current?.push(update);
+    tagRevision.current++;
+    setCatalog(current => withUpdatedTags(current, update));
+  }), []);
+
+  useEffect(() => {
+    if (!root) return;
+    let closed = false;
+    let running = false;
+    let pending = false;
+    async function refresh() {
+      if (!root || closed) return;
+      if (running) { pending = true; return; }
+      running = true;
+      const revision = tagRevision.current;
+      try {
+        const next = await window.workspace.listTasks(root);
+        if (!closed && !pending && revision === tagRevision.current) {
+          setCatalog(current => current?.root === next.root ? { ...current, tasks: next.tasks } : current);
+          setCatalogError(undefined);
+        }
+      } catch (error) {
+        if (!closed && !pending) setCatalogError({ root, message: `Could not refresh tasks. ${displayError(error)}` });
+      } finally {
+        running = false;
+        if (pending || revision !== tagRevision.current) { pending = false; void refresh(); }
+      }
+    }
+    const unsubscribe = window.workspace.onTasksChanged(change => { if (change.root === root) void refresh(); });
+    // Catch changes between the opening snapshot and the subscription.
+    void refresh();
+    return () => { closed = true; unsubscribe(); };
+  }, [root]);
 
   useEffect(() => {
     let active = true;
@@ -50,15 +100,19 @@ function App() {
         if (!active) return;
         setStatus(state);
         try {
+          openingUpdates.current = [];
           const saved = await window.workspace.restoreWorkspace();
-          if (active && saved) setCatalog(saved);
+          if (active && saved) setCatalog((openingUpdates.current ?? []).reduce<OpenedWorkspace | null>(withUpdatedTags, saved));
         } catch (failure) {
           if (active) setError(`Could not reopen the last workspace. ${displayError(failure)}`);
         }
       } catch {
         if (active) setStatus('unavailable');
       } finally {
-        if (active) setRestoring(false);
+        if (active) {
+          openingUpdates.current = null;
+          setRestoring(false);
+        }
       }
     }
     void initialize();
@@ -77,12 +131,14 @@ function App() {
   async function chooseWorkspace() {
     setOpening(true);
     setError(null);
+    openingUpdates.current = [];
     try {
       const next = await window.workspace.chooseWorkspace();
-      if (next) setCatalog(next);
+      if (next) setCatalog((openingUpdates.current ?? []).reduce<OpenedWorkspace | null>(withUpdatedTags, next));
     } catch (failure) {
       setError(displayError(failure));
     } finally {
+      openingUpdates.current = null;
       setOpening(false);
     }
   }
@@ -92,6 +148,10 @@ function App() {
       <WorkspaceView
         key={catalog?.root}
         catalog={catalog}
+        onTagsChanged={(root, id, tags) => {
+          tagRevision.current++;
+          setCatalog(current => withUpdatedTags(current, { root, id, tags }));
+        }}
         dashboardActions={(
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -114,9 +174,10 @@ function App() {
             </label>
           </div>
         )}
-        dashboardError={error}
+        dashboardError={error ?? (catalogError?.root === root ? catalogError?.message ?? null : null)}
       />
       <StatusBar root={catalog?.root} backend={statusText[status]} showMetrics={showMetrics} />
+      {showSettings && <JiraSettingsDialog onClose={() => setShowSettings(false)} />}
     </div>
   );
 }

@@ -1,0 +1,58 @@
+import { useCallback } from 'react';
+import { activateModule, addModule, closeModule, closeZone, createZone, findZone, moveModule, renameModule, resizeSplit, splitZone } from './zone-tree';
+import type { SplitDirection, ZoneTree } from './zone-tree';
+
+export type ZoneLayoutState<Module> = { tree: ZoneTree<Module>; maximizedZone?: string };
+
+export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(setLayout: (update: (current: State) => State) => void) {
+  const setTree = useCallback((update: (tree: ZoneTree<Module>) => ZoneTree<Module>) => {
+    setLayout((current) => {
+      const tree = update(current.tree);
+      return tree === current.tree ? current : { ...current, tree };
+    });
+  }, [setLayout]);
+  const setMaximizedZone = useCallback((id?: string) => {
+    setLayout((current) => current.maximizedZone === id ? current : { ...current, maximizedZone: id });
+  }, [setLayout]);
+
+  function close(moduleId: string) {
+    setLayout((current) => {
+      const zone = findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === moduleId));
+      if (!zone) return current;
+      return { ...current, tree: closeModule(current.tree, zone.id, moduleId),
+        maximizedZone: current.maximizedZone === zone.id && zone.modules.length === 1 ? undefined : current.maximizedZone };
+    });
+  }
+
+  return {
+    setTree, setMaximizedZone, close,
+    controls: {
+      onToggleMaximize: (id: string) => setLayout((current) => ({ ...current, maximizedZone: current.maximizedZone === id ? undefined : id })),
+      onSplit: (id: string, direction: SplitDirection) => {
+        const newId = crypto.randomUUID();
+        setTree((current) => splitZone(current, id, direction, newId));
+      },
+      onResize: (id: string, ratio: number) => setTree((current) => resizeSplit(current, id, ratio)),
+      onCloseZone: (id: string) => setTree((current) => closeZone(current, id) ?? createZone(id)),
+      onCloseModule: (_zoneId: string, moduleId: string) => close(moduleId),
+      onActivateModule: (zoneId: string, moduleId: string) => setTree((current) => activateModule(current, zoneId, moduleId)),
+      onRenameModule: (moduleId: string, title?: string) => setTree((current) => renameModule(current, moduleId, title)),
+      onMoveModule: (sourceId: string, moduleId: string, destinationId: string) => setTree((current) => moveModule(current, sourceId, moduleId, destinationId)),
+    },
+    showPreview: (sourceModuleId: string, value: Module) => {
+      const previewId = crypto.randomUUID();
+      setLayout((current) => {
+        const zone = findZone(current.tree, ({ modules }) => modules.some((module) => module.value === value));
+        const preview = zone?.modules.find((module) => module.value === value);
+        if (zone && preview) return { ...current, maximizedZone: undefined, tree: activateModule(current.tree, zone.id, preview.id) };
+        const source = findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === sourceModuleId));
+        if (!source) return current;
+        const { tree } = current;
+        const rightZone = tree.kind === 'split' && tree.direction === 'side-by-side' && tree.first === source && tree.second.kind === 'zone'
+          ? tree.second : undefined;
+        const destination = rightZone ? tree : splitZone(tree, source.id, 'side-by-side', previewId);
+        return { ...current, maximizedZone: undefined, tree: addModule(destination, rightZone?.id ?? previewId, { id: previewId, value }) };
+      });
+    },
+  };
+}

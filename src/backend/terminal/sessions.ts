@@ -1,25 +1,26 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type { AgentActivity, PiResponseRef, TaskAgentActivity, TerminalProgram, TerminalSize } from '../../shared/desktop-api';
-import type { WorkspaceInventory, WorkspaceReader } from '../workspace-cli';
-import { trackCompletedTurn, watchAgent } from './activity';
-import { prepareLaunch } from './agent';
-import { HerdrConnection } from './herdr';
-import { TerminalStream } from './stream';
-import { allocatePiChannel, discardPiChannel, piChannelLabel, piSocket, readPiResponse } from './pi-channel';
+import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
+import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, TerminalContext, TerminalProgram, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
+import type { WorkspaceReader } from '../workspace-cli';
+import type { PiProcess } from '../../shared/runtime-status';
+import { trackCompletedTurn } from './completed-turn';
+import { piChannelFromLabels, prepareLaunch, type PiExtensions } from './agent';
+import type { LiveTerminal, SessionStream, TerminalControl, TerminalProvider } from './provider';
 
 const sessionLabel = 'workspace-app-session';
+const piTaskLabel = 'workspace-app-pi-task';
+const generalTabLabel = 'workspace-app-general-tab';
+const moduleLabel = 'workspace-app-terminal-key';
+const sessionName = (key: string) => `ws-${key.slice(0, 29)}`;
 
-type OpenSession = { address: string; piChannel?: string };
+type OpenSession = { address: string; piChannel?: string; session?: AgentSession; identityRank?: number };
 
-type LiveSession = { address: string; cwd: string; name: string; labels: Record<string, unknown> };
+type AppSession = LiveTerminal & { name: string; labels: Record<string, unknown> & { [sessionLabel]: string } };
 
-function isAppSession(value: unknown): value is LiveSession {
-  if (!value || typeof value !== 'object') return false;
-  const { address, cwd, name, state, labels } = value as Partial<LiveSession> & { state?: unknown };
-  return state === 'live' && typeof address === 'string' && /^t\w+$/.test(address)
-    && typeof cwd === 'string' && typeof name === 'string' && typeof labels?.[sessionLabel] === 'string';
+function isAppSession(value: LiveTerminal): value is AppSession {
+  return typeof value.name === 'string' && typeof value.labels[sessionLabel] === 'string';
 }
 
 function insideTasks(tasksDir: string, cwd: string): boolean {
@@ -27,66 +28,192 @@ function insideTasks(tasksDir: string, cwd: string): boolean {
   return Boolean(subpath) && !isAbsolute(subpath) && subpath !== '..' && !subpath.startsWith(`..${sep}`);
 }
 
-export function createTerminalSessions(workspace: WorkspaceReader, profile: string, extensions: { questions?: string; preview?: string }, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string) => void) {
-  type ObservedAgent = { coreId: string; address: string; pid?: number; activity: AgentActivity; stop: () => void };
-  const agents = new Map<string, Map<string, ObservedAgent>>();
-  let stopped = false;
+export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiExtensions, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string) {
+  type ObservedAgent = { coreId: string; session: AgentSession; identityRank?: number; pid?: number; activity: AgentActivity; stop: () => void };
+  type ObservedScreen = { context: TerminalContext; sessions: Map<string, ObservedAgent> };
+  type Observation = { root: string; screens: Map<string, ObservedScreen>; stopSubagents?: () => void };
+  let observation: Observation | undefined;
 
-  function observe(root: string, taskId: string, coreId: string, address: string) {
-    if (stopped) return;
-    let tasks = agents.get(root);
-    if (!tasks) agents.set(root, tasks = new Map());
-    const previous = tasks.get(taskId);
-    if (previous?.coreId === coreId && previous.address === address) return;
-    previous?.stop();
-    const entry: ObservedAgent = { coreId, address, activity: { state: 'unknown', question: false }, stop: () => {} };
-    tasks.set(taskId, entry);
+  function observe(scope: Observation, context: TerminalContext, coreId: string, address: string, session: AgentSession, identityRank?: number) {
+    if (observation !== scope) return;
+    const { root, screens } = scope;
+    const screenKey = `${context.kind}:${context.id}`;
+    let screen = screens.get(screenKey);
+    if (!screen) screens.set(screenKey, screen = { context, sessions: new Map() });
+    const { sessions } = screen;
+    const previous = sessions.get(address);
+    if (previous?.coreId === coreId) {
+      if (session.kind === 'pi-session' && session.terminalKey && previous.session.kind === 'pi-session' && !previous.session.terminalKey) {
+        previous.session = session;
+        previous.identityRank = identityRank;
+        onActivity(root);
+      }
+      return;
+    }
+    // Do not keep exited reports across new sessions.
+    for (const [key, agent] of sessions) {
+      if (agent.coreId !== coreId || agent.activity.state === 'exited') { agent.stop(); sessions.delete(key); }
+    }
+    const entry: ObservedAgent = { coreId, session, identityRank, activity: { state: 'unknown', question: false }, stop: () => {} };
+    sessions.set(address, entry);
     const completedTurn = trackCompletedTurn();
-    entry.stop = watchAgent(coreId, address, (activity, live) => {
-      if (completedTurn(activity, live)) onCompletedTurn(root, taskId);
-      if (entry.activity.state === activity.state && entry.activity.question === activity.question) return;
+    entry.stop = provider.watchAgent(coreId, address, (activity, live) => {
+      if (observation !== scope) return;
+      if (context.kind === 'task' && session.kind === 'pi-session' && completedTurn(activity, live)) onCompletedTurn(root, context.id);
+      if (entry.activity.state === activity.state && entry.activity.question === activity.question
+        && entry.activity.completionId === activity.completionId) return;
       entry.activity = activity;
       onActivity(root);
     }, (pid) => { entry.pid = pid; });
     onActivity(root);
   }
   const opening = new Map<string, Promise<OpenSession>>();
-  const views = new Map<string, OpenSession & { stream: TerminalStream; peer: HerdrConnection }>();
-
-  function identity(root: string, taskId: string, cwd: string, program: TerminalProgram) {
-    // Keep the recovery key in herdr, alongside the process it identifies. A unique live name
-    // also prevents two desktop processes sharing a profile from launching duplicate sessions.
-    const key = createHash('sha256').update(JSON.stringify([profile, root, taskId, cwd, program])).digest('hex');
-    return { key, name: `ws-${key.slice(0, 29)}` };
+  const views = new Map<string, OpenSession & { stream: SessionStream; coreId: string; root: string }>();
+  // Prefer the original profile identity; also reconnect sessions started under the current path.
+  const profiles = [...new Set([savedProfileId ?? profile, profile])].map(id => ({ id, key: createHash('sha256').update(id).digest('hex') }));
+  const profileKey = profiles[0].key;
+  const subagentProfile = (key: string) => ({ 'workspace-app-subagent-profile': key });
+  function stopObserving() {
+    const previous = observation;
+    observation = undefined;
+    previous?.stopSubagents?.();
+    for (const { sessions } of previous?.screens.values() ?? []) for (const agent of sessions.values()) agent.stop();
   }
 
-  async function listAppSessions(peer: HerdrConnection, labels: Record<string, string> = {}): Promise<LiveSession[]> {
-    const { terminals } = await peer.call('terminal.list', { labels });
-    if (!Array.isArray(terminals)) throw new Error('herdr-core did not return a terminal list.');
-    return terminals.filter(isAppSession);
-  }
-
-  async function restoreActivity({ root, tasks }: WorkspaceInventory): Promise<void> {
-    const candidates = tasks.flatMap(({ id, archived, error, directory }) => !archived && !error && directory ? [{ id, directory }] : []);
-    if (stopped || candidates.length === 0) return;
-    const before = new Map(agents.get(root));
-    const peer = await HerdrConnection.connect();
-    try {
-      const sessions = await listAppSessions(peer);
-      if (!sessions.length || stopped) return;
-      const byKey = new Map(sessions.map((session) => [session.labels[sessionLabel], session]));
-      const tasksDir = await realpath(join(root, 'tasks'));
-      await Promise.all(candidates.map(async ({ id, directory }) => {
-        const cwd = await realpath(directory).catch(() => undefined);
-        // A terminal opened while this inventory was loading takes precedence.
-        if (!cwd || !insideTasks(tasksDir, cwd) || agents.get(root)?.get(id) !== before.get(id)) return;
-        const { key, name } = identity(root, id, cwd, 'pi');
-        const session = byKey.get(key);
-        if (session?.cwd === cwd && session.name === name) observe(root, id, peer.coreId, session.address);
-      }));
-    } finally {
-      peer.close();
+  function startObserving(root: string) {
+    if (observation?.root === root) return;
+    stopObserving();
+    const scope: Observation = { root, screens: new Map() };
+    observation = scope;
+    let refreshing = false;
+    let dirty = false;
+    async function refresh() {
+      if (observation !== scope) return;
+      if (refreshing) { dirty = true; return; }
+      refreshing = true;
+      // An unavailable terminal provider must not prevent opening a workspace.
+      try { await restoreActivity(scope); } catch { /* Activity is optional. */ }
+      finally {
+        refreshing = false;
+        if (dirty) { dirty = false; void refresh(); }
+      }
     }
+    if (extensions.delegation) {
+      const stops = profiles.map(({ key }) => provider.watchList(subagentProfile(key), () => {
+        if (observation !== scope) return;
+        onSubagentsChanged(root);
+        void refresh();
+      }));
+      scope.stopSubagents = () => stops.forEach(stop => stop());
+    }
+    void refresh();
+  }
+
+  function subagentFromTerminal({ labels, parent, address, activity, cwd }: LiveTerminal, taskCwd: string) {
+    // The task label identifies the lead’s screen even when the worker starts elsewhere.
+    const launchCwd = labels['workspace-app-subagent-cwd'] ?? taskCwd;
+    if (cwd !== launchCwd || !parent || labels['workspace-app-subagent-parent'] !== parent) return;
+    const id = labels['workspace-app-delegation'];
+    const name = labels['workspace-app-subagent-name'];
+    if (!isTerminalKey(id) || typeof name !== 'string' || name.length > 64) return;
+    return { id, name, address, parent, activity };
+  }
+
+  async function findSubagents(peer: TerminalControl, root: string, taskId: string): Promise<Subagent[]> {
+    const cwd = await taskDirectory(root, taskId);
+    const keys = identities(root, taskId, cwd, 'pi');
+    const terminals = (await Promise.all(profiles.map(({ key }, index) => peer.list({
+      ...subagentProfile(key), 'workspace-app-subagent-task': keys[index],
+    })))).flat();
+    if (!terminals.length) return [];
+    const parents = new Map((await Promise.all(keys.map(key => listAppSessions(peer, { [piTaskLabel]: key }))))
+      .flat().filter(session => matchesPiTask(session, cwd, keys)).map(session => [session.address, session]));
+    return terminals.flatMap((terminal) => {
+      const child = subagentFromTerminal(terminal, cwd);
+      if (!child) return [];
+      const parentLabels = parents.get(child.parent)?.labels;
+      const parentKey = parentLabels?.[sessionLabel];
+      const parentTerminalKey = parentLabels?.[moduleLabel];
+      return [{ ...child,
+        parentKey: isPiSessionKey(parentKey) ? parentKey : undefined,
+        parentTerminalKey: isTerminalKey(parentTerminalKey) && typeof parentKey === 'string' && identities(root, taskId, cwd, 'pi', parentTerminalKey).includes(parentKey) ? parentTerminalKey : undefined }];
+    });
+  }
+
+  function identities(root: string, contextKey: string | { workspace: string }, cwd: string, program: TerminalProgram, terminalKey?: string) {
+    return profiles.map(({ id }) => {
+      const parts = [id, root, contextKey, cwd, program];
+      if (terminalKey) parts.push(terminalKey);
+      return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+    });
+  }
+
+  function matchesPiTask(session: AppSession, cwd: string, taskKeys: string[]) {
+    const key = session.labels[sessionLabel];
+    return session.cwd === cwd && session.name === sessionName(key) && taskKeys.some(taskKey => session.labels[piTaskLabel] === taskKey || key === taskKey);
+  }
+
+  async function listAppSessions(peer: TerminalControl, labels?: Record<string, string>): Promise<AppSession[]> {
+    return (await peer.list(labels)).filter(isAppSession);
+  }
+
+  async function restoreActivity(scope: Observation): Promise<void> {
+    const { root } = scope;
+    const peer = await provider.connect();
+    const { coreId } = peer;
+    let terminals: LiveTerminal[];
+    try {
+      if (observation !== scope) return;
+      terminals = await peer.list();
+    } finally { peer.close(); }
+    if (observation !== scope || !terminals.length) return;
+    const workspaceCwd = await realpath(root);
+    if (observation !== scope) return;
+    const byTask = new Map<unknown, LiveTerminal[]>();
+    for (const terminal of terminals) {
+      const { labels } = terminal;
+      const tabId = labels[generalTabLabel];
+      if (isAppSession(terminal) && isTerminalKey(tabId)) {
+        const terminalKey = labels[moduleLabel];
+        const key = terminal.labels[sessionLabel];
+        if (terminal.cwd === workspaceCwd && terminal.name === sessionName(key) && isTerminalKey(terminalKey)) {
+          const rank = identities(root, { workspace: tabId }, workspaceCwd, 'pi', terminalKey).indexOf(key);
+          if (rank >= 0) observe(scope, { kind: 'workspace', id: tabId }, coreId, terminal.address, piSession(key, terminalKey), rank);
+        }
+        continue;
+      }
+      const key = isAppSession(terminal) ? labels[piTaskLabel] ?? labels[sessionLabel]
+        : extensions.delegation && profiles.some(({ key }) => labels['workspace-app-subagent-profile'] === key) ? labels['workspace-app-subagent-task'] : undefined;
+      if (key === undefined) continue;
+      const entries = byTask.get(key);
+      if (entries) entries.push(terminal);
+      else byTask.set(key, [terminal]);
+    }
+    if (!byTask.size) return;
+    const { tasks } = await workspace.listTasks(root);
+    if (observation !== scope) return;
+    const candidates = tasks.flatMap(({ id, archived, error, directory }) => !archived && !error && directory ? [{ id, directory }] : []);
+    if (!candidates.length) return;
+    const tasksDir = await realpath(join(root, 'tasks'));
+    await Promise.all(candidates.map(async ({ id, directory }) => {
+      const cwd = await realpath(directory).catch(() => undefined);
+      if (!cwd || !insideTasks(tasksDir, cwd)) return;
+      const keys = identities(root, id, cwd, 'pi');
+      for (const terminal of keys.flatMap(key => byTask.get(key) ?? [])) {
+        if (isAppSession(terminal)) {
+          if (matchesPiTask(terminal, cwd, keys)) {
+            const label = terminal.labels[moduleLabel];
+            const moduleKey = isTerminalKey(label) ? label : undefined;
+            const sessionKey = terminal.labels[sessionLabel];
+            const rank = moduleKey ? identities(root, id, cwd, 'pi', moduleKey).indexOf(sessionKey) : -1;
+            observe(scope, { kind: 'task', id }, coreId, terminal.address, piSession(sessionKey, rank >= 0 ? moduleKey : undefined), rank >= 0 ? rank : undefined);
+          }
+        } else {
+          const child = subagentFromTerminal(terminal, cwd);
+          if (child) observe(scope, { kind: 'task', id }, coreId, child.address, { kind: 'subagent', id: child.id });
+        }
+      }
+    }));
   }
 
   async function taskDirectory(root: string, taskId: string): Promise<string> {
@@ -98,31 +225,58 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
     return cwd;
   }
 
-  async function findLive(peer: HerdrConnection, cwd: string, program: TerminalProgram, { key, name }: ReturnType<typeof identity>): Promise<OpenSession | undefined> {
-    const session = (await listAppSessions(peer, { [sessionLabel]: key }))
-      .find((candidate) => candidate.name === name && candidate.cwd === cwd && candidate.labels[sessionLabel] === key);
-    if (session) return { address: session.address, piChannel: program === 'pi' ? piSocket(session.labels[piChannelLabel]) : undefined };
+  async function findLive(peer: TerminalControl, cwd: string, key: string): Promise<AppSession | undefined> {
+    return (await listAppSessions(peer, { [sessionLabel]: key }))
+      .find((candidate) => candidate.name === sessionName(key) && candidate.cwd === cwd && candidate.labels[sessionLabel] === key);
   }
 
-  async function open(peer: HerdrConnection, root: string, taskId: string, program: TerminalProgram, size: TerminalSize): Promise<OpenSession> {
-    const cwd = await taskDirectory(root, taskId);
-    const session = identity(root, taskId, cwd, program);
-    const labels: Record<string, string> = { [sessionLabel]: session.key };
-    const existing = await findLive(peer, cwd, program, session);
-    if (existing) return existing;
-    const argv = await prepareLaunch(program, extensions.questions, extensions.preview);
-    const directory = program === 'pi' && extensions.preview ? await allocatePiChannel().catch(() => undefined) : undefined;
-    const piChannel = piSocket(directory);
-    if (directory) labels[piChannelLabel] = directory;
+  async function findFirstLive(peer: TerminalControl, cwd: string, keys: string[], taskKeys?: string[]) {
+    for (const key of keys) {
+      const session = await findLive(peer, cwd, key);
+      if (session && (!taskKeys || matchesPiTask(session, cwd, taskKeys))) return session;
+    }
+  }
+
+  const piSession = (key: string, terminalKey?: string): AgentSession => ({ kind: 'pi-session', key, terminalKey });
+
+  function openSession(terminal: AppSession, program: TerminalProgram, terminalKey?: string): OpenSession {
+    return program === 'pi'
+      ? { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), session: piSession(terminal.labels[sessionLabel], terminalKey) }
+      : { address: terminal.address };
+  }
+
+  async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, terminalKey: string): Promise<OpenSession> {
+    const cwd = context.kind === 'task' ? await taskDirectory(root, context.id) : await realpath(root);
+    // Keep task session keys stable; workspace sessions have their own namespace.
+    const contextKey = context.kind === 'task' ? context.id : { workspace: context.id };
+    const keys = identities(root, contextKey, cwd, program, terminalKey);
+    const [key] = keys;
+    const labels: Record<string, string> = { [sessionLabel]: key };
+    const taskKeys = program === 'pi' && context.kind === 'task' ? identities(root, context.id, cwd, program) : [];
+    const [taskKey] = taskKeys;
+    if (program === 'pi') {
+      labels[moduleLabel] = terminalKey;
+      if (context.kind === 'workspace') labels[generalTabLabel] = context.id;
+      else if (taskKey) labels[piTaskLabel] = taskKey;
+    }
+    const existing = await findFirstLive(peer, cwd, keys);
+    if (existing) {
+      // Only backfill primary labels; alternate identities already have their own labels.
+      if (program === 'pi' && existing.labels[sessionLabel] === key && (existing.labels[moduleLabel] !== terminalKey
+        || (context.kind === 'workspace' && existing.labels[generalTabLabel] !== context.id))) {
+        await peer.setLabels(existing.address, labels).then(() => { if (taskKey) onSubagentsChanged(root); }, () => {});
+      }
+      return { ...openSession(existing, program, terminalKey), identityRank: keys.indexOf(existing.labels[sessionLabel]) };
+    }
+    const plan = await prepareLaunch(program, taskKey ? { key: taskKey, tasksDir: join(root, 'tasks') } : undefined, profileKey, extensions);
     try {
-      const env = piChannel ? { WORKSPACE_PI_PREVIEW_SOCKET: piChannel, PI_HYPERLINKS: '1' } : undefined;
-      const result = await peer.call('terminal.run', { argv, cwd, size, labels, name: session.name, env, no_parent: true, no_notify: true });
-      if (typeof result.address !== 'string') throw new Error('herdr-core did not return a terminal ID.');
-      return { address: result.address, piChannel };
+      const address = await peer.launch({ argv: plan.argv, cwd, size, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
+      return { address, piChannel: plan.piChannel, session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 };
     } catch (error) {
-      const concurrent = await findLive(peer, cwd, program, session).catch(() => undefined);
-      if (directory && (!concurrent || concurrent.piChannel !== piChannel)) await discardPiChannel(directory);
-      if (concurrent) return concurrent;
+      const live = await findLive(peer, cwd, key).catch(() => undefined);
+      const concurrent = live && openSession(live, program, terminalKey);
+      if (!concurrent || concurrent.piChannel !== plan.piChannel) await plan.discard();
+      if (concurrent) return { ...concurrent, identityRank: 0 };
       throw error;
     }
   }
@@ -140,52 +294,106 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
   }
 
   return {
-    getAgentPids(root: string): number[] {
-      return [...new Set([...(agents.get(root)?.values() ?? [])].flatMap(({ pid }) => pid ?? []))];
-    },
-    restoreActivity,
-    getActivity(root: string): TaskAgentActivity[] {
-      return [...agents.get(root) ?? []].map(([taskId, { activity }]) => ({ taskId, activity }));
-    },
-    stopObservers(): void {
-      stopped = true;
-      for (const tasks of agents.values()) for (const agent of tasks.values()) agent.stop();
-    },
-    async attach(root: string, taskId: string, program: TerminalProgram, size: TerminalSize): Promise<string> {
-      const peer = await HerdrConnection.connect();
-      try {
-        const key = JSON.stringify([peer.coreId, root, taskId, program]);
-        let session = opening.get(key);
-        if (!session) {
-          session = open(peer, root, taskId, program, size).finally(() => opening.delete(key));
-          opening.set(key, session);
+    getAgentProcesses(root: string): PiProcess[] {
+      if (observation?.root !== root) return [];
+      const addressKey = (coreId: string, address: string) => JSON.stringify([coreId, address]);
+      const attached = new Set([...views.values()].filter(view => view.root === root)
+        .map(({ coreId, address }) => addressKey(coreId, address)));
+      const processes = new Map<number, PiProcess>();
+      for (const { context, sessions } of observation.screens.values()) for (const [address, agent] of sessions) {
+        if (agent.pid === undefined || agent.activity.state === 'exited') continue;
+        const hasView = attached.has(addressKey(agent.coreId, address));
+        if (hasView || !processes.has(agent.pid)) {
+          processes.set(agent.pid, { pid: agent.pid, address, context, state: agent.activity.state, attached: hasView });
         }
-        const opened = await session;
-        const { address } = opened;
-        const stream = await TerminalStream.attach(peer, address, size);
-        if (program === 'pi') observe(root, taskId, peer.coreId, address);
+      }
+      return [...processes.values()];
+    },
+    startObserving,
+    stopObserving,
+    getActivity(root: string): SessionActivity[] {
+      if (observation?.root !== root) return [];
+      return [...observation.screens.values()].flatMap(({ context, sessions }) => {
+        const preferred = new Map<string, ObservedAgent>();
+        const module = ({ session }: ObservedAgent) => session.kind === 'pi-session' ? session.terminalKey : undefined;
+        if (profiles.length > 1) for (const agent of sessions.values()) {
+          const key = module(agent);
+          if (!key) continue;
+          const previous = preferred.get(key);
+          if (!previous || previous.activity.state === 'exited'
+            || (agent.activity.state !== 'exited' && (agent.identityRank ?? Infinity) <= (previous.identityRank ?? Infinity))) preferred.set(key, agent);
+        }
+        return [...sessions].flatMap(([address, agent]) => {
+          const key = module(agent);
+          return !key || !preferred.has(key) || preferred.get(key) === agent ? [{ context, address, session: agent.session, activity: agent.activity }] : [];
+        });
+      });
+    },
+    async listSubagents(root: string, taskId: string): Promise<Subagent[]> {
+      const peer = await provider.connect();
+      try { return await findSubagents(peer, root, taskId); }
+      finally { peer.close(); }
+    },
+    async attach(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize): Promise<string> {
+      if (context.kind === 'workspace' && target.kind !== 'terminal') throw new Error('This terminal requires a task context.');
+      const scope = observation?.root === root ? observation : undefined;
+      const peer = await provider.connect();
+      try {
+        let opened: OpenSession;
+        if (target.kind === 'subagent') {
+          const child = (await findSubagents(peer, root, context.id)).find(({ id }) => id === target.id);
+          if (!child) throw new Error('This subagent terminal is no longer running.');
+          opened = { address: child.address, session: { kind: 'subagent', id: child.id } };
+        } else if (target.kind === 'pi-session') {
+          const cwd = await taskDirectory(root, context.id);
+          const lead = await findFirstLive(peer, cwd, [target.key], identities(root, context.id, cwd, 'pi'));
+          if (!lead) throw new Error('The parent Pi terminal is no longer running.');
+          opened = openSession(lead, 'pi');
+        } else {
+          const { program, key: terminalKey } = target;
+          const key = JSON.stringify([peer.coreId, root, context.kind, context.id, program, terminalKey]);
+          let session = opening.get(key);
+          if (!session) {
+            session = open(peer, root, context, program, size, terminalKey).finally(() => opening.delete(key));
+            opening.set(key, session);
+          }
+          opened = await session;
+        }
+        const { address, session } = opened;
+        const stream = await peer.attach(address, size);
+        if (scope && session) observe(scope, context, peer.coreId, address, session, opened.identityRank);
         const id = randomUUID();
-        views.set(id, { stream, peer, ...opened });
+        views.set(id, { stream, coreId: peer.coreId, root, ...opened });
         return id;
       } catch (error) {
         peer.close();
         throw error;
       }
     },
-    async findPiChannel(root: string, taskId: string): Promise<string> {
+    async findPiChannel(root: string, taskId: string, target?: PiTarget): Promise<string> {
       const cwd = await taskDirectory(root, taskId);
-      const peer = await HerdrConnection.connect();
+      const peer = await provider.connect();
       try {
-        const live = await findLive(peer, cwd, 'pi', identity(root, taskId, cwd, 'pi'));
-        if (!live) throw new Error('Open a Pi terminal for this task first.');
-        if (!live.piChannel) throw new Error('Start a new Pi session to load the Workspace extension.');
-        return live.piChannel;
+        const taskKeys = identities(root, taskId, cwd, 'pi');
+        const keys = target?.kind === 'terminal' ? identities(root, taskId, cwd, 'pi', target.key) : target && [target.key];
+        const matching = keys
+          ? [await findFirstLive(peer, cwd, keys, taskKeys)]
+          : (await listAppSessions(peer)).filter(session => matchesPiTask(session, cwd, taskKeys));
+        if (matching.length > 1) throw new Error('Select the Pi terminal you want to add this text to.');
+        if (!matching[0]) throw new Error('Open a Pi terminal for this task first.');
+        const piChannel = piChannelFromLabels(matching[0].labels);
+        if (!piChannel) throw new Error('Start a new Pi session to load the Workspace extension.');
+        return piChannel;
       } finally { peer.close(); }
     },
-    async previewResponse(id: string, ref: PiResponseRef) {
+    livePiReference(root: string, id: string) {
+      const active = views.get(id);
+      if (active?.root === root && active.session) return { address: active.address, coreId: active.coreId };
+    },
+    piChannelForAttachment(id: string): string {
       const { piChannel } = view(id);
       if (!piChannel) throw new Error('The Pi preview extension is unavailable in this terminal.');
-      return readPiResponse(piChannel, ref);
+      return piChannel;
     },
     read: (id: string) => view(id).stream.next(),
     write: (id: string, text: string) => view(id).stream.write(text),
@@ -193,11 +401,11 @@ export function createTerminalSessions(workspace: WorkspaceReader, profile: stri
     detach,
     detachAll: () => { for (const id of views.keys()) detach(id); },
     async end(id: string) {
-      const { peer, address } = view(id);
-      const control = await HerdrConnection.connect();
+      const { coreId, address } = view(id);
+      const control = await provider.connect();
       try {
-        if (peer.coreId !== control.coreId) throw new Error('The terminal provider changed.');
-        await control.call('terminal.kill', { terminal: address });
+        if (coreId !== control.coreId) throw new Error('The terminal provider changed.');
+        await control.end(address);
       } finally {
         control.close();
       }

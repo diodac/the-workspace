@@ -16,20 +16,51 @@ export function activityFromReport(report: Record<string, unknown>): AgentActivi
   return { state, question };
 }
 
-export function trackCompletedTurn() {
-  let working = false;
-  return (activity: AgentActivity, live: boolean): boolean => {
-    if (activity.state === 'working') working = true;
-    else if (activity.state !== 'blocked') {
-      const completed = working && live && activity.state === 'done';
-      working = false;
-      return completed;
-    }
-    return false;
-  };
+export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean) => void, setPid: (pid: number | undefined) => void): () => void {
+  let created: number | undefined;
+  let turn: number | undefined;
+  let current: AgentActivity = { state: 'unknown', question: false };
+  const counter = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+  function report(activity: AgentActivity, live: boolean) {
+    current = activity;
+    const completionId = activity.state === 'done' && created !== undefined && turn !== undefined
+      ? `${address}:${created}:${turn}` : undefined;
+    publish({ ...activity, completionId }, live);
+    if (activity.state === 'exited') stop();
+  }
+  function snapshot(value: Record<string, unknown>) {
+    const { pid } = value;
+    setPid(value.state !== 'finished' && value.state !== 'lost' && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined);
+    created = counter(value.created_ms);
+    turn = counter(value.turn);
+    report(activityFromReport(value), false);
+  }
+  const stop = watchTerminalEvents({ terminal: address }, {
+    snapshot: (terminals) => snapshot(terminals.find((entry) => entry.address === address) ?? { state: 'finished' }),
+    event: ({ terminal, type, data }) => {
+      if (terminal !== address) return;
+      if (type === 'status') {
+        const activity = activityFromReport(data);
+        // Herdr sends the new turn number separately, after leaving 'working'.
+        if (current.state === 'working' && activity.state !== 'working') turn = undefined;
+        report(activity, true);
+      } else if (type === 'turn') {
+        turn = counter(data.turn);
+        if (current.state === 'done') report(current, false);
+      } else if (type === 'restarted' || type === 'created') snapshot(data);
+      else if (type === 'finished' || type === 'removed' || type === 'lost') snapshot({ state: type === 'lost' ? 'lost' : 'finished' });
+    },
+    disconnected: () => { setPid(undefined); publish({ state: 'unknown', question: false }, false); },
+  }, coreId);
+  return stop;
 }
 
-export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean) => void, setPid: (pid: number | undefined) => void): () => void {
+export function watchTerminalEvents(filter: { terminal: string } | { labels: Record<string, string> }, callbacks: {
+  snapshot(terminals: Record<string, unknown>[]): void;
+  event(event: { terminal: unknown; type: unknown; data: Record<string, unknown> }): void;
+  disconnected?(): void;
+}, coreId?: string): () => void {
   let stopped = false;
   let peer: HerdrConnection | undefined;
   let retry: NodeJS.Timeout | undefined;
@@ -42,25 +73,12 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
     peer?.close();
   }
 
-  function publishReport(report: Record<string, unknown>, live = false) {
-    const activity = activityFromReport(report);
-    publish(activity, live);
-    if (activity.state === 'exited') stop();
-  }
-
-  function trackPid(report: Record<string, unknown>) {
-    const pid = report.pid;
-    setPid(report.state !== 'finished' && report.state !== 'lost' && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined);
-  }
-
   function disconnected() {
     clearTimeout(heartbeat);
     clearTimeout(retry);
     if (stopped) return;
-    setPid(undefined);
-    publish({ state: 'unknown', question: false }, false);
-    retry = setTimeout(() => void connect(), 1500);
-    retry.unref();
+    callbacks.disconnected?.();
+    retry = setTimeout(() => void connect(), 1500).unref();
   }
 
   async function connect() {
@@ -68,8 +86,8 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
       const connection = await HerdrConnection.connect();
       if (stopped) { connection.close(); return; }
       peer = connection;
-      if (coreId !== connection.coreId) {
-        publish({ state: 'unknown', question: false }, false);
+      if (coreId !== undefined && coreId !== connection.coreId) {
+        callbacks.disconnected?.();
         stop();
         return;
       }
@@ -83,9 +101,7 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
       function snapshot(payload: Record<string, unknown>) {
         if (typeof payload.seq !== 'number' || !Array.isArray(payload.terminals)) throw new Error('Invalid terminal activity snapshot.');
         seq = payload.seq;
-        const terminal = payload.terminals.map(record).find((entry) => entry.address === address);
-        trackPid(terminal ?? {});
-        publishReport(terminal ?? { state: 'finished' });
+        callbacks.snapshot(payload.terminals.map(record));
       }
       function receive(line: string) {
         const message = record(JSON.parse(line));
@@ -93,16 +109,7 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
         if (message.method === 'missed') { snapshot(params); return; }
         if (message.method !== 'event' || typeof params.seq !== 'number' || params.seq <= seq) return;
         seq = params.seq;
-        if (params.terminal !== address) return;
-        const data = record(params.data);
-        if (params.type === 'status') publishReport(data, true);
-        else if (params.type === 'restarted' || params.type === 'created') {
-          trackPid(data);
-          publishReport(data);
-        } else if (params.type === 'finished' || params.type === 'removed' || params.type === 'lost') {
-          setPid(undefined);
-          publishReport({ state: params.type === 'lost' ? 'lost' : 'finished' });
-        }
+        callbacks.event({ terminal: params.terminal, type: params.type, data: record(params.data) });
       }
       // The channel is a byte stream of newline-delimited notifications, not one JSON message per frame.
       const decoder = new StringDecoder('utf8');
@@ -131,7 +138,7 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
         }
       }
       connection.onFrame = onFrame;
-      const result = await connection.call('events.subscribe', { terminal: address });
+      const result = await connection.call('events.subscribe', filter);
       if (stopped) return;
       if (typeof result.channel !== 'number' || !Number.isInteger(result.channel) || result.channel < 1 || result.channel > 0xffffffff) {
         throw new Error('Missing terminal activity channel.');

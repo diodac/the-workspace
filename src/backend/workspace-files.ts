@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { open, opendir, realpath } from 'node:fs/promises';
+import { lstat, open, opendir, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { FileDirectory, TextFile } from '../shared/desktop-api';
 import type { WorkspaceReader } from './workspace-cli';
@@ -12,22 +12,27 @@ function contained(root: string, target: string) {
   return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }
 
-async function resolveEntry(root: string, path: string) {
+function workspaceTarget(root: string, path: string) {
   if (path.length > 4096 || path.includes('\0') || isAbsolute(path)) throw new Error('Invalid workspace path.');
   const target = resolve(root, path);
   if (!contained(root, target)) throw new Error('Path is outside the workspace.');
   if (relative(root, target).split(sep).includes('.git')) throw new Error('Git metadata is not available in the file browser.');
+  return target;
+}
+
+async function requireRealPath(target: string) {
   // The browser lists regular files and directories only, not links.
   if (await realpath(target) !== target) throw new Error('Symbolic links are not available in the file browser.');
   return target;
 }
 
+const resolveEntry = (root: string, path: string) => requireRealPath(workspaceTarget(root, path));
+
 export function createWorkspaceFiles(workspace: WorkspaceReader) {
   return {
-    async list(root: string, taskId: string, path: string | null): Promise<FileDirectory> {
+    async list(root: string, taskId: string | null, path: string | null): Promise<FileDirectory> {
       if (path === null) {
-        const task = await workspace.readTask(root, taskId);
-        path = relative(root, task.directory);
+        path = taskId === null ? '' : relative(root, (await workspace.readTask(root, taskId)).directory);
       }
       const target = await resolveEntry(root, path);
       const directory = await opendir(target);
@@ -40,6 +45,14 @@ export function createWorkspaceFiles(workspace: WorkspaceReader) {
       }
       entries.sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name));
       return { path: relative(root, target), entries, truncated };
+    },
+    async version(root: string, path: string): Promise<string | null> {
+      const target = workspaceTarget(root, path);
+      const [state, archive] = relative(root, target).split(sep);
+      if (state === '.the-workspace' && archive === 'archive') return null;
+      const file = await lstat(await requireRealPath(target), { bigint: true });
+      if (!file.isFile()) throw new Error('Not a regular file.');
+      return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`;
     },
     async read(root: string, path: string): Promise<TextFile> {
       const target = await resolveEntry(root, path);

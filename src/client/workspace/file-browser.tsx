@@ -8,7 +8,7 @@ import { ReviewSurface } from '../ui/review';
 const CodePreview = lazy(() => import('./code-preview'));
 type Load<T> = { value: T } | { error: string };
 
-export function FileBrowser({ root, taskId }: { root: string; taskId: string }) {
+export function FileBrowser({ root, taskId }: { root: string; taskId: string | null }) {
   const [path, setPath] = useState<string | null>(null);
   const [directory, setDirectory] = useState<Load<FileDirectory>>();
   const [selected, setSelected] = useState<string>();
@@ -27,12 +27,30 @@ export function FileBrowser({ root, taskId }: { root: string; taskId: string }) 
 
   useEffect(() => {
     if (selected === undefined) return;
+    const path = selected;
     let current = true;
-    void window.workspace.readFile(root, selected).then(
-      (value) => { if (current) setFile({ value }); },
-      (error: unknown) => { if (current) setFile({ error: displayError(error) }); },
-    );
-    return () => { current = false; };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let previous: string | null | undefined;
+    async function refresh() {
+      try {
+        const version = await window.workspace.getFileVersion(root, path).catch((error: unknown) => {
+          // A removed file can be recreated without closing its preview.
+          previous = undefined;
+          throw error;
+        });
+        if (!current || previous === version) return;
+        previous = version;
+        const value = await window.workspace.readFile(root, path);
+        if (current) setFile({ value });
+      } catch (error) {
+        const message = displayError(error);
+        if (current) setFile((last) => last && 'error' in last && last.error === message ? last : { error: message });
+      } finally {
+        if (current && previous !== null) timer = setTimeout(() => void refresh(), 1000);
+      }
+    }
+    void refresh();
+    return () => { current = false; clearTimeout(timer); };
   }, [root, selected, revision]);
 
   function navigate(next: string | null) {
@@ -48,9 +66,9 @@ export function FileBrowser({ root, taskId }: { root: string; taskId: string }) 
   const opened = file && 'value' in file ? file.value : undefined;
   const markdown = opened && /\.(md|markdown|mdown)$/i.test(opened.path);
 
-  return <div className="flex h-full min-h-0 flex-col" aria-label="Task files">
+  return <div className="flex h-full min-h-0 flex-col" aria-label={taskId === null ? 'Workspace files' : 'Task files'}>
     <div className="flex min-w-0 items-center gap-1 border-b border-border p-1.5">
-      <button type="button" className="action" onClick={() => navigate(null)}>Task</button>
+      {taskId !== null && <button type="button" className="action" onClick={() => navigate(null)}>Task</button>}
       <button type="button" className="action" onClick={() => navigate('')}>Workspace</button>
       <button type="button" className="action" aria-label="Parent folder" disabled={!breadcrumb} onClick={() => navigate(breadcrumb!.split('/').slice(0, -1).join('/'))}><ChevronUp className="size-3" /></button>
       <span className="min-w-0 flex-1 truncate px-1 font-mono text-xs" title={breadcrumb ?? undefined}>{breadcrumb || '/'}</span>

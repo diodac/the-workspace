@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import questionAsset from '../backend/terminal/pi-question-status.ts?asset';
+import restartAsset from '../backend/terminal/pi-app-restart.ts?asset';
 import previewAsset from '../backend/terminal/pi-response-preview.ts?asset';
+import delegationAsset from '../backend/terminal/pi-delegation.ts?asset';
 
 export async function installPiExtensions(profile: string) {
   const directory = join(profile, 'pi-extensions');
@@ -10,9 +12,11 @@ export async function installPiExtensions(profile: string) {
   const questionExtension = join(directory, 'workspace-question-status.ts');
   const previewExtension = join(directory, 'workspace-response-preview.ts');
 
+  const delegationExtension = join(directory, 'workspace-delegation.ts');
   // Pi keeps its original -e paths for /reload even while new app builds replace bundled assets.
-  await Promise.all([install(questionAsset, questionExtension), install(previewAsset, previewExtension)]);
-  return { questionExtension, previewExtension };
+  await install(restartAsset, join(directory, 'pi-app-restart.ts'));
+  await Promise.all([install(questionAsset, questionExtension), install(previewAsset, previewExtension), install(delegationAsset, delegationExtension)]);
+  return { questionExtension, previewExtension, delegationExtension };
 }
 
 async function install(asset: string, path: string): Promise<void> {

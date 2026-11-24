@@ -1,3 +1,4 @@
+import { jiraLinks } from '../shared/jira-links';
 import { execFile } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ export interface WorkspaceReader {
 const run = promisify(execFile);
 const cliDirectory = '.agents/skills/the-workspace/scripts';
 const taskId = /^[a-z0-9][a-z0-9._-]*$/;
+export const isTaskId = (name: string) => taskId.test(name) && !name.includes('..');
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -23,11 +25,12 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function taskSummary(value: unknown): TaskSummary {
-  const { id, title, archived, error, tags } = asRecord(value);
+  const record = asRecord(value);
+  const { id, title, archived, error, tags } = record;
   if (typeof id !== 'string' || typeof title !== 'string' || typeof archived !== 'boolean' || (error !== null && typeof error !== 'string')) {
     throw new Error('Unexpected task data from the workspace CLI.');
   }
-  return { id, title, archived, error, tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : [] };
+  return { id, title, archived, error, jiraLinks: jiraLinks(record), tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : [] };
 }
 
 async function callCli(root: string, args: string[]): Promise<unknown> {
@@ -52,8 +55,18 @@ async function callCli(root: string, args: string[]): Promise<unknown> {
   }
 }
 
-export function createWorkspaceCli(): WorkspaceReader {
+export type TagEdits = { add?: string[]; remove?: string[] };
+export type WorkspaceWriter = { updateTags(root: string, id: string, edits: TagEdits): Promise<string[]> };
+
+export function createWorkspaceCli(): WorkspaceReader & WorkspaceWriter {
   return {
+    async updateTags(root, id, { add = [], remove = [] }) {
+      if (!isTaskId(id)) throw new Error('Invalid task ID.');
+      const result = taskSummary(await callCli(root, ['tags', id,
+        ...remove.map(tag => `--remove-tag=${tag}`), ...add.map(tag => `--add-tag=${tag}`), '--json']));
+      if (result.id !== id) throw new Error('Unexpected tag update response.');
+      return result.tags;
+    },
     async listTasks(directory) {
       const root = await realpath(directory);
       const requirements = [ ['tasks', 'directory'], [join(cliDirectory, 'task.mjs'), 'file'], ['tools/run-with-node.sh', 'file'] ] as const;
@@ -71,7 +84,7 @@ export function createWorkspaceCli(): WorkspaceReader {
       }) };
     },
     async readTask(root, id) {
-      if (!taskId.test(id) || id.includes('..')) throw new Error('Invalid task ID.');
+      if (!isTaskId(id)) throw new Error('Invalid task ID.');
       const result = asRecord(await callCli(root, ['show', id, '--json']));
       const summary = taskSummary(result);
       if (summary.id !== id || typeof result.markdown !== 'string' || typeof result.path !== 'string') throw new Error('The workspace CLI did not return the requested briefing.');

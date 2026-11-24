@@ -1,9 +1,16 @@
+import { unwatchFile, watchFile } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tagSettingsFromWorkspace } from '../shared/tag-colors';
 import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, type WorkspaceSettings } from '../shared/workspace-settings';
 
 export const workspaceSettingsPath = (root: string) => join(root, '.the-workspace', 'settings.json');
+
+export function watchWorkspaceSettings(root: string, changed: () => void): () => void {
+  const file = workspaceSettingsPath(root);
+  watchFile(file, { persistent: false, interval: 1000 }, changed);
+  return () => unwatchFile(file, changed);
+}
 
 function readNumber(app: Record<string, unknown>, key: string, fallback: number, min: number, max: number, errors: string[]): number | undefined {
   const value = app[key];

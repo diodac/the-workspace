@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { activityFromReport, trackCompletedTurn } from './terminal/activity';
+import { activityFromReport } from './terminal/activity';
+import { trackCompletedTurn } from './terminal/completed-turn';
 
 const question = { state: 'blocked', kind: 'question' };
 

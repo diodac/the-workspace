@@ -1,8 +1,68 @@
 export type SplitDirection = 'side-by-side' | 'top-and-bottom';
 
+export type ZoneModule<Module> = { id: string; value: Module; title?: string };
+export type Zone<Module> = { kind: 'zone'; id: string; modules: ZoneModule<Module>[]; activeId: string | undefined };
 export type ZoneTree<Module> =
-  | { kind: 'zone'; id: string; module: Module | null }
+  | Zone<Module>
   | { kind: 'split'; id: string; direction: SplitDirection; ratio: number; first: ZoneTree<Module>; second: ZoneTree<Module> };
+
+export function createZone<Module>(id: string, module?: ZoneModule<Module>): Zone<Module> {
+  return { kind: 'zone', id, modules: module ? [module] : [], activeId: module?.id };
+}
+
+export function findZone<Module>(tree: ZoneTree<Module>, matches: (zone: Zone<Module>) => boolean): Zone<Module> | undefined {
+  return tree.kind === 'zone' ? (matches(tree) ? tree : undefined)
+    : findZone(tree.first, matches) ?? findZone(tree.second, matches);
+}
+
+function updateZones<Module>(tree: ZoneTree<Module>, update: (zone: Zone<Module>) => Zone<Module>): ZoneTree<Module> {
+  if (tree.kind === 'zone') return update(tree);
+  const first = updateZones(tree.first, update);
+  const second = updateZones(tree.second, update);
+  return first === tree.first && second === tree.second ? tree : { ...tree, first, second };
+}
+
+function removeModule<Module>(zone: Zone<Module>, moduleId: string): Zone<Module> {
+  const index = zone.modules.findIndex((module) => module.id === moduleId);
+  if (index === -1) return zone;
+  const modules = zone.modules.filter((module) => module.id !== moduleId);
+  const activeId = zone.activeId === moduleId ? (modules[index] ?? modules[index - 1])?.id : zone.activeId;
+  return { ...zone, modules, activeId };
+}
+
+function appendModule<Module>(zone: Zone<Module>, module: ZoneModule<Module>): Zone<Module> {
+  return { ...zone, modules: [...zone.modules, module], activeId: module.id };
+}
+
+export function activateModule<Module>(tree: ZoneTree<Module>, zoneId: string, moduleId: string): ZoneTree<Module> {
+  return updateZones(tree, (zone) => zone.id === zoneId && zone.activeId !== moduleId && zone.modules.some(({ id }) => id === moduleId)
+    ? { ...zone, activeId: moduleId } : zone);
+}
+
+export function renameModule<Module>(tree: ZoneTree<Module>, moduleId: string, title?: string): ZoneTree<Module> {
+  return updateZones(tree, (zone) => {
+    const module = zone.modules.find(({ id }) => id === moduleId);
+    if (!module || module.title === title) return zone;
+    return { ...zone, modules: zone.modules.map((entry) => entry === module ? { ...entry, title } : entry) };
+  });
+}
+
+export function closeModule<Module>(tree: ZoneTree<Module>, zoneId: string, moduleId: string): ZoneTree<Module> {
+  const zone = findZone(tree, ({ id }) => id === zoneId);
+  if (!zone) return tree;
+  const next = removeModule(zone, moduleId);
+  if (next === zone) return tree;
+  if (!next.modules.length) return closeZone(tree, zoneId) ?? next;
+  return updateZones(tree, (entry) => entry === zone ? next : entry);
+}
+
+export function moveModule<Module>(tree: ZoneTree<Module>, sourceId: string, moduleId: string, destinationId: string): ZoneTree<Module> {
+  if (sourceId === destinationId) return tree;
+  const module = findZone(tree, ({ id }) => id === sourceId)?.modules.find(({ id }) => id === moduleId);
+  if (!module || !findZone(tree, ({ id }) => id === destinationId)) return tree;
+  return updateZones(tree, (zone) => zone.id === sourceId ? removeModule(zone, moduleId)
+    : zone.id === destinationId ? appendModule(zone, module) : zone);
+}
 
 export const clampRatio = (ratio: number) => Math.round(Math.max(0.15, Math.min(0.85, ratio)) * 1000) / 1000;
 
@@ -26,17 +86,15 @@ export function closeZone<Module>(tree: ZoneTree<Module>, id: string): ZoneTree<
   return first === tree.first && second === tree.second ? tree : { ...tree, first, second };
 }
 
-export function fillZone<Module>(tree: ZoneTree<Module>, id: string, module: Module): ZoneTree<Module> {
-  if (tree.kind === 'zone') return tree.id === id && tree.module === null ? { ...tree, module } : tree;
-  const first = fillZone(tree.first, id, module);
-  const second = fillZone(tree.second, id, module);
-  return first === tree.first && second === tree.second ? tree : { ...tree, first, second };
+export function addModule<Module>(tree: ZoneTree<Module>, zoneId: string, module: ZoneModule<Module>, select = true): ZoneTree<Module> {
+  return updateZones(tree, (zone) => zone.id !== zoneId ? zone : select || !zone.activeId
+    ? appendModule(zone, module) : { ...zone, modules: [...zone.modules, module] });
 }
 
 export function splitZone<Module>(tree: ZoneTree<Module>, id: string, direction: SplitDirection, newZoneId: string): ZoneTree<Module> {
   if (tree.kind === 'zone') {
     return tree.id === id
-      ? { kind: 'split', id: newZoneId, direction, ratio: 0.5, first: tree, second: { kind: 'zone', id: newZoneId, module: null } }
+      ? { kind: 'split', id: newZoneId, direction, ratio: 0.5, first: tree, second: createZone(newZoneId) }
       : tree;
   }
   const first = splitZone(tree.first, id, direction, newZoneId);

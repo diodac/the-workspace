@@ -1,21 +1,35 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
-import { Plug, Power } from 'lucide-react';
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react';
-import { ZoneHeader, ZoneIconButton } from '../layout/zone-layout';
-import { parsePiResponseLink } from '../../shared/desktop-api';
-import type { TerminalProgram, TerminalSize } from '../../shared/desktop-api';
+import { Plug, X } from 'lucide-react';
+import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
+import { ZoneIconButton } from '../layout/zone-layout';
+import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
+import type { ImageSource } from '../image-source';
+import type { TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import { displayError } from './display-error';
 import '@xterm/xterm/css/xterm.css';
 
-export function TerminalView({ root, taskId, program, controls, piScrollSensitivity, onOpenResponse, focusWhenAttached, onFocusHandled }: {
-  root: string; taskId: string; program: TerminalProgram; controls: ReactNode; piScrollSensitivity: number;
-  onOpenResponse(href: string, markdown: string): void;
+const terminalInset = 5;
+
+export function TerminalView({ root, context, target, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange }: {
+  root: string; context: TerminalContext; target: TerminalTarget; actionsHost: HTMLElement; piScrollSensitivity: number;
+  onFocus?(): void;
+  onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
+  onImageActivate(image: ImageSource): void;
+  onClose(): void;
   focusWhenAttached: boolean;
   onFocusHandled(): void;
+  onAttachmentChange(attachment?: string): void;
 }) {
-  const openResponse = useEffectEvent(onOpenResponse);
+  const { kind: contextKind, id: contextId } = context;
+  const kind = target.kind;
+  const key = kind === 'subagent' ? target.id : target.key;
+  const program = target.kind === 'terminal' ? target.program : 'pi';
+  const linkActivated = useEffectEvent((link: { attachment: string; href: string; signal: AbortSignal }) => onLinkActivate?.(link));
+  const imageActivated = useEffectEvent(onImageActivate);
   const focusHandled = useEffectEvent(onFocusHandled);
+  const attachmentChanged = useEffectEvent(onAttachmentChange);
   const getPiScrollSensitivity = useEffectEvent(() => piScrollSensitivity);
   const currentTerminal = useRef<Terminal | null>(null);
   const host = useRef<HTMLDivElement>(null);
@@ -29,25 +43,23 @@ export function TerminalView({ root, taskId, program, controls, piScrollSensitiv
     const api = window.workspace;
     let active = true;
     let id: string | null = null;
-    let previewRequest = 0;
+    let linkRequest: AbortController | undefined;
     const terminal = new Terminal({
-      cursorBlink: true, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace',
+      allowProposedApi: true, cursorBlink: true, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace',
+      scrollbar: { width: terminalInset },
       // Compensate for xterm damping small trackpad deltas in mouse-reporting mode.
       scrollSensitivity: program === 'pi' ? getPiScrollSensitivity() : 1,
       linkHandler: {
         allowNonHttpProtocols: true,
         activate(event, href) {
-          if (program !== 'pi' || !id || !event.isTrusted || !parsePiResponseLink(href)) return;
+          if (!id || !event.isTrusted) return;
           event.preventDefault();
-          const attachment = id;
-          const request = ++previewRequest;
-          void api.previewPiResponse(attachment, href).then((markdown) => {
-            if (active && id === attachment && request === previewRequest) {
-              setState({ kind: 'attached' });
-              openResponse(href, markdown);
-            }
+          linkRequest?.abort();
+          const { signal } = linkRequest = new AbortController();
+          void linkActivated({ attachment: id, href, signal })?.then(() => {
+            if (!signal.aborted) setState({ kind: 'attached' });
           }, (error: unknown) => {
-            if (active && id === attachment && request === previewRequest) setState({ kind: 'attached', message: displayError(error) });
+            if (!signal.aborted) setState({ kind: 'attached', message: displayError(error) });
           });
         },
       },
@@ -57,6 +69,15 @@ export function TerminalView({ root, taskId, program, controls, piScrollSensitiv
     terminal.loadAddon(fit);
     terminal.open(element);
     terminal.textarea?.setAttribute('data-terminal-input', '');
+    const screen = terminal.element?.querySelector<HTMLElement>('.xterm-screen');
+    const graphics = screen && KittyGraphics.supported(terminal) ? new KittyGraphics(terminal, screen, {
+      className: 'workspace-kitty-overlay', storageLimit: 32, storageBytes: 64 * 1024 * 1024, maxImagePixels: 4096 * 4096,
+      imageInteraction: {
+        label: 'Open image preview',
+        onActivate: ({ width, height, png }) => imageActivated({ width, height, blob: png }),
+      },
+      respond: (data) => { if (id) void api.writeTerminal(id, data).catch(() => {}); },
+    }) : undefined;
 
     function applyTheme() {
       const choice = document.documentElement.dataset.theme;
@@ -83,10 +104,12 @@ export function TerminalView({ root, taskId, program, controls, piScrollSensitiv
 
     function stop(reason: string) {
       if (!active) return;
+      linkRequest?.abort();
       setState({ kind: 'closed', message: reason });
       if (id) void api.detachTerminal(id).catch(() => {});
       id = null;
       current.current = null;
+      attachmentChanged();
     }
 
     const input = terminal.onData((text) => {
@@ -103,7 +126,8 @@ export function TerminalView({ root, taskId, program, controls, piScrollSensitiv
 
     async function attach() {
       try {
-        const attachment = await api.attachTerminal(root, taskId, program, lastSize);
+        const destination: TerminalTarget = kind === 'terminal' ? { kind, key, program } : kind === 'subagent' ? { kind, id: key } : { kind, key };
+        const attachment = await api.attachTerminal(root, { kind: contextKind, id: contextId }, destination, lastSize);
         if (!active) { await api.detachTerminal(attachment); return; }
         id = attachment;
         current.current = attachment;
@@ -113,6 +137,7 @@ export function TerminalView({ root, taskId, program, controls, piScrollSensitiv
           await api.resizeTerminal(attachment, next);
         }
         if (!active) return;
+        attachmentChanged(attachment);
         setState({ kind: 'attached' });
         while (active) {
           const output = await api.readTerminal(attachment);
@@ -129,16 +154,19 @@ export function TerminalView({ root, taskId, program, controls, piScrollSensitiv
 
     return () => {
       active = false;
+      linkRequest?.abort();
       if (id) void api.detachTerminal(id).catch(() => {});
       current.current = null;
+      attachmentChanged();
       observer.disconnect();
       themeWatcher.disconnect();
       scheme.removeEventListener('change', applyTheme);
       input.dispose();
+      graphics?.dispose();
       currentTerminal.current = null;
       terminal.dispose();
     };
-  }, [root, taskId, program, attempt]);
+  }, [root, contextKind, contextId, program, kind, key, attempt]);
 
   useEffect(() => {
     // Change the active instance without disposing xterm or reconnecting the PTY.
@@ -156,24 +184,29 @@ export function TerminalView({ root, taskId, program, controls, piScrollSensitiv
 
   async function end() {
     const attachment = current.current;
-    if (!attachment || !window.confirm('End this terminal session and stop its program?')) return;
+    if (!attachment || !window.confirm('End this session and close its terminal tab?')) return;
     setEnding(true);
-    try { await window.workspace.endTerminal(attachment); }
-    catch (error) {
-      if (current.current === attachment) setState({ kind: 'attached', message: displayError(error) });
+    try {
+      await window.workspace.endTerminal(attachment);
+      onClose();
+    } catch (error) {
+      setState((state) => ({ ...state, message: displayError(error) }));
     } finally { setEnding(false); }
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col" aria-label="Terminal session">
-      <ZoneHeader title={program === 'pi' ? 'Terminal' : 'Shell'} controls={controls} detail={<>
-        <span role="status" aria-live="polite" className="shrink-0">{state.kind === 'connecting' ? 'Connecting…' : state.kind === 'attached' ? 'Attached' : 'Disconnected'}</span>
-        <span className="min-w-0 truncate" title={state.message ?? taskId}>{state.message ?? taskId}</span>
-      </>} actions={<>
-        {state.kind === 'closed' && <ZoneIconButton label="Reconnect" onClick={() => { setState({ kind: 'connecting' }); setAttempt(attempt + 1); }}><Plug /></ZoneIconButton>}
-        {state.kind === 'attached' && <ZoneIconButton label="End session" disabled={ending} onClick={() => void end()}><Power /></ZoneIconButton>}
-      </>} />
-      <div ref={host} className="min-h-0 flex-1 overflow-hidden p-1" />
+    <div className="flex h-full min-h-0 flex-col" aria-label="Terminal session" onFocus={onFocus}>
+      {createPortal(<>
+        {state.kind === 'closed' && !ending && <ZoneIconButton label="Reconnect"
+          onClick={() => { setState({ kind: 'connecting' }); setAttempt((value) => value + 1); }}><Plug /></ZoneIconButton>}
+        <ZoneIconButton label={state.kind === 'connecting' ? 'Connecting…' : 'End session'}
+          disabled={state.kind !== 'attached' || ending} onClick={() => void end()}><X /></ZoneIconButton>
+      </>, actionsHost)}
+      {state.message && <p role="status" className="shrink-0 truncate px-2 py-1 text-xs text-muted-foreground" title={state.message}>{state.message}</p>}
+      {/* FitAddon measures the host's full box, so keep padding on its wrapper. */}
+      <div className="terminal-frame flex min-h-0 flex-1 flex-col" style={{ '--terminal-inset': `${terminalInset}px` } as CSSProperties}>
+        <div ref={host} className="min-h-0 flex-1 overflow-hidden" />
+      </div>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -30,5 +30,18 @@ test('browser starts in the task, reads UTF-8, and rejects outside, linked, and 
     await assert.rejects(browser.read(root, 'tasks/example/outside/outside.txt'), /Symbolic links/);
     await assert.rejects(browser.read(root, 'tasks/example/binary'), /not UTF-8/);
     await assert.rejects(browser.read(root, 'tasks/example/large.txt'), /512 KiB/);
+
+    const relativeFile = 'tasks/example/README.md';
+    const version = await browser.version(root, relativeFile);
+    assert.ok(version);
+    assert.equal(await browser.version(root, relativeFile), version);
+    await writeFile(join(directory, 'replacement'), '# Changed');
+    await rename(join(directory, 'replacement'), join(root, relativeFile));
+    assert.notEqual(await browser.version(root, relativeFile), version);
+    await rm(join(root, relativeFile));
+    await assert.rejects(browser.version(root, relativeFile), { code: 'ENOENT' });
+    await assert.rejects(browser.version(root, '../outside.txt'), /outside the workspace/);
+    await assert.rejects(browser.version(root, 'tasks/example/outside/outside.txt'), /Symbolic links/);
+    assert.equal(await browser.version(root, '.the-workspace/archive/tasks/retired/retired.md'), null);
   } finally { await rm(scratch, { force: true, recursive: true }); }
 });

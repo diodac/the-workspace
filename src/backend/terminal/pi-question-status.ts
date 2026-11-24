@@ -1,8 +1,12 @@
+import { installAppRestart, restartEndpointFile } from './pi-app-restart';
+
 type QuestionEvent = { active?: unknown; toolCallId?: unknown };
 type PiExtension = { events: { on(name: string, listener: (event: QuestionEvent) => void): void } };
 
-export default function installQuestionStatus(pi: PiExtension): void {
+export default function installQuestionStatus(pi: PiExtension & Parameters<typeof installAppRestart>[0]): void {
   if (!process.stdout.isTTY) return;
+  // Use an existing -e entry so open Pi sessions can add this tool with /reload.
+  installAppRestart(pi, new URL(`../${restartEndpointFile}`, import.meta.url));
   const questions = new Set<string>();
   pi.events.on('rpiv:ask-user:blocked', ({ active, toolCallId }) => {
     if (typeof toolCallId !== 'string' || typeof active !== 'boolean') return;
