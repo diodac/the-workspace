@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ChevronDown, MessageSquare, Trash2 } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ModuleReference } from '../layout/module-reference';
@@ -39,15 +39,15 @@ async function sourceVersion(text: string): Promise<string> {
 export type OnReviewSurfaceTarget = (target: ReviewTarget | undefined, anchor?: SelectionAnchor, source?: ReviewSource) => void;
 
 function DraftAction({ label, recipients, disabled, onChoose }: { label: string; recipients: readonly Recipient[]; disabled?: boolean; onChoose(to: Recipient): void }) {
-  return <Popover.Root>
-    <Popover.Trigger type="button" className="action inline-flex items-center gap-1" disabled={disabled || !recipients.length} title={recipients.length ? 'Choose a Pi draft' : 'Open a Pi terminal for this task first'}>
+  return <Popover>
+    <PopoverTrigger type="button" className="action inline-flex items-center gap-1" disabled={disabled || !recipients.length} title={recipients.length ? 'Choose a Pi draft' : 'Open a Pi terminal for this task first'}>
       {label}<ChevronDown size={12} aria-hidden="true" />
-    </Popover.Trigger>
-    <Popover.Portal><Popover.Content aria-label="Choose Pi draft" align="end" sideOffset={4} collisionPadding={8}
+    </PopoverTrigger>
+    <PopoverContent unstyled aria-label="Choose Pi draft" align="end" sideOffset={4} collisionPadding={8}
       className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
-      {recipients.map(to => <ModuleReference key={to.moduleId} moduleId={to.moduleId}>{events => <Popover.Close {...events} type="button" className="zone-module-option break-words" disabled={disabled} onClick={() => onChoose(to)}>{to.label}</Popover.Close>}</ModuleReference>)}
-    </Popover.Content></Popover.Portal>
-  </Popover.Root>;
+      {recipients.map(to => <ModuleReference key={to.moduleId} moduleId={to.moduleId}>{events => <PopoverClose {...events} type="button" className="zone-module-option break-words" disabled={disabled} onClick={() => onChoose(to)}>{to.label}</PopoverClose>}</ModuleReference>)}
+    </PopoverContent>
+  </Popover>;
 }
 
 export function ReviewSurface({ source, delivery, selectionOnly, toolbar, children }: {

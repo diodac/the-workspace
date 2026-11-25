@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { History } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { formatLocalDateTime } from '../../shared/local-date-time';
@@ -104,24 +104,22 @@ function entryLabel(entry: PreviewEntry) {
 
 function RecentPreviews({ entries, loading, kind, onOpen }: { entries: PreviewEntry[]; loading: boolean; kind: PreviewEntry['kind']; onOpen(entry: PreviewEntry): void }) {
   const switched = useRef(false);
-  return <Popover.Root onOpenChange={(open) => { if (open) switched.current = false; }}>
-    <Popover.Trigger type="button" className="action ml-auto shrink-0" aria-label="Recent previews" title="Recent previews">
+  return <Popover onOpenChange={(open) => { if (open) switched.current = false; }}>
+    <PopoverTrigger type="button" className="action ml-auto shrink-0" aria-label="Recent previews" title="Recent previews">
       <History aria-hidden className="size-3.5" />
-    </Popover.Trigger>
-    <Popover.Portal>
-      <Popover.Content aria-label="Recent previews" align="end" sideOffset={4} collisionPadding={8}
-        className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] w-[min(22rem,calc(100vw-1rem))] overflow-y-auto"
-        onCloseAutoFocus={(event) => { if (switched.current) event.preventDefault(); }}>
-        <p className="px-2 py-1 font-medium">Recent previews</p>
-        {!entries.length && <p className="px-2 py-1 text-muted-foreground">{loading ? 'Loading…' : 'No recent previews.'}</p>}
-        {entries.map((entry) => <Popover.Close key={previewKey(entry)} type="button" className="zone-module-option min-w-0" title={entryLabel(entry)} onClick={() => {
-          switched.current = entry.kind !== kind;
-          onOpen(entry);
-        }}>
-          <span className="block text-muted-foreground">{entry.kind === 'files' ? 'File' : entry.kind === 'pi-response' ? 'Pi response' : 'Image'}</span>
-          <span className="block truncate">{entryLabel(entry)}</span>
-        </Popover.Close>)}
-      </Popover.Content>
-    </Popover.Portal>
-  </Popover.Root>;
+    </PopoverTrigger>
+    <PopoverContent unstyled aria-label="Recent previews" align="end" sideOffset={4} collisionPadding={8}
+      className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] w-[min(22rem,calc(100vw-1rem))] overflow-y-auto"
+      onCloseAutoFocus={(event) => { if (switched.current) event.preventDefault(); }}>
+      <p className="px-2 py-1 font-medium">Recent previews</p>
+      {!entries.length && <p className="px-2 py-1 text-muted-foreground">{loading ? 'Loading…' : 'No recent previews.'}</p>}
+      {entries.map((entry) => <PopoverClose key={previewKey(entry)} type="button" className="zone-module-option min-w-0" title={entryLabel(entry)} onClick={() => {
+        switched.current = entry.kind !== kind;
+        onOpen(entry);
+      }}>
+        <span className="block text-muted-foreground">{entry.kind === 'files' ? 'File' : entry.kind === 'pi-response' ? 'Pi response' : 'Image'}</span>
+        <span className="block truncate">{entryLabel(entry)}</span>
+      </PopoverClose>)}
+    </PopoverContent>
+  </Popover>;
 }
