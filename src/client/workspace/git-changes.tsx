@@ -1,5 +1,6 @@
 import { Columns2, FileText, GitBranch, ListTree, RefreshCw, Rows2 } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
+import { ToggleGroup, ToggleGroupItem } from '@/ui/shadcn/toggle-group';
 import { ReviewSurface, type OnReviewSurfaceTarget } from '../ui/review';
 import { Button } from '../ui/shadcn/button';
 import { Label } from '../ui/shadcn/label';
@@ -54,11 +55,12 @@ export function GitChanges({ root, task }: { root: string; task: string }) {
           {repos?.map(repo => <NativeSelectOption key={repo.id} value={repo.id}>{repo.id} ({repo.files.length})</NativeSelectOption>)}
         </NativeSelect>
       </div>
-      {!plain && <div role="group" aria-label="Diff layout" className="flex shrink-0">
+      {!plain && <ToggleGroup type="single" value={layout} onValueChange={value => { if (value === 'split' || value === 'unified') setLayout(value); }}
+        aria-label="Diff layout" variant="outline" spacing={0} data-horizontal="" className="shrink-0">
         {([['split', 'Split', Columns2], ['unified', 'Stacked', Rows2]] as const).map(([value, label, Icon]) =>
-          <Button key={value} type="button" variant="compact-outline" size="icon-xs" aria-pressed={layout === value} aria-label={label} title={value === 'split' ? 'Split: side by side' : 'Stacked: unified diff'} onClick={() => setLayout(value)}
-            className={`${toolbarIcon} rounded-none first:rounded-l-md last:w-[35px] last:rounded-r-md last:border-l-0 aria-pressed:bg-accent aria-pressed:text-accent-foreground`}><Icon aria-hidden="true" className="size-3.5" /></Button>)}
-      </div>}
+          <ToggleGroupItem key={value} type="button" value={value} aria-label={label} title={value === 'split' ? 'Split: side by side' : 'Stacked: unified diff'}
+            className="h-6 w-9 last:w-[35px] cursor-pointer select-none border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground data-[state=on]:bg-accent data-[state=on]:text-accent-foreground group-data-horizontal/toggle-group:data-[spacing=0]:first:rounded-l-md group-data-horizontal/toggle-group:data-[spacing=0]:last:rounded-r-md"><Icon aria-hidden="true" className="size-3.5" /></ToggleGroupItem>)}
+      </ToggleGroup>}
       <Button type="button" variant="compact-outline" size="icon-xs" className={toolbarIcon} aria-label={viewLabel} title={viewLabel} onClick={() => setPlain(value => !value)}>{plain ? <ListTree aria-hidden="true" className="size-3.5" /> : <FileText aria-hidden="true" className="size-3.5" />}</Button>
       <Button type="button" variant="compact-outline" size="icon-xs" className={`${toolbarIcon} disabled:pointer-events-auto`} aria-label="Refresh" title="Refresh Git changes" disabled={!repos && !error} onClick={() => setRevision(n => n + 1)}><RefreshCw aria-hidden="true" className="size-3.5" /></Button>
       {notes}

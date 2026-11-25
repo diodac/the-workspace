@@ -148,12 +148,11 @@ test('Workspace actions retain preview, keyboard and busy behavior', { timeout: 
   await openModule(page, 'Git changes');
   const git = zone.getByRole('toolbar', { name: 'Git changes' });
   await git.getByRole('combobox', { name: 'Checkout' }).getByText('fixture-repo (1)', { exact: true }).waitFor({ state: 'attached' });
-  const split = button(git, 'Split');
-  await expectAction(split, 'compact-outline', 'icon-xs');
-  await split.press('Enter');
-  assert.equal(await split.getAttribute('aria-pressed'), 'true');
-  await button(git, 'Stacked').press('Space');
-  assert.equal(await button(git, 'Stacked').getAttribute('aria-pressed'), 'true');
+  const layout = git.getByRole('radiogroup', { name: 'Diff layout' });
+  await layout.getByRole('radio', { name: 'Split', exact: true }).press('Enter');
+  assert.equal(await layout.getByRole('radio', { checked: true }).getAttribute('aria-label'), 'Split');
+  await layout.getByRole('radio', { name: 'Stacked', exact: true }).press('Space');
+  assert.equal(await layout.getByRole('radio', { checked: true }).getAttribute('aria-label'), 'Stacked');
   await button(git, 'Text view').press('Enter');
   await button(zone, 'Unstaged M · notes.md').press('Enter');
   await zone.getByText('+after', { exact: false }).waitFor();

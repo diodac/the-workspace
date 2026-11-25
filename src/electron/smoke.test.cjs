@@ -136,7 +136,7 @@ async function createFixture(root) {
   `);
 }
 
-test('Git changes opens a task worktree patch without opening its repository', { timeout: 20_000 }, async () => {
+test('Git changes opens a task worktree patch without opening its repository', { timeout: 30_000 }, async () => {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-git-view-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -164,11 +164,53 @@ test('Git changes opens a task worktree patch without opening its repository', {
     assert.equal(await piTabs.count(), 2);
     const targets = await piTabs.evaluateAll(tabs => tabs.map(tab => tab.getAttribute('aria-controls').split('-module-').at(-1)));
     const toolbar = page.getByRole('toolbar', { name: 'Git changes' });
-    await toolbar.getByRole('combobox', { name: 'Checkout' }).waitFor();
+    const checkout = toolbar.getByRole('combobox', { name: 'Checkout' });
+    await checkout.waitFor();
     for (const name of ['Text view', 'Refresh', 'Review notes (0)']) await toolbar.getByRole('button', { name, exact: true }).waitFor();
+    const group = toolbar.getByRole('radiogroup', { name: 'Diff layout' });
+    const radio = name => group.getByRole('radio', { name, exact: true });
     const viewer = page.frameLocator('iframe[title="Isolated Git review"]');
-    await viewer.getByRole('treeitem', { name: 'hello.txt', exact: true }).click({ timeout: 6000 });
-    await viewer.getByText(/Only in this checkout/).first().waitFor({ timeout: 6000 });
+    const file = viewer.getByRole('treeitem', { name: 'hello.txt', exact: true });
+    await file.click({ timeout: 6000 });
+    const expectLayout = async (name, text = 'Only in this checkout') => {
+      const isSplit = name === 'Split';
+      await viewer.getByText(text, { exact: true }).waitFor({ timeout: 6000 });
+      await viewer.locator(`pre[data-diff-type="${isSplit ? 'split' : 'single'}"]`).waitFor({ timeout: 4000 });
+      assert.equal(await group.getByRole('radio', { checked: true }).getAttribute('aria-label'), name);
+      const before = await viewer.locator('[data-line][data-line-type="change-deletion"]').boundingBox();
+      const after = await viewer.locator('[data-line][data-line-type="change-addition"]').boundingBox();
+      assert.ok(before && after && (isSplit ? after.x > before.x && after.y === before.y : after.x === before.x && after.y > before.y),
+        `Expected ${name} layout: ${JSON.stringify({ before, after })}`);
+    };
+    await expectLayout('Stacked');
+    for (const [name, width] of [['Split', 36], ['Stacked', 35]]) {
+      const box = await radio(name).boundingBox();
+      assert.ok(box && box.width === width && box.height === 24, `Expected compact ${name} control: ${JSON.stringify(box)}`);
+    }
+    const captures = process.env.WORKSPACE_TEST_GIT_LAYOUT_SCREENSHOTS;
+    if (captures) {
+      await mkdir(captures, { recursive: true });
+      const window = await desktop.browserWindow(page);
+      const originalSize = await window.evaluate(view => view.getContentSize());
+      for (const [width, height] of [[1324, 750], [720, 600]]) {
+        await window.evaluate((view, size) => view.setContentSize(...size), [width, height]);
+        await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height]);
+        for (const theme of ['light', 'dark']) {
+          await applicationMenuItem(desktop, `theme-${theme}`, { click: true });
+          await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+          for (const label of ['Split', 'Stacked']) {
+            await radio(label).click();
+            await expectLayout(label);
+            await page.mouse.move(0, 0);
+            await page.screenshot({ path: path.join(captures, `${theme}-${width}x${height}-${label.toLowerCase()}.png`), animations: 'disabled', scale: 'css' });
+          }
+        }
+      }
+      await window.evaluate((view, size) => view.setContentSize(...size), originalSize);
+      await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, originalSize);
+      await applicationMenuItem(desktop, 'theme-light', { click: true });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+    }
     const divider = viewer.getByRole('separator', { name: 'File sidebar width' });
     const sidebar = viewer.getByRole('navigation', { name: 'Changed files' });
     const initialWidth = (await sidebar.boundingBox()).width;
@@ -194,12 +236,27 @@ test('Git changes opens a task worktree patch without opening its repository', {
     await editor.press('Escape');
     await editor.waitFor({ state: 'hidden' });
     await toolbar.getByRole('button', { name: 'Review notes (0)' }).click();
-    for (const [label, style] of [['Split', 'split'], ['Stacked', 'single'], ['Split', 'split']]) {
-      const button = toolbar.getByRole('button', { name: label, exact: true });
-      await button.click();
-      await viewer.locator(`pre[data-diff-type="${style}"]`).waitFor({ timeout: 4000 });
-      assert.equal(await button.getAttribute('aria-pressed'), 'true');
-    }
+    await checkout.press('Tab');
+    await radio('Stacked').and(page.locator(':focus')).waitFor();
+    await page.keyboard.press('Space');
+    await expectLayout('Stacked');
+    await page.keyboard.press('ArrowLeft');
+    await radio('Split').and(page.locator(':focus')).waitFor();
+    await expectLayout('Stacked'); // Roving focus alone does not change the selection.
+    await page.keyboard.press('Enter');
+    await expectLayout('Split');
+    await radio('Split').click();
+    await expectLayout('Split');
+    await page.keyboard.press('ArrowRight');
+    await radio('Stacked').and(page.locator(':focus')).waitFor();
+    await page.keyboard.press('Space');
+    await expectLayout('Stacked');
+    await radio('Split').click();
+    await expectLayout('Split');
+    await writeFile(path.join(cwd, 'hello.txt'), context + 'Only in this checkout after refresh\n');
+    await toolbar.getByRole('button', { name: 'Refresh', exact: true }).press('Enter');
+    await file.click({ timeout: 6000 });
+    await expectLayout('Split', 'Only in this checkout after refresh');
     const security = await viewer.locator('body').evaluate(async () => {
       let parentIsolated = false;
       try { void parent.document; } catch { parentIsolated = true; }

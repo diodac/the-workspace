@@ -3,6 +3,7 @@ const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { createServer } = require('node:http');
 const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { promisify } = require('node:util');
@@ -33,7 +34,8 @@ async function clickAppMenu(desktop, id) {
 }
 
 async function openFixture(t, tabs, { terminal = false } = {}) {
-  const scratch = await realpath(await mkdtemp('/tmp/ws-screen-tabs-'));
+  // Keep the opt-in Herdr socket path short on Unix.
+  const scratch = await realpath(await mkdtemp(path.join(terminal && process.platform !== 'win32' ? '/tmp' : tmpdir(), 'ws-screen-tabs-')));
   const root = path.join(scratch, 'workspace');
   const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
   const stateDir = path.join(root, '.the-workspace/app');
