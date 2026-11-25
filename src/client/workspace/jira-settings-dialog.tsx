@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { JiraSettings } from '../../shared/jira-config';
 import { Button } from '../ui/shadcn/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, useDialogReturnFocus } from '../ui/shadcn/dialog';
+import { Input } from '../ui/shadcn/input';
+import { Label } from '../ui/shadcn/label';
+import { NativeSelect, NativeSelectOption } from '../ui/shadcn/native-select';
 import { displayError } from './display-error';
 
 const tokenPage = 'https://id.atlassian.com/manage-profile/security/api-tokens';
-const fieldClass = 'rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus-visible:outline-ring';
+const fieldClass = 'h-[34px] rounded-md border-border bg-background px-2 text-sm dark:bg-background';
+const labelClass = 'leading-5 font-normal';
 const blank: JiraSettings = { site: '', email: '', tokenType: 'scoped' };
 
 export function JiraSettingsDialog({ onClose }: { onClose(): void }) {
   const cancel = useRef<HTMLButtonElement>(null);
+  const fieldId = useId();
   const { rememberFocus, onCloseAutoFocus } = useDialogReturnFocus();
   const [fields, setFields] = useState(blank);
   const [token, setToken] = useState('');
@@ -55,26 +60,31 @@ export function JiraSettingsDialog({ onClose }: { onClose(): void }) {
         </div>
         {loading && <p role="status" className="text-sm">Loading Jira settings…</p>}
         <fieldset disabled={loading || busy} className="grid min-w-0 gap-3">
-          <label className="grid gap-1 text-sm">Jira site URL
-            <input className={fieldClass} type="url" required maxLength={265} placeholder="https://your-site.atlassian.net" value={fields.site}
+          <div className="grid gap-1">
+            <Label htmlFor={`${fieldId}-site`} className={labelClass}>Jira site URL</Label>
+            <Input id={`${fieldId}-site`} className={fieldClass} type="url" required maxLength={265} placeholder="https://your-site.atlassian.net" value={fields.site}
               onChange={event => setFields({ ...fields, site: event.target.value })} />
-          </label>
-          <label className="grid gap-1 text-sm">Atlassian account email
-            <input className={fieldClass} type="email" required maxLength={320} value={fields.email}
+          </div>
+          <div className="grid gap-1">
+            <Label htmlFor={`${fieldId}-email`} className={labelClass}>Atlassian account email</Label>
+            <Input id={`${fieldId}-email`} className={fieldClass} type="email" required maxLength={320} value={fields.email}
               onChange={event => setFields({ ...fields, email: event.target.value })} />
-          </label>
-          <label className="grid gap-1 text-sm">API token type
-            <select className={fieldClass} value={fields.tokenType}
+          </div>
+          <div className="grid gap-1">
+            <Label htmlFor={`${fieldId}-token-type`} className={labelClass}>API token type</Label>
+            <NativeSelect id={`${fieldId}-token-type`} value={fields.tokenType}
+              className="w-full [&>select]:block [&>select]:rounded-md [&>select]:border-border [&>select]:bg-background [&>select]:pl-2 dark:[&>select]:hover:bg-background"
               onChange={event => setFields({ ...fields, tokenType: event.target.value === 'unscoped' ? 'unscoped' : 'scoped' })}>
-              <option value="scoped">With scopes (recommended)</option>
-              <option value="unscoped">Without scopes</option>
-            </select>
-          </label>
-          <label className="grid gap-1 text-sm">API token
-            <input className={fieldClass} type="password" autoComplete="off" required maxLength={4096} value={token}
+              <NativeSelectOption value="scoped">With scopes (recommended)</NativeSelectOption>
+              <NativeSelectOption value="unscoped">Without scopes</NativeSelectOption>
+            </NativeSelect>
+          </div>
+          <div className="grid gap-1">
+            <Label htmlFor={`${fieldId}-token`} className={labelClass}>API token</Label>
+            <Input id={`${fieldId}-token`} className={fieldClass} type="password" autoComplete="off" required maxLength={4096} value={token}
               placeholder={configured ? 'Enter a token to replace the saved credentials' : undefined}
               onChange={event => setToken(event.target.value)} />
-          </label>
+          </div>
           <p className="text-xs text-muted-foreground">Your token is protected by macOS Keychain.{' '}
             <Button type="button" variant="link" size="compact" className="h-auto rounded-none border-0 p-0 font-normal text-inherit underline"
               onClick={() => void window.workspace.openWebLink(tokenPage).catch(failure => setError(displayError(failure)))}>

@@ -8,6 +8,8 @@ import { decodeZoneTree } from '../layout/zone-layout-storage';
 import { activateModule, addModule, createZone, findZone } from '../layout/zone-tree';
 import { Button } from '../ui/shadcn/button';
 import { Empty, EmptyContent, EmptyDescription } from '../ui/shadcn/empty';
+import { Input } from '../ui/shadcn/input';
+import { Label } from '../ui/shadcn/label';
 import { DashboardCard } from './dashboard-card';
 import { InboxView } from './inbox';
 
@@ -59,15 +61,15 @@ function TasksModule({ root, tasks, rules, activity, openTask, pinned, togglePin
   return <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5">
     <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{root}</p>
     {tasks.length > 0 && <div className="mt-4 flex flex-wrap items-center gap-3">
-      <label className="flex w-full max-w-sm items-center gap-2 rounded-md border border-border px-2.5 focus-within:border-ring">
+      <Label className="w-full max-w-sm rounded-md border border-border px-2.5 font-normal focus-within:border-ring">
         <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-        <input type="search" aria-label="Find tasks" data-task-search placeholder="Find by name, ID or tag" value={query}
-          className="w-full min-w-0 py-1.5 text-sm outline-none"
+        <Input type="search" aria-label="Find tasks" data-task-search placeholder="Find by name, ID or tag" value={query}
+          className="rounded-none border-0 px-0 py-1.5 text-sm focus-visible:ring-0 dark:bg-transparent"
           onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
             if (event.key === 'Escape') { event.preventDefault(); setQuery(''); }
             if (event.key === 'Enter' && matches.length === 1) { event.preventDefault(); openTask(matches[0].id); }
           }} />
-      </label>
+      </Label>
       {terms.length > 0 && <span role="status" className="text-xs text-muted-foreground">{matches.length} of {tasks.length} tasks</span>}
     </div>}
     {matches.length === 0 ? <Empty className="mt-5 items-start gap-0 rounded-none p-0 text-left text-wrap">

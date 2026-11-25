@@ -1,7 +1,9 @@
 import { Columns2, FileText, GitBranch, ListTree, RefreshCw, Rows2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { ReviewSurface, type OnReviewSurfaceTarget } from '../ui/review';
 import { Button } from '../ui/shadcn/button';
+import { Label } from '../ui/shadcn/label';
+import { NativeSelect, NativeSelectOption } from '../ui/shadcn/native-select';
 import { patchReview } from '../../shared/git-review';
 import { patchDomSelection } from '../../shared/patch-dom-selection';
 import { GitReviewFrame } from './git-review-frame';
@@ -17,6 +19,7 @@ function rawSelection(host: HTMLElement, patch: string, request: PatchRequest, o
 }
 
 export function GitChanges({ root, task }: { root: string; task: string }) {
+  const checkoutId = useId();
   const [layout, setLayout] = useState<GitDiffLayout>('unified');
   const [plain, setPlain] = useState(false);
   const [repoId, setRepoId] = useState('');
@@ -42,10 +45,15 @@ export function GitChanges({ root, task }: { root: string; task: string }) {
   const viewLabel = plain ? 'Tree view' : 'Text view';
   return <section className="flex h-full min-h-0 flex-col text-sm">
     <ReviewSurface key={JSON.stringify([active?.id, plain, revision])} toolbar={notes => <div role="toolbar" aria-label="Git changes" className="flex min-w-0 shrink-0 items-center gap-1 border-b border-border px-2 py-1">
-      <label className="mr-auto flex min-w-0 items-center gap-1"><GitBranch aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-        <select aria-label="Checkout" title={active?.id ?? 'Checkout'} className="action min-w-0 max-w-full truncate" value={active?.id ?? ''} disabled={!active} onChange={e => { setRepoId(e.target.value); select(undefined); }}>
-          {!active && <option value="">Checkout</option>}{repos?.map(repo => <option key={repo.id} value={repo.id}>{repo.id} ({repo.files.length})</option>)}
-        </select></label>
+      <div className="mr-auto flex min-w-0 items-center gap-1">
+        <Label htmlFor={checkoutId} className="shrink-0 text-muted-foreground"><GitBranch aria-hidden="true" className="size-3.5" /><span className="sr-only">Checkout</span></Label>
+        <NativeSelect id={checkoutId} title={active?.id ?? 'Checkout'} value={active?.id ?? ''} disabled={!active}
+          className="min-w-0 [&>select]:block [&>select]:h-[26px] [&>select]:truncate [&>select]:rounded-md [&>select]:border-border [&>select]:py-0 [&>select]:pr-6 [&>select]:text-xs [&>select]:text-muted-foreground [&>select]:enabled:cursor-pointer [&>select]:enabled:hover:bg-accent dark:[&>select]:bg-transparent [&>svg]:right-1.5 [&>svg]:size-3.5"
+          onChange={e => { setRepoId(e.target.value); select(undefined); }}>
+          {!active && <NativeSelectOption value="">Checkout</NativeSelectOption>}
+          {repos?.map(repo => <NativeSelectOption key={repo.id} value={repo.id}>{repo.id} ({repo.files.length})</NativeSelectOption>)}
+        </NativeSelect>
+      </div>
       {!plain && <div role="group" aria-label="Diff layout" className="flex shrink-0">
         {([['split', 'Split', Columns2], ['unified', 'Stacked', Rows2]] as const).map(([value, label, Icon]) =>
           <Button key={value} type="button" variant="compact-outline" size="icon-xs" aria-pressed={layout === value} aria-label={label} title={value === 'split' ? 'Split: side by side' : 'Stacked: unified diff'} onClick={() => setLayout(value)}

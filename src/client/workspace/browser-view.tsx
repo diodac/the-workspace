@@ -1,4 +1,5 @@
 import { Button } from '@/ui/shadcn/button';
+import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -112,7 +113,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       addressField.current?.blur();
       void run({ action: 'navigate', url: address });
     }}>
-      <input ref={addressField} aria-label="Browser address" className="min-w-24 flex-1 rounded border border-border bg-background px-2 py-1 text-sm"
+      <Input ref={addressField} aria-label="Browser address" className="h-[30px] min-w-24 flex-1 rounded border-border bg-background px-2 text-sm dark:bg-background"
         spellCheck={false} autoComplete="off" placeholder="http://localhost:3000" value={address} maxLength={2048}
         onChange={(event) => setAddress(event.target.value)} />
       <Button type="submit" variant="compact-outline" size="status" className={toolbarButton} disabled={!address.trim() || state?.loading}>Go</Button>
