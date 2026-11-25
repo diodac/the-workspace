@@ -4,9 +4,12 @@ import type { FileDirectory, TextFile } from '../../shared/desktop-api';
 import { displayError } from './display-error';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { ReviewSurface } from '../ui/review';
+import { Button } from '../ui/shadcn/button';
 
 const CodePreview = lazy(() => import('./code-preview'));
 type Load<T> = { value: T } | { error: string };
+const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
+const toolbarIcon = 'h-[22px] w-[34px] rounded-md text-muted-foreground hover:text-accent-foreground';
 
 export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd }: {
   root: string; taskId: string | null; selected?: string; onSelect(path?: string): void; toolbarEnd: ReactNode;
@@ -76,15 +79,15 @@ export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd }: {
 
   return <div className="flex h-full min-h-0 flex-col" aria-label={taskId === null ? 'Workspace files' : 'Task files'}>
     <div className="flex min-w-0 items-center gap-1 border-b border-border p-1.5">
-      <button type="button" className="action shrink-0" aria-label={fileListAction} title={fileListAction}
+      <Button type="button" variant="compact-outline" size="icon-xs" className="w-9 rounded-md text-muted-foreground aria-expanded:bg-transparent hover:text-accent-foreground hover:aria-expanded:bg-accent" aria-label={fileListAction} title={fileListAction}
         aria-controls={fileListId} aria-expanded={showFileList} onClick={() => setShowFileList((visible) => !visible)}>
         <FileListIcon aria-hidden="true" className="size-3.5" />
-      </button>
-      {taskId !== null && <button type="button" className="action" onClick={() => navigate(null)}>Task</button>}
-      <button type="button" className="action" onClick={() => navigate('')}>Workspace</button>
-      <button type="button" className="action" aria-label="Parent folder" disabled={!breadcrumb} onClick={() => navigate(breadcrumb!.split('/').slice(0, -1).join('/'))}><ChevronUp className="size-3" /></button>
+      </Button>
+      {taskId !== null && <Button type="button" variant="compact-outline" size="status" className={toolbarButton} onClick={() => navigate(null)}>Task</Button>}
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} onClick={() => navigate('')}>Workspace</Button>
+      <Button type="button" variant="compact-outline" size="icon-xs" className={toolbarIcon} aria-label="Parent folder" disabled={!breadcrumb} onClick={() => navigate(breadcrumb!.split('/').slice(0, -1).join('/'))}><ChevronUp aria-hidden="true" className="size-3" /></Button>
       <span className="min-w-0 flex-1 truncate px-1 font-mono text-xs" title={breadcrumb ?? undefined}>{breadcrumb || '/'}</span>
-      <button type="button" className="action" aria-label="Refresh files" onClick={() => setRevision((value) => value + 1)}><RefreshCw className="size-3" /></button>
+      <Button type="button" variant="compact-outline" size="icon-xs" className={toolbarIcon} aria-label="Refresh files" onClick={() => setRevision((value) => value + 1)}><RefreshCw aria-hidden="true" className="size-3" /></Button>
     </div>
     <div className="flex min-h-0 flex-1">
       <div id={fileListId} hidden={!showFileList} role="group" aria-label="Directory entries"
@@ -106,7 +109,7 @@ export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd }: {
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-w-0 items-center gap-2 border-b border-border p-1.5 text-xs">
           {selected && <span className="min-w-0 flex-1 truncate px-1" title={selected}>{selected.split('/').at(-1)}</span>}
-          {markdown && <button type="button" className="action" onClick={() => setSourcePath(source ? undefined : selected)}>{source ? 'Preview' : 'Source'}</button>}
+          {markdown && <Button type="button" variant="compact-outline" size="status" className={toolbarButton} onClick={() => setSourcePath(source ? undefined : selected)}>{source ? 'Preview' : 'Source'}</Button>}
           {toolbarEnd}
         </div>
         {!opened ? <p role={fileLoad && 'error' in fileLoad ? 'alert' : undefined} className="p-4 text-sm text-muted-foreground">{fileLoad && 'error' in fileLoad ? fileLoad.error : selected ? 'Loading preview…' : 'Select a file to preview.'}</p>

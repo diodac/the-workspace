@@ -1,10 +1,13 @@
 import { Columns2, FileText, GitBranch, ListTree, RefreshCw, Rows2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ReviewSurface, type OnReviewSurfaceTarget } from '../ui/review';
+import { Button } from '../ui/shadcn/button';
 import { patchReview } from '../../shared/git-review';
 import { patchDomSelection } from '../../shared/patch-dom-selection';
 import { GitReviewFrame } from './git-review-frame';
 import type { ChangedRepo, GitDiffLayout, PatchRequest } from '../../shared/git-changes';
+
+const toolbarIcon = 'w-9 rounded-md text-muted-foreground hover:text-accent-foreground';
 
 function rawSelection(host: HTMLElement, patch: string, request: PatchRequest, onTarget?: OnReviewSurfaceTarget) {
   const selected = patchDomSelection(host, patch);
@@ -45,11 +48,11 @@ export function GitChanges({ root, task }: { root: string; task: string }) {
         </select></label>
       {!plain && <div role="group" aria-label="Diff layout" className="flex shrink-0">
         {([['split', 'Split', Columns2], ['unified', 'Stacked', Rows2]] as const).map(([value, label, Icon]) =>
-          <button key={value} type="button" aria-pressed={layout === value} aria-label={label} title={value === 'split' ? 'Split: side by side' : 'Stacked: unified diff'} onClick={() => setLayout(value)}
-            className="action flex items-center gap-1 rounded-none first:rounded-l-md last:rounded-r-md last:border-l-0 aria-pressed:bg-accent aria-pressed:text-accent-foreground"><Icon aria-hidden="true" className="size-3.5" /></button>)}
+          <Button key={value} type="button" variant="compact-outline" size="icon-xs" aria-pressed={layout === value} aria-label={label} title={value === 'split' ? 'Split: side by side' : 'Stacked: unified diff'} onClick={() => setLayout(value)}
+            className={`${toolbarIcon} rounded-none first:rounded-l-md last:w-[35px] last:rounded-r-md last:border-l-0 aria-pressed:bg-accent aria-pressed:text-accent-foreground`}><Icon aria-hidden="true" className="size-3.5" /></Button>)}
       </div>}
-      <button className="action shrink-0" type="button" aria-label={viewLabel} title={viewLabel} onClick={() => setPlain(value => !value)}>{plain ? <ListTree aria-hidden="true" className="size-3.5" /> : <FileText aria-hidden="true" className="size-3.5" />}</button>
-      <button className="action shrink-0" type="button" aria-label="Refresh" title="Refresh Git changes" disabled={!repos && !error} onClick={() => setRevision(n => n + 1)}><RefreshCw aria-hidden="true" className="size-3.5" /></button>
+      <Button type="button" variant="compact-outline" size="icon-xs" className={toolbarIcon} aria-label={viewLabel} title={viewLabel} onClick={() => setPlain(value => !value)}>{plain ? <ListTree aria-hidden="true" className="size-3.5" /> : <FileText aria-hidden="true" className="size-3.5" />}</Button>
+      <Button type="button" variant="compact-outline" size="icon-xs" className={`${toolbarIcon} disabled:pointer-events-auto`} aria-label="Refresh" title="Refresh Git changes" disabled={!repos && !error} onClick={() => setRevision(n => n + 1)}><RefreshCw aria-hidden="true" className="size-3.5" /></Button>
       {notes}
     </div>}>{onTarget => !plain && active ? active.error || (!active.files.length ? 'Working tree clean' : <GitReviewFrame layout={layout} repo={active} root={root} task={task} onTarget={onTarget} />) : <div className="flex min-h-0 flex-1"><nav aria-label="Changed files by checkout" className="max-w-[55%] min-w-36 overflow-auto border-r p-2">
       {error || (!repos ? 'Reading checkouts…' : repos.length === 0 ? 'No checkouts in this task.' : '')}
