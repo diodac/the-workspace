@@ -3,41 +3,29 @@
     @apply min-h-0 flex-1 overflow-y-auto bg-background;
     container-type: inline-size;
   }
-  .inbox-inner { @apply mx-auto max-w-5xl px-4 py-3 sm:px-6; }
+  .inbox-inner {
+    @apply mx-auto max-w-5xl px-4 py-3 sm:px-6;
+    --inbox-card-inset: .875rem;
+  }
   .inbox-tab-icon { color: light-dark(#2f5eaa, #9bc3ff); }
   .inbox-controls { @apply flex flex-wrap items-start gap-2.5 border-b border-border pb-2.5; }
   .inbox-toolbar-filters { @apply flex min-w-0 flex-1 flex-wrap items-center gap-2; }
-  .inbox-buckets { @apply inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-muted p-0.5; }
-  .inbox-buckets button {
-    @apply flex cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring;
-  }
-  .inbox-buckets button[aria-pressed='true'] { @apply border-border bg-background font-semibold text-foreground; }
-  .inbox-count { @apply min-w-4 rounded bg-muted px-1 py-px text-center text-[10px] font-medium tabular-nums; }
   .inbox-list { @apply grid gap-2.5 pt-3; }
-  .inbox-card { @apply min-w-0 rounded-lg border border-border bg-card; }
-  .inbox-card-body { @apply flex min-w-0 items-center gap-3 px-3.5 py-3; }
   .inbox-source { @apply grid size-10 shrink-0 place-items-center rounded-lg; }
   .inbox-source-pi { background: light-dark(#eeebff, #312653); color: light-dark(#5941a3, #d7c9ff); }
   .inbox-source-slack { background: light-dark(#f9eaf3, #43243a); color: light-dark(#872d68, #f3bde1); }
   .inbox-source-github, .inbox-source-manual { @apply bg-muted text-foreground; }
   .inbox-source-link { background: light-dark(#e6f2fb, #20394c); color: light-dark(#245d87, #b6ddff); }
-  .inbox-deadline {
-    @apply inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-xs leading-tight font-medium tabular-nums;
-  }
-  .inbox-deadline svg { @apply shrink-0; }
   .inbox-stale {
-    @apply rounded px-1.5 py-px font-medium;
-    background: light-dark(#fff2d1, #422f12);
-    color: light-dark(#7a5011, #f3d29a);
+    --inbox-stale-background: light-dark(#fff2d1, #422f12);
+    --inbox-stale-foreground: light-dark(#7a5011, #f3d29a);
   }
-  .inbox-row-actions { @apply flex flex-wrap items-center justify-end gap-1.5 rounded-b-lg border-t border-border bg-muted/30 px-3.5 py-2; }
   .inbox-edit { @apply mr-auto; }
   @media (hover: hover) {
     .inbox-edit { @apply pointer-events-none opacity-0; }
     .inbox-card:is(:hover, :focus-within) .inbox-edit, .inbox-edit[data-state='open'] { @apply pointer-events-auto opacity-100; }
   }
-  .inbox-empty { @apply mt-3 flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-8 text-center; }
-  .inbox-empty-icon { @apply mb-1 grid size-11 place-items-center rounded-full bg-muted text-muted-foreground; }
+  .inbox-empty { @apply mt-3 border border-border; }
   .inbox-popover.inbox-add-popover { @apply min-w-0 p-3.5; width: min(27.3rem, var(--radix-popover-content-available-width)); }
   .inbox-popover.inbox-snooze-custom { @apply min-w-0 p-3.5; width: min(17rem, var(--radix-popover-content-available-width)); }
   .inbox-form { @apply grid gap-3; }
@@ -46,6 +34,9 @@
   .inbox-popover { @apply z-50 min-w-44 rounded-lg border border-border bg-card p-1.5 text-card-foreground shadow-md; }
 
   @container (width < 340px) {
-    .inbox-inner, .inbox-card-body, .inbox-row-actions { padding-inline: .65rem; }
+    .inbox-inner {
+      --inbox-card-inset: .65rem;
+      padding-inline: var(--inbox-card-inset);
+    }
   }
 }

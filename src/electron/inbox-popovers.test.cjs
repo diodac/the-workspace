@@ -160,7 +160,7 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   await time.fill('16:35');
   await submit.click();
   await row.waitFor({ state: 'hidden' });
-  await inbox.getByRole('button', { name: /^Snoozed/ }).click();
+  await inbox.getByRole('radio', { name: /^Snoozed/ }).click();
   await row.getByText(`Returns ${future} 16:35:00`).waitFor();
 });
 
