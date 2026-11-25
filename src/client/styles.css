@@ -115,6 +115,10 @@ html[data-theme='dark'] { color-scheme: dark; }
     scrollbar-width: none;
   }
 
+  .zone-tab-overflow {
+    @apply flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-muted px-1.5 font-medium text-foreground tabular-nums hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring;
+  }
+
   .zone-tab {
     @apply flex shrink-0 items-center rounded-md border border-transparent pr-0.5 text-muted-foreground hover:bg-accent;
   }
@@ -144,6 +148,13 @@ html[data-theme='dark'] { color-scheme: dark; }
   .zone-icon-button[aria-expanded='true'] { @apply bg-accent text-foreground; }
   .zone-icon-button > svg { @apply size-3.5; }
   .zone-module-picker { @apply z-50 grid min-w-36 rounded-md border border-border bg-card p-1 text-xs text-card-foreground shadow-lg; }
+  .zone-tab-picker {
+    display: block;
+    min-width: min(9rem, var(--radix-popover-content-available-width));
+    max-width: min(24rem, var(--radix-popover-content-available-width));
+    max-height: min(20rem, var(--radix-popover-content-available-height));
+    overflow-y: auto;
+  }
   .zone-module-option { @apply cursor-pointer rounded-sm px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-ring; }
   .zone-divider { @apply touch-none select-none rounded-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-ring; }
   .zone-divider-columns { @apply cursor-col-resize; }

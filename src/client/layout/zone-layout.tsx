@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import type { TabMenuAction } from '../../shared/desktop-api';
 import { TabNameDialog } from '../ui/tab-name-dialog';
 import { ModuleReferenceContext, useModuleReferences } from './module-reference';
+import { ZoneTabStrip } from './zone-tab-strip';
 import type { SplitDirection, SplitPlacement, ZoneModule, ZoneTree } from './zone-tree';
 
 type ModuleChoice<Module> = { value: Module; label: string };
@@ -87,16 +88,6 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, onAttachmentCha
     mount(body, panelId);
     mount(actionsHost, `${panelId}-actions`);
   });
-
-  useLayoutEffect(() => {
-    if (!selected) return;
-    const tab = document.getElementById(`${panelId}-tab`)!.parentElement!;
-    const list = tab.parentElement!;
-    const visible = list.getBoundingClientRect();
-    const bounds = tab.getBoundingClientRect();
-    if (bounds.left < visible.left) list.scrollLeft += bounds.left - visible.left;
-    else if (bounds.right > visible.right) list.scrollLeft += Math.min(bounds.left - visible.left, bounds.right - visible.right);
-  }, [panelId, selected, zoneId]);
 
   return createPortal(render(entry.value, { moduleId: entry.id, zoneId, selected, actionsHost, onAttachmentChange }), body);
 }
@@ -248,6 +239,12 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
       const { id, modules, activeId } = entry.node;
       const maximized = id === maximizedZone;
       const hidden = maximizedZone !== undefined && !maximized;
+      const tabs = modules.map((module) => ({ id: module.id, module,
+        title: module.title ?? moduleTitle(module.value, module.id), triggerId: `${panelId(module.id)}-tab` }));
+      function enterModule(module: ZoneModule<Module>) {
+        onActivateModule(id, module.id);
+        onEnterModule?.(module);
+      }
       const controls = <>
         {modules.length > 0 && tree.kind === 'split' && (
           <ZoneIconButton label={maximized ? 'Restore layout' : 'Maximize zone'} onClick={() => onToggleMaximize(id)}>
@@ -272,21 +269,20 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
         className={`${hidden ? 'invisible ' : ''}absolute flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border focus-within:border-ring focus-within:ring-1 focus-within:ring-ring`}>
         <header className="zone-header">
           {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
-            : <div role="tablist" aria-label="Zone modules" className="zone-tabs">
-              {modules.map((module, index) => {
-                const title = module.title ?? moduleTitle(module.value, module.id);
+            : <ZoneTabStrip tabs={tabs} activeId={activeId} onSelect={(moduleId) => {
+              const module = modules.find((entry) => entry.id === moduleId);
+              if (module) enterModule(module);
+            }}>
+              {tabs.map(({ module, title, triggerId }, index) => {
                 const icon = renderTabIcon?.(module);
                 const panel = panelId(module.id);
                 const selected = module.id === activeId;
                 const indicator = renderTabIndicator?.(module);
                 return <div key={module.id} className="zone-tab" data-active={selected}>
-                  <button type="button" id={`${panel}-tab`} role="tab" aria-selected={selected} aria-controls={panel}
+                  <button type="button" id={triggerId} role="tab" aria-selected={selected} aria-controls={panel}
                     aria-label={title} aria-describedby={indicator ? `${panel}-indicator` : undefined} aria-haspopup="menu"
                     tabIndex={selected ? 0 : -1} className="zone-tab-label" data-referenced={module.id === referencedModule || undefined} draggable title={title}
-                    onClick={() => {
-                      onActivateModule(id, module.id);
-                      onEnterModule?.(module);
-                    }}
+                    onClick={() => enterModule(module)}
                     onContextMenu={(event) => {
                       event.preventDefault();
                       void openTabMenu(id, module, title, event.clientX, event.clientY);
@@ -324,7 +320,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                     <ZoneIconButton label={`Close ${title}`} onClick={() => onCloseModule(id, module.id)}><X /></ZoneIconButton>}
                 </div>;
               })}
-            </div>}
+            </ZoneTabStrip>}
           <div role="group" aria-label="Zone layout" className="zone-controls">{controls}</div>
         </header>
         {modules.length === 0 ? renderEmpty(id) : modules.map(({ id: moduleId }) => {
