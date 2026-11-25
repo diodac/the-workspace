@@ -1,0 +1,311 @@
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { createServer } = require('node:http');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const electron = require('electron');
+const { _electron } = require('playwright');
+
+const appDir = path.resolve(__dirname, '../..');
+const screenshots = process.env.WORKSPACE_TEST_ZONE_TABS_SCREENSHOTS;
+const taskId = 'zone-fixture';
+const fixturePage = '<!doctype html><title>Local Browser fixture</title><label>Draft <input id="draft"></label>';
+
+async function clickAppMenu(desktop, id) {
+  await desktop.evaluate(async ({ Menu, BrowserWindow }, id) => {
+    const deadline = Date.now() + 5000;
+    do {
+      const item = Menu.getApplicationMenu()?.getMenuItemById(id);
+      if (item?.enabled) {
+        item.click({}, BrowserWindow.getAllWindows()[0], {});
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < deadline);
+    throw new Error(`Menu item ${id} did not become enabled`);
+  }, id);
+}
+
+async function openFixture(t, { browser = false, iframe = false } = {}) {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-zone-tabs-')));
+  const root = path.join(scratch, 'workspace');
+  const taskPath = path.join(root, 'tasks', taskId);
+  const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
+  const visits = { '/browser': 0, '/iframe': 0 };
+  const server = createServer((request, response) => {
+    const pathname = new URL(request.url, 'http://localhost').pathname;
+    if (!Object.hasOwn(visits, pathname)) { response.writeHead(404).end(); return; }
+    visits[pathname]++;
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(fixturePage);
+  });
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+  await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject));
+  const browserUrl = `http://127.0.0.1:${server.address().port}/browser`;
+  const iframeUrl = `http://localhost:${server.address().port}/iframe?fixture=1`;
+  await Promise.all([taskPath, scripts, path.join(root, 'tools')].map(dir => mkdir(dir, { recursive: true })));
+  await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
+  await writeFile(path.join(taskPath, 'draft.md'), '# Fixture file content\n');
+  await writeFile(path.join(scripts, 'task.mjs'), `
+    const task = ${JSON.stringify({ id: taskId, title: 'Zone fixture', path: taskPath, tags: [], archived: false, error: null })};
+    if (process.argv[2] === 'list') console.log(JSON.stringify({ tasks: [task] }));
+    else if (process.argv[2] === 'show') console.log(JSON.stringify({ ...task, markdown: '# Fixture briefing' }));
+    else throw new Error('Unexpected task command');
+  `);
+  desktop = await _electron.launch({
+    executablePath: electron,
+    args: [appDir, `--user-data-dir=${path.join(scratch, 'profile')}`, '--workspace-hidden-test-window'],
+    env: { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') },
+  });
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(5000);
+  const attachments = await desktop.evaluateHandle(({ dialog, ipcMain, Menu }, { root, iframeUrl }) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    const attachments = [];
+    const mock = (channel, reply) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, reply);
+    };
+    mock('terminal:attach', () => {
+      attachments.push('attach');
+      return '12345678-0000-4000-8000-000000000002';
+    });
+    mock('terminal:read', () => new Promise(() => {}));
+    for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
+    mock('pi:view-state', () => ({ historySessionId: null, apps: iframeUrl ? [
+      { id: '12345678-0000-4000-8000-000000000001', server: 'fixture', tool: 'Widget', url: iframeUrl },
+    ] : [] }));
+    // Exercise tab-menu routing without opening an OS popup in the hidden window.
+    Menu.prototype.popup = function ({ x, y, callback }) {
+      globalThis.lastZoneMenu = { x, y, labels: this.items.map(item => item.label) };
+      callback();
+    };
+    return attachments;
+  }, { root, iframeUrl: iframe ? iframeUrl : null });
+  await clickAppMenu(desktop, 'open-workspace');
+  const task = page.getByRole('button', { name: /^Zone fixture/ });
+  await task.waitFor();
+
+  const module = value => ({ id: randomUUID(), value });
+  const pi = module('pi');
+  const files = module('files');
+  const preview = module('browser');
+  const briefing = module('briefing');
+  const left = { kind: 'zone', id: randomUUID(), modules: [pi, files], activeId: files.id };
+  const right = { kind: 'zone', id: randomUUID(), modules: browser ? [briefing, preview] : [briefing], activeId: briefing.id };
+  const tree = { kind: 'split', id: randomUUID(), direction: 'side-by-side', ratio: 0.56, first: left, second: right };
+  const layout = {
+    tree,
+    browserUrls: browser ? { [preview.id]: browserUrl } : {},
+    filePreviews: { [files.id]: `tasks/${taskId}/draft.md` },
+  };
+  await page.evaluate(({ root, taskId, layout }) => {
+    localStorage.setItem(`workspace-task-layout:v1:${JSON.stringify([root, taskId, false])}`, JSON.stringify(layout));
+  }, { root, taskId, layout });
+  await task.click();
+  const window = await desktop.browserWindow(page);
+  const resize = async (width, height) => {
+    await window.evaluate((view, size) => view.setContentSize(...size), [width, height]);
+    await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height]);
+  };
+  const zone = id => page.locator(`[data-zone-id="${id}"]`);
+  return { desktop, page, window, resize, visits, browserUrl, attachments, left: zone(left.id), right: zone(right.id) };
+}
+
+const tab = (zone, name, selected) => zone.getByRole('tab', { name, exact: true, selected });
+const button = (zone, name) => zone.getByRole('button', { name, exact: true });
+const panel = (zone, name) => zone.getByRole('tabpanel', { name, exact: true });
+const focused = locator => locator.and(locator.page().locator(':focus')).waitFor();
+
+async function sameNode(locator, original) {
+  assert.equal(await locator.evaluate((element, previous) => element === previous && element.isConnected, original), true);
+}
+
+test('zone controls keep 24px density, focus, close and reverse split behavior', { timeout: 30_000 }, async t => {
+  const { desktop, page, resize, left, right } = await openFixture(t);
+  const split = button(left, 'Split side by side');
+  const maximize = button(left, 'Maximize zone');
+  const restore = button(left, 'Restore layout');
+  const close = button(left, 'Close Files');
+  await panel(left, 'Files').getByText('Fixture file content').waitFor();
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+
+  for (const [width, height] of [[1100, 750], [664, 600]]) {
+    await resize(width, height);
+    for (const theme of ['light', 'dark']) {
+      await clickAppMenu(desktop, `theme-${theme}`);
+      await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+      for (const control of [close, split, maximize]) {
+        const { width, height } = await control.boundingBox();
+        const icon = await control.locator('svg').boundingBox();
+        assert.deepEqual([width, height, icon.width, icon.height], [24, 24, 14, 14]);
+      }
+      await maximize.press('Tab');
+      await focused(split);
+      assert.deepEqual(await split.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [el.matches(':focus-visible'), style.outlineStyle, style.outlineWidth, style.outlineOffset];
+      }), [true, 'solid', '2px', '-2px']);
+      if (screenshots) {
+        await page.screenshot({ path: path.join(screenshots, `${theme}-${width}x${height}.png`), scale: 'css', animations: 'disabled' });
+      }
+    }
+  }
+
+  const originalMaximize = await maximize.elementHandle();
+  await maximize.press('Enter');
+  await focused(restore);
+  await sameNode(restore, originalMaximize);
+  assert.equal(await split.isDisabled(), true);
+  assert.equal(await right.evaluate(el => el.inert), true);
+  await restore.press('Space');
+  await focused(maximize);
+  assert.equal(await right.evaluate(el => el.inert), false);
+
+  const empty = page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: page.getByRole('heading', { name: 'Empty zone' }) });
+  await split.click({ button: 'right', modifiers: ['Control'] });
+  assert.equal(await empty.count(), 0);
+  for (const [name, axis] of [['Split side by side', 'x'], ['Split top and bottom', 'y']]) {
+    await button(left, name).click({ modifiers: ['Control'] });
+    await empty.waitFor();
+    assert.equal(await empty.count(), 1);
+    assert.ok((await empty.boundingBox())[axis] < (await left.boundingBox())[axis]);
+    await button(empty, 'Close zone').press('Enter');
+    await empty.waitFor({ state: 'detached' });
+  }
+  await close.press('Enter');
+  await tab(left, 'Files').waitFor({ state: 'detached' });
+  await tab(left, taskId, true).waitFor();
+});
+
+test('zone roving activates without entering the terminal until Enter or Space', { timeout: 25_000 }, async t => {
+  const { page, left } = await openFixture(t);
+  const pi = tab(left, taskId);
+  const files = tab(left, 'Files');
+  const terminal = panel(left, taskId).locator('.xterm-helper-textarea');
+  await tab(left, 'Files', true).waitFor();
+  assert.equal(await pi.getAttribute('tabindex'), '-1');
+  assert.equal(await files.getAttribute('tabindex'), '0');
+  const steps = [['Home', pi, taskId], ['End', files, 'Files'], ['ArrowRight', pi, taskId], ['ArrowLeft', files, 'Files'], ['ArrowRight', pi, taskId]];
+  await files.focus();
+  for (const [key, focus, selected] of steps) {
+    await page.keyboard.press(key);
+    await tab(left, selected, true).waitFor();
+    await focused(focus);
+    assert.equal(await focus.getAttribute('tabindex'), '0');
+    assert.equal(await panel(left, selected).getAttribute('id'), await focus.getAttribute('aria-controls'));
+  }
+  await page.keyboard.press('Enter');
+  await focused(terminal);
+  await files.click();
+  await tab(left, 'Files', true).waitFor();
+  await files.press('ArrowLeft');
+  await focused(pi);
+  await page.keyboard.press('Space');
+  await focused(terminal);
+});
+
+test('zone pointer activation waits for click and context menus leave selection alone', { timeout: 25_000 }, async t => {
+  const { desktop, page, left } = await openFixture(t);
+  const pi = tab(left, taskId);
+  const files = tab(left, 'Files');
+  const terminal = panel(left, taskId).locator('.xterm-helper-textarea');
+  await tab(left, 'Files', true).waitFor();
+  await pi.hover();
+  await page.mouse.down();
+  assert.equal(await files.getAttribute('aria-selected'), 'true', 'Pressing an inactive draggable tab does not select it');
+  await page.mouse.up();
+  await tab(left, taskId, true).waitFor();
+  await focused(terminal);
+
+  const menu = () => desktop.evaluate(async () => {
+    const deadline = Date.now() + 3000;
+    while (!globalThis.lastZoneMenu && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    const result = globalThis.lastZoneMenu;
+    delete globalThis.lastZoneMenu;
+    return result;
+  });
+  await files.click();
+  await pi.press('Shift+F10');
+  const keyboardMenu = await menu();
+  assert.ok(keyboardMenu?.labels.includes('Rename Tab…'));
+  await pi.click({ button: 'right' });
+  const pointerMenu = await menu();
+  assert.ok(pointerMenu);
+  assert.deepEqual(pointerMenu.labels, keyboardMenu.labels);
+  assert.ok(pointerMenu.y < keyboardMenu.y);
+  await tab(left, 'Files', true).waitFor();
+});
+
+test('zone switches and cross-zone drags preserve xterm, the file view and the native Browser', { timeout: 35_000 }, async t => {
+  const { page, window, resize, visits, browserUrl, attachments, left, right } = await openFixture(t, { browser: true });
+  await resize(1100, 750);
+  const filePanel = panel(left, 'Files');
+  const fileHeading = filePanel.getByText('Fixture file content');
+  await fileHeading.waitFor();
+  await button(filePanel, 'Hide file list').click();
+  const originalHeading = await fileHeading.elementHandle();
+
+  await tab(left, taskId).click();
+  const terminal = page.locator('.xterm-helper-textarea');
+  await focused(terminal);
+  const originalTerminal = await terminal.elementHandle();
+  const originalEndSession = await button(left, 'End session').elementHandle();
+  await tab(left, 'Files').click();
+  assert.equal(await terminal.isVisible(), false);
+  await tab(left, 'Files').dragTo(tab(right, 'Briefing'));
+  await tab(right, 'Files', true).waitFor();
+  await sameNode(panel(right, 'Files').getByText('Fixture file content'), originalHeading);
+  assert.equal(await button(panel(right, 'Files'), 'Show file list').getAttribute('aria-expanded'), 'false');
+  await tab(left, taskId, true).waitFor();
+  await sameNode(terminal, originalTerminal);
+  await tab(left, taskId).dragTo(tab(right, 'Files'));
+  await tab(right, taskId, true).waitFor();
+  await sameNode(panel(right, taskId).locator('.xterm-helper-textarea'), originalTerminal);
+  await sameNode(button(right, 'End session'), originalEndSession);
+  await left.getByRole('heading', { name: 'Empty zone' }).waitFor();
+  assert.deepEqual(await attachments.jsonValue(), ['attach']);
+
+  await tab(right, 'Browser').click();
+  await tab(right, 'Local Browser fixture', true).waitFor();
+  const native = await window.evaluateHandle((view, url) => view.contentView.children.find(child => child.webContents?.getURL() === url), browserUrl);
+  const expectNativeVisibility = visible => native.evaluate(async (view, visible) => {
+    const deadline = Date.now() + 3000;
+    while (view.getVisible() !== visible && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    if (view.getVisible() !== visible) throw new Error(`Expected native Browser visibility ${visible}`);
+  }, visible);
+  await expectNativeVisibility(true);
+  await native.evaluate(view => view.webContents.executeJavaScript('document.querySelector("#draft").value = "Keep this draft"'));
+  await tab(right, 'Briefing').click();
+  await expectNativeVisibility(false);
+  await tab(right, 'Local Browser fixture').dragTo(left.getByRole('heading', { name: 'Empty zone' }));
+  await tab(left, 'Local Browser fixture', true).waitFor();
+  await expectNativeVisibility(true);
+  assert.equal(await native.evaluate(view => view.webContents.executeJavaScript('document.querySelector("#draft").value')), 'Keep this draft');
+  assert.equal(visits['/browser'], 1);
+});
+
+test('switching zone tabs retains the MCP iframe and its document', { timeout: 25_000 }, async t => {
+  const { page, visits, right } = await openFixture(t, { iframe: true });
+  const host = page.locator('iframe[title="fixture · Widget"]');
+  const input = host.contentFrame().getByRole('textbox', { name: 'Draft' });
+  await tab(right, 'MCP Apps', true).waitFor();
+  await input.fill('Keep this draft');
+  const original = await host.elementHandle();
+  await tab(right, 'Briefing').click();
+  await host.waitFor({ state: 'hidden' });
+  await tab(right, 'MCP Apps').click();
+  await sameNode(host, original);
+  assert.equal(await input.inputValue(), 'Keep this draft');
+  assert.equal(visits['/iframe'], 1);
+});
