@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { createServer: createHttpServer } = require('node:http');
 const { mkdir, mkdtemp, readFile, realpath, rename: movePath, rm, writeFile } = require('node:fs/promises');
@@ -1007,6 +1008,75 @@ test('the pinned dashboard uses the shared zone layout and owns the Tasks module
     await zones.getByRole('heading', { name: 'General tab notes from disk' }).waitFor();
     await zones.getByRole('button', { name: 'Recent previews' }).click();
     await page.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: /File\s+general-notes\.md/ }).waitFor();
+  } finally {
+    try { await desktop?.close(); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  }
+});
+
+test('a zone shows and opens tabs that do not fit in its header', { timeout: 20_000 }, async () => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-zone-tabs-')));
+  const root = path.join(scratch, 'workspace');
+  let desktop;
+  try {
+    await createFixture(root);
+    desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+    await desktop.evaluate(({ dialog }, fixture) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] }); }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(5000);
+    const window = await desktop.browserWindow(page);
+    const resize = (width) => window.evaluate((view, size) => view.setContentSize(size, 700), width);
+    await resize(640);
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('searchbox', { name: 'Find tasks' }).waitFor();
+
+    const titles = Array.from({ length: 6 }, (_, i) => `Project workspace ${i + 1}`);
+    const modules = titles.map(title => ({ id: randomUUID(), value: 'tasks', title }));
+    await page.evaluate(({ root, modules, id }) => {
+      localStorage.setItem(`workspace-dashboard-layout:v1:${root}`, JSON.stringify({ tree: { kind: 'zone', id, modules, activeId: modules[0].id } }));
+    }, { root, modules, id: randomUUID() });
+    await page.reload();
+
+    const zone = page.getByRole('region', { name: 'Zone', exact: true });
+    const tabs = zone.getByRole('tablist', { name: 'Zone modules' });
+    const overflow = zone.getByRole('button', { name: /hidden tabs? — show zone tabs/ });
+    const menu = page.getByRole('dialog', { name: 'Zone tabs' });
+    const first = tabs.getByRole('tab', { name: titles[0] });
+    const last = tabs.getByRole('tab', { name: titles.at(-1) });
+    const revealed = (tab) => tab.evaluate(el => {
+      const bounds = el.parentElement.getBoundingClientRect();
+      const viewport = el.closest('[role="tablist"]').getBoundingClientRect();
+      return bounds.left >= viewport.left - 1 && bounds.right <= viewport.right + 1;
+    });
+    await overflow.waitFor();
+    assert.equal(await overflow.evaluate(el => getComputedStyle(el).opacity), '1');
+    const visibleTabs = await Promise.all((await tabs.getByRole('tab').all()).map(revealed));
+    assert.equal(await overflow.textContent(), `+${visibleTabs.filter(visible => !visible).length}`);
+    assert.equal(await revealed(first), true);
+    assert.equal(await revealed(last), false);
+    await tabs.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+    assert.equal(await revealed(last), true, 'The existing strip is still scrollable');
+    assert.equal(await revealed(first), false);
+    await tabs.evaluate(el => { el.scrollLeft = 0; });
+
+    await overflow.press('Enter');
+    await menu.waitFor();
+    assert.deepEqual(await menu.getByRole('button').allTextContents(), titles);
+    assert.equal(await menu.getByRole('button', { name: titles[0] }).getAttribute('aria-current'), 'true');
+    await menu.getByRole('button', { name: titles.at(-1) }).press('Enter');
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await last.getAttribute('aria-selected'), 'true');
+    assert.equal(await last.evaluate(el => el === document.activeElement), true);
+    assert.equal(await revealed(last), true);
+
+    const fittingWidth = await tabs.evaluate(el => innerWidth + el.scrollWidth - el.parentElement.clientWidth + 16);
+    await resize(fittingWidth);
+    await overflow.waitFor({ state: 'hidden' });
+    assert.equal(await tabs.getByRole('tab').count(), 6);
+    assert.equal(await first.getAttribute('aria-selected'), 'false');
+    await resize(640);
+    await overflow.waitFor();
+    assert.equal(await revealed(last), true);
   } finally {
     try { await desktop?.close(); }
     finally { await rm(scratch, { recursive: true, force: true }); }
