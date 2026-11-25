@@ -14,7 +14,7 @@ export function useNativeSurface(visible: boolean, onBounds: (bounds: Bounds | n
     let dragging = false;
     function update() {
       let next: Bounds | null = null;
-      if (!document.hidden && !dragging && !document.querySelector('dialog[open], [data-radix-popper-content-wrapper]')) {
+      if (!document.hidden && !dragging && !document.querySelector('dialog[open], [data-slot="dialog-overlay"], [data-radix-popper-content-wrapper]')) {
         const rect = element.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0 && rect.x >= 0 && rect.y >= 0) {
           next = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
