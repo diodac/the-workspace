@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
+import { Button } from '@/ui/shadcn/button';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/ui/shadcn/tabs';
 import type { McpApp } from '../../shared/mcp-app';
 import { findZone, type ZoneTree } from '../layout/zone-tree';
 import { displayError } from './display-error';
@@ -93,19 +95,32 @@ function McpAppsView({ snapshot }: { snapshot: McpAppsSnapshot }) {
     catch (error) { setError(displayError(error)); }
   }
 
-  return <section className="flex min-h-0 flex-1 flex-col" aria-label="MCP Apps">
-    <ul className="flex max-h-32 shrink-0 flex-wrap gap-1 overflow-auto border-b p-2" aria-label="Open MCP Apps">
-      {apps.map((app, index) => <li key={app.id} className="flex min-w-0 items-center gap-1">
-        <button type="button" className="action max-w-56 truncate" aria-pressed={app.id === active} title={label(app)}
-          onClick={() => setSelected(app.id)}>{index + 1}. {label(app)}</button>
-        <button type="button" className="zone-icon-button" aria-label={`Close MCP App ${index + 1}: ${label(app)}`} onClick={() => void close(app.id)}>
-          <X aria-hidden />
-        </button>
-      </li>)}
-    </ul>
-    {error && <p role="alert" className="px-2 py-1 text-xs">{error}</p>}
-    <div className="relative min-h-0 flex-1">
-      {apps.map((app) => <McpAppFrame key={app.id} app={app} hidden={app.id !== active} />)}
-    </div>
-  </section>;
+  return <Tabs asChild unstyled value={active ?? ''} onValueChange={setSelected} activationMode="manual"
+    className="flex min-h-0 flex-1 flex-col">
+    <section aria-label="MCP Apps">
+      <TabsList unstyled className="flex max-h-32 shrink-0 flex-wrap gap-1 overflow-auto border-b p-2" aria-label="Open MCP Apps">
+        {apps.map((app, index) => <div key={app.id} role="presentation" className="flex min-w-0 items-center gap-1">
+          <TabsTrigger unstyled className="action max-w-56 truncate" value={app.id} title={label(app)}
+            onMouseDown={(event) => {
+              if (event.button !== 0 || event.ctrlKey) return;
+              // Keep pointer activation on click, not on Radix's mouse-down.
+              event.preventDefault();
+              event.currentTarget.focus();
+            }} onClick={() => setSelected(app.id)}>{index + 1}. {label(app)}</TabsTrigger>
+          <Button type="button" variant="compact-ghost" size="icon-xs" className="rounded-sm"
+            aria-label={`Close MCP App ${index + 1}: ${label(app)}`} onClick={() => void close(app.id)}>
+            <X aria-hidden className="size-3.5" />
+          </Button>
+        </div>)}
+      </TabsList>
+      {error && <p role="alert" className="px-2 py-1 text-xs">{error}</p>}
+      <div className="relative min-h-0 flex-1">
+        {/* Keep each iframe connected in its keyed panel, including while inactive. */}
+        {apps.map((app) => <TabsContent key={app.id} unstyled value={app.id} forceMount
+          hidden={app.id !== active} tabIndex={-1} className="absolute inset-0">
+          <McpAppFrame app={app} hidden={app.id !== active} />
+        </TabsContent>)}
+      </div>
+    </section>
+  </Tabs>;
 }

@@ -2049,9 +2049,9 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
     await host(0).locator('html[data-theme="light"]').waitFor({ state: 'attached' });
     assert.equal(await first.getByRole('textbox', { name: 'Local state' }).inputValue(), 'keep Alpha state');
     await chart('Beta');
-    const secondChoice = module.getByRole('button', { name: '2. charts · chart', exact: true });
+    const secondChoice = module.getByRole('tab', { name: '2. charts · chart', exact: true });
     await secondChoice.waitFor();
-    assert.equal(await secondChoice.getAttribute('aria-pressed'), 'false');
+    assert.equal(await secondChoice.getAttribute('aria-selected'), 'false');
     assert.equal(await page.getByRole('tab', { name: 'MCP Apps', exact: true }).count(), 1);
     assert.equal(await input.evaluate((el) => document.activeElement === el), true);
     await first.getByText('Result Alpha', { exact: true }).waitFor();
