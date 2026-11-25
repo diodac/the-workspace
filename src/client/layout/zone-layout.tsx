@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Columns2, Maximize, Minimize, Plus, Rows2, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, MouseEventHandler, PointerEvent, ReactNode } from 'react';
@@ -119,18 +119,16 @@ const splitActions = [
 ] as const;
 
 function AddModuleMenu<Module>({ choices, onAdd }: { choices: readonly ModuleChoice<Module>[]; onAdd(module: Module): void }) {
-  return <Popover.Root>
-    <Popover.Trigger aria-label="Add module" title="Add module" className="zone-icon-button">
+  return <Popover>
+    <PopoverTrigger aria-label="Add module" title="Add module" className="zone-icon-button">
       <Plus aria-hidden />
-    </Popover.Trigger>
-    <Popover.Portal>
-      <Popover.Content aria-label="Add module" align="end" sideOffset={4} collisionPadding={8} className="zone-module-picker">
-        {choices.map(({ value, label }) => (
-          <Popover.Close key={label} className="zone-module-option" onClick={() => onAdd(value)}>{label}</Popover.Close>
-        ))}
-      </Popover.Content>
-    </Popover.Portal>
-  </Popover.Root>;
+    </PopoverTrigger>
+    <PopoverContent unstyled aria-label="Add module" align="end" sideOffset={4} collisionPadding={8} className="zone-module-picker">
+      {choices.map(({ value, label }) => (
+        <PopoverClose key={label} className="zone-module-option" onClick={() => onAdd(value)}>{label}</PopoverClose>
+      ))}
+    </PopoverContent>
+  </Popover>;
 }
 
 function ZoneDivider({ direction, ratio, bounds, available, onResize }: {
