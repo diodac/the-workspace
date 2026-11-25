@@ -97,10 +97,10 @@ test('Inbox Button pilot preserves keyboard activation, selection, and focus', {
   await expectButton(done, 'inbox-done', 'compact', 32);
   await done.press('Enter');
   await row.waitFor({ state: 'hidden' });
-  const filter = inbox.getByRole('button', { name: /^Done/ });
+  const filter = inbox.getByRole('radiogroup', { name: 'Inbox status' }).getByRole('radio', { name: /^Done/ });
   await filter.press('Space');
   await row.waitFor();
-  assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+  assert.equal(await filter.getAttribute('aria-checked'), 'true');
   await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('link');
   await row.waitFor({ state: 'hidden' });
   await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('manual');

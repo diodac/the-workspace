@@ -1,9 +1,13 @@
+import { Badge } from '@/ui/shadcn/badge';
 import { Button } from '@/ui/shadcn/button';
+import { Card, CardContent, CardFooter } from '@/ui/shadcn/card';
 import { Checkbox } from '@/ui/shadcn/checkbox';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from '@/ui/shadcn/empty';
 import { Input } from '@/ui/shadcn/input';
 import { Label } from '@/ui/shadcn/label';
 import { NativeSelect, NativeSelectOption } from '@/ui/shadcn/native-select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
+import { ToggleGroup, ToggleGroupItem } from '@/ui/shadcn/toggle-group';
 import { ArrowDownToLine, ArrowUpRight, CalendarClock, Check, Clock3, ClipboardList, GitPullRequest, Inbox, Link2, ListFilter, MessageCircle, Pencil, Plus, Terminal, X } from 'lucide-react';
 import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { InboxChange, InboxDisposition, InboxFields, InboxItem, InboxProvider, InboxRef, InboxSnapshot } from '../../shared/inbox';
@@ -71,11 +75,12 @@ function DeadlineTag({ deadlineAt }: { deadlineAt: number }) {
     return () => window.clearTimeout(timer);
   }, [next, now]);
   const palette = tagPreset(tone);
-  return <span className="inbox-deadline" data-tone={tone} style={{ color: `light-dark(${palette.lightText}, ${palette.darkText})`,
-    backgroundColor: `light-dark(${palette.lightBackground}, ${palette.darkBackground})`, borderColor: `light-dark(${palette.lightBorder}, ${palette.darkBorder})` }}>
-    <CalendarClock size={13} aria-hidden="true" />
+  return <Badge variant="outline" className="h-auto max-w-full justify-start leading-tight wrap-anywhere whitespace-normal tabular-nums [&>svg]:shrink-0"
+    data-tone={tone} style={{ color: `light-dark(${palette.lightText}, ${palette.darkText})`,
+      backgroundColor: `light-dark(${palette.lightBackground}, ${palette.darkBackground})`, borderColor: `light-dark(${palette.lightBorder}, ${palette.darkBorder})` }}>
+    <CalendarClock aria-hidden="true" />
     <span>{overdue ? 'Overdue' : 'Due'} <time dateTime={new Date(deadlineAt).toISOString()}>{formatLocalDateTime(deadlineAt)}</time></span>
-  </span>;
+  </Badge>;
 }
 
 function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink, save }: {
@@ -145,41 +150,43 @@ function InboxCard({ item, taskTitle, pending, onOpen, onEdit, onMoveToEnd, chan
   const { label, icon: Icon, tone, action } = providers[item.provider];
   const { disposition, stale } = item;
   const context = taskTitle || item.context || item.taskId;
-  return <li className="inbox-card" data-inbox-source={item.provider}>
-    <div className="inbox-card-body">
-      <div className={`inbox-source ${tone}`} aria-hidden="true"><Icon size={20} strokeWidth={1.8} /></div>
-      <div className="min-w-0 flex-1">
-        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span className="font-semibold text-foreground">{label}</span>
-          {context && <span className="min-w-0 truncate" title={context}>· {context}</span>}
-          {stale && <span className="inbox-stale">Source offline</span>}
+  return <li className="inbox-card min-w-0" data-inbox-source={item.provider}>
+    <Card size="sm" className="gap-0 overflow-visible rounded-lg border border-border py-0 ring-0">
+      <CardContent className="flex min-w-0 items-center gap-3 px-(--inbox-card-inset) py-3">
+        <div className={`inbox-source ${tone}`} aria-hidden="true"><Icon size={20} strokeWidth={1.8} /></div>
+        <div className="min-w-0 flex-1">
+          <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span className="font-semibold text-foreground">{label}</span>
+            {context && <span className="min-w-0 truncate" title={context}>· {context}</span>}
+            {stale && <Badge variant="secondary" className="inbox-stale h-auto rounded bg-(--inbox-stale-background) px-1.5 py-px leading-none text-(--inbox-stale-foreground)">Source offline</Badge>}
+          </div>
+          <h3 className="wrap-anywhere text-[0.925rem] leading-tight font-semibold">{item.title}</h3>
+          {item.deadlineAt !== undefined && <div className="mt-1.5">
+            <DeadlineTag key={item.deadlineAt} deadlineAt={item.deadlineAt} />
+          </div>}
+          {disposition.kind === 'snoozed' && <p className="mt-1.5 text-xs text-muted-foreground">
+            Returns <time dateTime={new Date(disposition.until).toISOString()}>{formatLocalDateTime(disposition.until)}</time>
+          </p>}
         </div>
-        <h3 className="wrap-anywhere text-[0.925rem] leading-tight font-semibold">{item.title}</h3>
-        {item.deadlineAt !== undefined && <div className="mt-1.5">
-          <DeadlineTag key={item.deadlineAt} deadlineAt={item.deadlineAt} />
-        </div>}
-        {disposition.kind === 'snoozed' && <p className="mt-1.5 text-xs text-muted-foreground">
-          Returns <time dateTime={new Date(disposition.until).toISOString()}>{formatLocalDateTime(disposition.until)}</time>
-        </p>}
-      </div>
-    </div>
-    <div className="inbox-row-actions" aria-label={`Actions for ${item.title}`} role="group">
-      {item.editable && <CaseEditor label="Edit case" trigger={<><Pencil aria-hidden="true" /> Edit</>}
-        triggerClass="inbox-edit" disabled={pending} initial={{ title: item.title, url: item.editable.url, deadlineAt: item.deadlineAt }} save={onEdit} />}
-      {action && <Button type="button" variant="inbox-open" size="compact" title={action} disabled={pending} onClick={onOpen}>
-        {action}<ArrowUpRight aria-hidden="true" />
-      </Button>}
-      {disposition.kind === 'active' && <>
-        <SnoozeButton title={item.title} disabled={pending} snooze={until => change({ kind: 'snoozed', until })} />
-        {onMoveToEnd && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending} onClick={onMoveToEnd} title="Move to the end of the queue">
-          <ArrowDownToLine aria-hidden="true" /> Move to end
+      </CardContent>
+      <CardFooter className="flex-wrap justify-end gap-1.5 rounded-b-lg border-border bg-muted/30 px-(--inbox-card-inset) py-2" aria-label={`Actions for ${item.title}`} role="group">
+        {item.editable && <CaseEditor label="Edit case" trigger={<><Pencil aria-hidden="true" /> Edit</>}
+          triggerClass="inbox-edit" disabled={pending} initial={{ title: item.title, url: item.editable.url, deadlineAt: item.deadlineAt }} save={onEdit} />}
+        {action && <Button type="button" variant="inbox-open" size="compact" title={action} disabled={pending} onClick={onOpen}>
+          {action}<ArrowUpRight aria-hidden="true" />
         </Button>}
-      </>}
-      {disposition.kind !== 'done' && <Button type="button" variant="inbox-done" size="compact" disabled={pending} onClick={() => change(done)} title="Mark as done">
-        <Check aria-hidden="true" /> <span>Done</span>
-      </Button>}
-      {disposition.kind !== 'active' && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending} onClick={() => change(active)}>{disposition.kind === 'snoozed' ? 'Wake now' : 'Reopen'}</Button>}
-    </div>
+        {disposition.kind === 'active' && <>
+          <SnoozeButton title={item.title} disabled={pending} snooze={until => change({ kind: 'snoozed', until })} />
+          {onMoveToEnd && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending} onClick={onMoveToEnd} title="Move to the end of the queue">
+            <ArrowDownToLine aria-hidden="true" /> Move to end
+          </Button>}
+        </>}
+        {disposition.kind !== 'done' && <Button type="button" variant="inbox-done" size="compact" disabled={pending} onClick={() => change(done)} title="Mark as done">
+          <Check aria-hidden="true" /> <span>Done</span>
+        </Button>}
+        {disposition.kind !== 'active' && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending} onClick={() => change(active)}>{disposition.kind === 'snoozed' ? 'Wake now' : 'Reopen'}</Button>}
+      </CardFooter>
+    </Card>
   </li>;
 }
 
@@ -242,12 +249,17 @@ export function InboxView({ moduleId, taskId }: { moduleId: string; taskId?: str
     <div className="inbox-inner">
       <div className="inbox-controls">
         <div className="inbox-toolbar-filters">
-          {/* Keep the pressed-state status controls until they can migrate together to a Toggle Group. */}
-          <div className="inbox-buckets" role="group" aria-label="Inbox status">
-            {buckets.map(([id, label]) => <button key={id} type="button" aria-pressed={filters.bucket === id} onClick={() => setFilters(current => ({ ...current, bucket: id }))}>
-              {label}<span className="inbox-count">{counts[id]}</span>
-            </button>)}
-          </div>
+          <ToggleGroup type="single" size="sm" spacing={0.5} aria-label="Inbox status" value={filters.bucket}
+            className="max-w-full flex-wrap bg-muted p-0.5"
+            onValueChange={value => {
+              const bucket = buckets.find(([id]) => id === value)?.[0];
+              if (bucket) setFilters(current => ({ ...current, bucket }));
+            }}>
+            {buckets.map(([id, label]) => <ToggleGroupItem key={id} value={id}
+              className="h-7 cursor-pointer gap-1.5 rounded-md border border-transparent text-xs text-muted-foreground data-[state=on]:border-border data-[state=on]:bg-background data-[state=on]:font-semibold data-[state=on]:text-foreground">
+              {label}{' '}<Badge variant="secondary" className="h-auto min-w-4 rounded bg-muted px-1 py-px text-[10px] leading-none text-inherit tabular-nums">{counts[id]}</Badge>
+            </ToggleGroupItem>)}
+          </ToggleGroup>
           <div className="relative max-w-full min-w-0">
             <NativeSelect className={`${filterClass} [&>select]:pl-7 [&>svg]:right-2 [&>svg]:size-3.5`} aria-label="Source filter" value={filters.source} onChange={event => {
               const value = event.target.value;
@@ -274,16 +286,22 @@ export function InboxView({ moduleId, taskId }: { moduleId: string; taskId?: str
         {banner.undo && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending.has(banner.undo.id)} onClick={() => void apply(banner.undo!, true)}>Undo</Button>}
         <Button type="button" variant="compact-outline" size="compact" className="ml-auto hover:bg-muted" aria-label="Dismiss Inbox message" onClick={() => setBanner(undefined)}><X aria-hidden="true" /></Button>
       </div>}
-      {inbox.error ? <p role="alert" className="inbox-empty text-destructive">{inbox.error}</p> : !inbox.snapshot ? <p role="status" className="inbox-empty text-muted-foreground">Loading Inbox…</p>
-        : items.length ? <ul aria-label="Cases" className="inbox-list">
+      {inbox.error || !inbox.snapshot ? <Empty className="inbox-empty">
+        {inbox.error ? <EmptyDescription role="alert" className="text-destructive">{inbox.error}</EmptyDescription>
+          : <EmptyDescription role="status">Loading Inbox…</EmptyDescription>}
+      </Empty> : items.length ? <ul aria-label="Cases" className="inbox-list">
           {items.map((item, index) => <InboxCard key={`${item.id}:${item.version}`} item={item} taskTitle={item.taskId ? inbox.taskTitles.get(item.taskId)?.title : undefined}
             pending={pending.has(item.id)} onOpen={() => void open(item)} onEdit={fields => edit(item, fields)} onMoveToEnd={index < items.length - 1 ? () => void moveToEnd(item) : undefined}
             change={disposition => void apply({ id: item.id, version: item.version, expected: item.disposition, disposition })} />)}
-        </ul> : <div className="inbox-empty">
-          <div className="inbox-empty-icon" aria-hidden="true">{filters.bucket === 'snoozed' ? <Clock3 size={22} /> : filters.bucket === 'done' ? <Check size={22} /> : <Inbox size={22} />}</div>
-          <h3 className="font-semibold">{filters.bucket === 'snoozed' ? 'Nothing snoozed' : filters.bucket === 'done' ? 'Nothing marked done' : filters.source !== 'all' || filters.scope === 'task' ? 'No matching cases' : 'You’re all caught up'}</h3>
-          <p className="max-w-xs text-sm text-muted-foreground">{filters.bucket === 'snoozed' ? 'Snoozed cases return to Needs attention when it’s time to act.' : filters.bucket === 'done' ? 'Cases you mark done appear here. Reopen any that need another look.' : 'Pi questions appear automatically. Add a case to follow up on anything else.'}</p>
-        </div>}
+        </ul> : <Empty className="inbox-empty">
+          <EmptyHeader>
+            <EmptyMedia variant="icon" className="mb-1 size-11 rounded-full text-muted-foreground" aria-hidden="true">
+              {filters.bucket === 'snoozed' ? <Clock3 className="size-[22px]" /> : filters.bucket === 'done' ? <Check className="size-[22px]" /> : <Inbox className="size-[22px]" />}
+            </EmptyMedia>
+            <h3 className="font-semibold">{filters.bucket === 'snoozed' ? 'Nothing snoozed' : filters.bucket === 'done' ? 'Nothing marked done' : filters.source !== 'all' || filters.scope === 'task' ? 'No matching cases' : 'You’re all caught up'}</h3>
+            <EmptyDescription className="max-w-xs leading-normal">{filters.bucket === 'snoozed' ? 'Snoozed cases return to Needs attention when it’s time to act.' : filters.bucket === 'done' ? 'Cases you mark done appear here. Reopen any that need another look.' : 'Pi questions appear automatically. Add a case to follow up on anything else.'}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>}
     </div>
   </section>;
 }
