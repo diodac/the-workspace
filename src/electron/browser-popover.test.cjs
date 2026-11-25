@@ -12,14 +12,15 @@ const appDir = path.resolve(__dirname, '../..');
 const hcBinary = process.env.WORKSPACE_TEST_HC_BIN;
 const screenshots = process.env.WORKSPACE_TEST_BROWSER_POPOVER_SCREENSHOTS;
 const exec = promisify(execFile);
+const taskId = 'share-preview';
 
 async function createWorkspace(root, piFixture) {
   const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
-  const task = path.join(root, 'tasks/share-preview');
+  const task = path.join(root, 'tasks', taskId);
   await Promise.all([scripts, task, path.join(root, 'tools')].map(dir => mkdir(dir, { recursive: true })));
   await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
   await writeFile(path.join(scripts, 'task.mjs'), `
-    const task = ${JSON.stringify({ id: 'share-preview', title: 'Share preview', path: task, tags: [], archived: false, error: null })};
+    const task = ${JSON.stringify({ id: taskId, title: 'Share preview', path: task, tags: [], archived: false, error: null })};
     if (process.argv[2] === 'list') console.log(JSON.stringify({ tasks: [task] }));
     else if (process.argv[2] === 'show') console.log(JSON.stringify({ ...task, markdown: '# Share preview' }));
     else throw new Error('Unexpected task command');
@@ -28,13 +29,44 @@ async function createWorkspace(root, piFixture) {
   await writeFile(piFixture, '#!/bin/sh\nprintf "Local Pi terminal fixture\\n"\nwhile IFS= read -r line; do :; done\n', { mode: 0o700 });
 }
 
-async function waitForNativeVisibility(native, expected) {
-  const visible = await native.evaluate(async (view, expected) => {
+async function seedTaskLayout(page, root, url) {
+  await page.evaluate(({ root, taskId, url }) => {
+    const firstPi = { id: crypto.randomUUID(), value: 'pi' };
+    const secondPi = { id: crypto.randomUUID(), value: 'pi' };
+    const browser = { id: crypto.randomUUID(), value: 'browser' };
+    const key = `workspace-task-layout:v1:${JSON.stringify([root, taskId, false])}`;
+    localStorage.setItem(key, JSON.stringify({
+      tree: {
+        kind: 'split', id: crypto.randomUUID(), direction: 'side-by-side', ratio: 0.5,
+        first: { kind: 'zone', id: crypto.randomUUID(), modules: [firstPi, secondPi], activeId: firstPi.id },
+        second: { kind: 'zone', id: crypto.randomUUID(), modules: [browser], activeId: browser.id },
+      },
+      browserUrls: { [browser.id]: url },
+    }));
+  }, { root, taskId, url });
+}
+
+async function waitForNativeSurface(native, visible, bounds) {
+  const actual = await native.evaluate(async (view, { visible, bounds }) => {
     const deadline = Date.now() + 3000;
-    while (view.getVisible() !== expected && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-    return view.getVisible();
-  }, expected);
-  assert.equal(visible, expected, `Native Browser visibility should be ${expected}`);
+    const read = () => ({ visible: view.getVisible(), ...(bounds && { bounds: view.getBounds() }) });
+    let actual = read();
+    while (Date.now() < deadline && (actual.visible !== visible || (bounds && Object.keys(bounds).some(key => actual.bounds[key] !== bounds[key])))) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      actual = read();
+    }
+    return actual;
+  }, { visible, bounds });
+  assert.deepEqual(actual, { visible, ...(bounds && { bounds }) }, 'Native Browser surface should match the expected placement');
+}
+
+function surfaceBounds(surface) {
+  return surface.evaluate(node => {
+    const rect = node.getBoundingClientRect();
+    const x = Math.round(rect.left);
+    const y = Math.round(rect.top);
+    return { x, y, width: Math.round(rect.right) - x, height: Math.round(rect.bottom) - y };
+  });
 }
 
 const isFocused = (locator) => locator.evaluate(node => node === document.activeElement);
@@ -92,25 +124,23 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     }, root);
     await clickAppMenu(desktop, 'open-workspace');
-    await page.getByRole('button', { name: /^Share preview/ }).click();
-    const zones = page.getByRole('region', { name: 'Zone', exact: true });
-    const terminal = zones.first();
-    await terminal.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
-    await terminal.getByRole('button', { name: 'Split side by side' }).click();
-    const right = zones.nth(1);
-    await right.getByRole('button', { name: 'Open Browser' }).click();
+    const task = page.getByRole('button', { name: /^Share preview/ });
+    await task.waitFor();
+    // Restoring the fixture avoids dismissing the unrelated Add module menu when Pi attaches and takes focus.
+    await seedTaskLayout(page, root, url);
+    await task.click();
+    await page.locator('.xterm-helper-textarea:focus').waitFor({ state: 'attached' });
+    const right = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
     const address = right.getByRole('textbox', { name: 'Browser address' });
-    await address.fill(url);
-    await address.press('Enter');
+    const surface = right.locator('[data-browser-surface]');
     await right.getByRole('tab', { name: 'Local preview', exact: true }).waitFor();
     const native = await window.evaluateHandle((view, url) => view.contentView.children.find(child => child.webContents?.getURL() === url), url);
     await native.evaluate(view => view.webContents.executeJavaScript('document.querySelector("#draft").value = "Unsaved draft"'));
 
     const trigger = right.getByRole('button', { name: 'Share with Pi' });
     const picker = page.getByRole('dialog', { name: 'Choose Pi terminal' });
-    const choices = picker.getByRole('button', { name: 'share-preview', exact: true });
-    await page.locator('button[aria-haspopup="dialog"]').and(trigger).waitFor();
+    const choices = picker.getByRole('button', { name: taskId, exact: true });
+    await page.locator('button[aria-haspopup="dialog"]:enabled').and(trigger).waitFor();
     if (screenshots) await mkdir(screenshots, { recursive: true });
     for (const [size, width] of [['narrow', 664], ['wide', 1324]]) {
       await window.evaluate((view, width) => view.setContentSize(width, 650), width);
@@ -118,13 +148,14 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
       for (const theme of ['light', 'dark']) {
         await clickAppMenu(desktop, `theme-${theme}`);
         await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
-        await waitForNativeVisibility(native, true);
-        const bounds = await native.evaluate(view => view.getBounds());
+        // Wait for the resized renderer bounds to reach the native view over IPC.
+        const bounds = await surfaceBounds(surface);
+        await waitForNativeSurface(native, true, bounds);
         await trigger.press('Enter');
         await picker.waitFor();
         assert.equal(await choices.count(), 2);
-        assert.equal(await isFocused(choices.first()), true);
-        await waitForNativeVisibility(native, false);
+        await choices.first().and(page.locator(':focus')).waitFor();
+        await waitForNativeSurface(native, false);
 
         const panel = await picker.boundingBox();
         const anchor = await trigger.boundingBox();
@@ -137,18 +168,16 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
         assert.equal(await isFocused(choices.last()), true);
         await page.keyboard.press('Escape');
         await picker.waitFor({ state: 'detached' });
-        await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Share with Pi');
-        await waitForNativeVisibility(native, true);
-        assert.deepEqual(await native.evaluate(view => view.getBounds()), bounds);
+        await trigger.and(page.locator(':focus')).waitFor();
+        await waitForNativeSurface(native, true, bounds);
 
         await trigger.click();
         await picker.waitFor();
-        await waitForNativeVisibility(native, false);
+        await waitForNativeSurface(native, false);
         await address.click();
         await picker.waitFor({ state: 'detached' });
         assert.equal(await isFocused(address), true, 'Outside click keeps focus on the clicked field');
-        await waitForNativeVisibility(native, true);
-        assert.deepEqual(await native.evaluate(view => view.getBounds()), bounds);
+        await waitForNativeSurface(native, true, bounds);
         assert.equal(await native.evaluate(view => view.webContents.executeJavaScript('document.querySelector("#draft").value')), 'Unsaved draft');
         assert.equal(requests, 1, 'Dismissing the picker does not reload the page');
       }
