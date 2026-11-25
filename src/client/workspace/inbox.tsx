@@ -1,3 +1,4 @@
+import { Button } from '@/ui/shadcn/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowDownToLine, ArrowUpRight, CalendarClock, Check, ChevronDown, Clock3, ClipboardList, GitPullRequest, Inbox, Link2, ListFilter, MessageCircle, Pencil, Plus, Terminal, X } from 'lucide-react';
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -103,7 +104,9 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
     setError(undefined);
   }
   return <Popover open={open} onOpenChange={toggle}>
-    <PopoverTrigger type="button" className={triggerClass} disabled={disabled}>{trigger}</PopoverTrigger>
+    <PopoverTrigger asChild>
+      <Button type="button" size="compact" variant={initial ? 'compact-outline' : 'inbox-primary'} className={triggerClass} disabled={disabled}>{trigger}</Button>
+    </PopoverTrigger>
     <PopoverContent unstyled className="inbox-popover inbox-add-popover" side="bottom" align={initial ? 'start' : 'end'} sideOffset={6} aria-label={label}
       onOpenAutoFocus={event => { event.preventDefault(); titleInput.current?.focus(); }}>
       <form className="inbox-form" onSubmit={event => void submit(event)}>
@@ -115,8 +118,8 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
         {taskLink && <label className="flex items-center gap-2 text-xs"><input type="checkbox" name="associate" defaultChecked /> Link to this task</label>}
         {error && <p role="alert" className="inbox-form-error">{error}</p>}
         <div className="flex justify-end gap-2">
-          <button type="button" className="inbox-button" disabled={busy} onClick={() => toggle(false)}>Cancel</button>
-          <button type="submit" className="inbox-button inbox-add" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          <Button type="button" variant="compact-outline" size="compact" disabled={busy} onClick={() => toggle(false)}>Cancel</Button>
+          <Button type="submit" variant="inbox-primary" size="compact" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
         </div>
       </form>
     </PopoverContent>
@@ -149,20 +152,20 @@ function InboxCard({ item, taskTitle, pending, onOpen, onEdit, onMoveToEnd, chan
       </div>
     </div>
     <div className="inbox-row-actions" aria-label={`Actions for ${item.title}`} role="group">
-      {item.editable && <CaseEditor label="Edit case" trigger={<><Pencil size={14} aria-hidden="true" /> Edit</>}
-        triggerClass="inbox-button inbox-edit" disabled={pending} initial={{ title: item.title, url: item.editable.url, deadlineAt: item.deadlineAt }} save={onEdit} />}
-      {action && <button type="button" className="inbox-button inbox-open" title={action} disabled={pending} onClick={onOpen}>
-        {action}<ArrowUpRight size={14} aria-hidden="true" />
-      </button>}
+      {item.editable && <CaseEditor label="Edit case" trigger={<><Pencil aria-hidden="true" /> Edit</>}
+        triggerClass="inbox-edit" disabled={pending} initial={{ title: item.title, url: item.editable.url, deadlineAt: item.deadlineAt }} save={onEdit} />}
+      {action && <Button type="button" variant="inbox-open" size="compact" title={action} disabled={pending} onClick={onOpen}>
+        {action}<ArrowUpRight aria-hidden="true" />
+      </Button>}
       {disposition.kind === 'active' && <>
         <SnoozeButton title={item.title} disabled={pending} snooze={until => change({ kind: 'snoozed', until })} />
         {onMoveToEnd && <button type="button" className="inbox-button" disabled={pending} onClick={onMoveToEnd} title="Move to the end of the queue">
           <ArrowDownToLine size={15} aria-hidden="true" /> Move to end
         </button>}
       </>}
-      {disposition.kind !== 'done' && <button type="button" className="inbox-button inbox-done" disabled={pending} onClick={() => change(done)} title="Mark as done">
-        <Check size={16} aria-hidden="true" /> <span>Done</span>
-      </button>}
+      {disposition.kind !== 'done' && <Button type="button" variant="inbox-done" size="compact" disabled={pending} onClick={() => change(done)} title="Mark as done">
+        <Check aria-hidden="true" /> <span>Done</span>
+      </Button>}
       {disposition.kind !== 'active' && <button type="button" className="inbox-button" disabled={pending} onClick={() => change(active)}>{disposition.kind === 'snoozed' ? 'Wake now' : 'Reopen'}</button>}
     </div>
   </li>;
@@ -244,7 +247,7 @@ export function InboxView({ moduleId, taskId }: { moduleId: string; taskId?: str
             setFilters(current => ({ ...current, scope }));
           }}><option value="task">This task</option><option value="workspace">All workspace</option></select>}
         </div>
-        <CaseEditor label="Add case" trigger={<><Plus size={16} aria-hidden="true" /> Add</>} triggerClass="inbox-button inbox-add ml-auto"
+        <CaseEditor label="Add case" trigger={<><Plus aria-hidden="true" /> Add</>} triggerClass="ml-auto"
           disabled={!!inbox.error || !inbox.snapshot} taskLink={!!taskId} save={add} />
       </div>
       {banner && <div className="inbox-feedback">
