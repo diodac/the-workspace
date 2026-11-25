@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Activity, RefreshCw, Terminal, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { PerformanceSample, PiSessionSample, RepositoryStatus } from '../../shared/runtime-status';
@@ -24,34 +24,32 @@ function RepositoryMonitor({ root }: { root: string }) {
   const attention = status.entries.some(({ state }) => needsAttention(state));
   const summary = status.running ? 'syncing…' : attention ? null : 'up to date';
   const entries = [...status.entries].sort((a, b) => Number(needsAttention(b.state)) - Number(needsAttention(a.state)));
-  return <Popover.Root>
-    <Popover.Trigger className="status-button" aria-label="Repositories" title="Repositories"
+  return <Popover>
+    <PopoverTrigger className="status-button" aria-label="Repositories" title="Repositories"
       aria-description={[summary, attention ? 'Some repositories need attention.' : null].filter(Boolean).join('. ')}>
       <BrandMark brand="git" />
       {summary && <span>{summary}</span>}
       {attention && <TriangleAlert aria-hidden="true" className="size-3.5 text-[var(--warning-indicator)]" />}
-    </Popover.Trigger>
-    <Popover.Portal>
-      <Popover.Content side="top" sideOffset={5} align="start" aria-label="Repository synchronization" className="status-popover">
-        <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
-          <h2 className="font-semibold">Repositories</h2>
-          <button type="button" className="action inline-flex items-center gap-1.5" disabled={status.running}
-            onClick={() => void window.workspace.refreshRepositories(root).catch(() => {})}>
-            <RefreshCw aria-hidden="true" className="size-3" />Refresh now
-          </button>
-        </div>
-        <div className="max-h-[50vh] overflow-y-auto">
-          {!entries.length && <p className="py-2 text-muted-foreground">{status.running ? 'Finding repositories…' : 'No reference repositories.'}</p>}
-          {entries.map((entry) => <div key={entry.name} className="border-b border-border py-2 last:border-0">
-            <p className="break-all font-medium">{entry.name}</p>
-            <p className="text-muted-foreground">{entry.state}{entry.lastFetched ? ` · Fetched ${formatLocalDateTime(entry.lastFetched)}` : ''}</p>
-            {entry.detail && <p className="text-[var(--warning-foreground)]">{entry.detail}</p>}
-          </div>)}
-        </div>
-        <p className="border-t border-border pt-2 text-muted-foreground">{status.nextCheck ? `Next check: ${formatLocalDateTime(status.nextCheck)}` : 'Automatic check every hour.'}</p>
-      </Popover.Content>
-    </Popover.Portal>
-  </Popover.Root>;
+    </PopoverTrigger>
+    <PopoverContent unstyled side="top" sideOffset={5} align="start" aria-label="Repository synchronization" className="status-popover">
+      <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+        <h2 className="font-semibold">Repositories</h2>
+        <button type="button" className="action inline-flex items-center gap-1.5" disabled={status.running}
+          onClick={() => void window.workspace.refreshRepositories(root).catch(() => {})}>
+          <RefreshCw aria-hidden="true" className="size-3" />Refresh now
+        </button>
+      </div>
+      <div className="max-h-[50vh] overflow-y-auto">
+        {!entries.length && <p className="py-2 text-muted-foreground">{status.running ? 'Finding repositories…' : 'No reference repositories.'}</p>}
+        {entries.map((entry) => <div key={entry.name} className="border-b border-border py-2 last:border-0">
+          <p className="break-all font-medium">{entry.name}</p>
+          <p className="text-muted-foreground">{entry.state}{entry.lastFetched ? ` · Fetched ${formatLocalDateTime(entry.lastFetched)}` : ''}</p>
+          {entry.detail && <p className="text-[var(--warning-foreground)]">{entry.detail}</p>}
+        </div>)}
+      </div>
+      <p className="border-t border-border pt-2 text-muted-foreground">{status.nextCheck ? `Next check: ${formatLocalDateTime(status.nextCheck)}` : 'Automatic check every hour.'}</p>
+    </PopoverContent>
+  </Popover>;
 }
 
 type Point = { at: number; fps: number | null; cpu: number | null; appMemory: number; piMemory: number | null };
@@ -78,31 +76,29 @@ function History({ points, metric, label }: { points: Point[]; metric: Exclude<k
 
 function PiSessionMonitor({ sessions, unavailable }: { sessions?: PiSessionSample[]; unavailable: boolean }) {
   const detached = sessions?.filter(({ attached }) => !attached).sort((a, b) => (b.memory ?? -1) - (a.memory ?? -1));
-  return <Popover.Root>
-    <Popover.Trigger className="status-button" aria-label="Pi sessions">
+  return <Popover>
+    <PopoverTrigger className="status-button" aria-label="Pi sessions">
       <Terminal aria-hidden="true" className="size-3.5" />
       <span>Pi: {unavailable || !sessions || !detached ? '—' : `${sessions.length - detached.length} attached · ${detached.length} detached`}</span>
-    </Popover.Trigger>
-    <Popover.Portal>
-      <Popover.Content side="top" sideOffset={5} align="end" aria-label="Pi session details" className="status-popover space-y-2">
-        <h2 className="font-semibold">Detached Pi sessions</h2>
-        {unavailable ? <p role="alert">Could not sample Pi sessions.</p> : !detached
-          ? <p className="text-muted-foreground">Collecting samples…</p> : detached.length === 0
-            ? <p className="text-muted-foreground">No detached Pi sessions.</p>
-            : <ul className="max-h-[50vh] overflow-y-auto">
-              {detached.map(({ address, context, state, memory: rss, pid }) => <li key={pid}
-                className="flex items-start justify-between gap-3 border-b border-border py-2 last:border-0">
-                <div className="min-w-0">
-                  <p className="break-all font-medium">{context.kind === 'task' ? context.id : 'Workspace tab'}</p>
-                  <p className="text-muted-foreground">{address} · {state}</p>
-                </div>
-                <span className="shrink-0 tabular-nums text-muted-foreground">{memory(rss)}</span>
-              </li>)}
-            </ul>}
-        <p className="text-muted-foreground">Counts Pi sessions observed by this app, including background tabs. Memory is per-process RSS.</p>
-      </Popover.Content>
-    </Popover.Portal>
-  </Popover.Root>;
+    </PopoverTrigger>
+    <PopoverContent unstyled side="top" sideOffset={5} align="end" aria-label="Pi session details" className="status-popover space-y-2">
+      <h2 className="font-semibold">Detached Pi sessions</h2>
+      {unavailable ? <p role="alert">Could not sample Pi sessions.</p> : !detached
+        ? <p className="text-muted-foreground">Collecting samples…</p> : detached.length === 0
+          ? <p className="text-muted-foreground">No detached Pi sessions.</p>
+          : <ul className="max-h-[50vh] overflow-y-auto">
+            {detached.map(({ address, context, state, memory: rss, pid }) => <li key={pid}
+              className="flex items-start justify-between gap-3 border-b border-border py-2 last:border-0">
+              <div className="min-w-0">
+                <p className="break-all font-medium">{context.kind === 'task' ? context.id : 'Workspace tab'}</p>
+                <p className="text-muted-foreground">{address} · {state}</p>
+              </div>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{memory(rss)}</span>
+            </li>)}
+          </ul>}
+      <p className="text-muted-foreground">Counts Pi sessions observed by this app, including background tabs. Memory is per-process RSS.</p>
+    </PopoverContent>
+  </Popover>;
 }
 
 function RuntimeMonitors({ showPi, showMetrics }: { showPi: boolean; showMetrics: boolean }) {
@@ -159,24 +155,22 @@ function RuntimeMonitors({ showPi, showMetrics }: { showPi: boolean; showMetrics
 
 function PerformanceMonitor({ sample, points, unavailable }: { sample?: PerformanceSample; points: Point[]; unavailable: boolean }) {
   const current = points.at(-1);
-  return <Popover.Root>
-    <Popover.Trigger className="status-button" aria-label="Performance monitor"><Activity aria-hidden="true" className="size-3.5" />
+  return <Popover>
+    <PopoverTrigger className="status-button" aria-label="Performance monitor"><Activity aria-hidden="true" className="size-3.5" />
       <span className="tabular-nums">FPS {frames(current?.fps)} · CPU {percent(current?.cpu)} · RAM App {memory(current?.appMemory)} | Pi {memory(current?.piMemory)}</span>
-    </Popover.Trigger>
-    <Popover.Portal>
-      <Popover.Content side="top" sideOffset={5} align="end" aria-label="Performance details" className="status-popover space-y-2">
-        <h2 className="font-semibold">Performance</h2>
-        {unavailable && <p role="alert">Resource sampling is unavailable.</p>}
-        {sample && ([['Main', sample.electron.main], ['Renderer', sample.electron.renderer], ['Other Electron processes', sample.electron.other], ['Pi in this workspace', sample.pi]] as const).map(([label, usage]) =>
-          <p key={label} className="flex justify-between gap-3"><span>{label}{usage && ` (${usage.count})`}</span><span className="text-muted-foreground">{usage ? `${percent(usage.cpu)} · ${memory(usage.memory)}` : 'Unavailable'}</span></p>)}
-        {([['UI FPS', 'fps', frames], ['CPU', 'cpu', percent], ['App RAM', 'appMemory', memory], ['Pi RAM', 'piMemory', memory]] as const).map(([label, metric, format]) => <div key={metric}>
-          <p className="flex justify-between gap-3 border-t border-border pt-1"><span>{label}</span><span>{format(current?.[metric])}</span></p>
-          <History points={points} metric={metric} label={label} />
-        </div>)}
-        <p className="text-muted-foreground">Last 3 minutes. App RAM covers Electron; Pi RAM covers sampled sessions in this workspace, including detached ones. CPU covers both groups, not Herdr or Pi child processes. Pi CPU is an OS average. FPS counts UI animation callbacks while visible.</p>
-      </Popover.Content>
-    </Popover.Portal>
-  </Popover.Root>;
+    </PopoverTrigger>
+    <PopoverContent unstyled side="top" sideOffset={5} align="end" aria-label="Performance details" className="status-popover space-y-2">
+      <h2 className="font-semibold">Performance</h2>
+      {unavailable && <p role="alert">Resource sampling is unavailable.</p>}
+      {sample && ([['Main', sample.electron.main], ['Renderer', sample.electron.renderer], ['Other Electron processes', sample.electron.other], ['Pi in this workspace', sample.pi]] as const).map(([label, usage]) =>
+        <p key={label} className="flex justify-between gap-3"><span>{label}{usage && ` (${usage.count})`}</span><span className="text-muted-foreground">{usage ? `${percent(usage.cpu)} · ${memory(usage.memory)}` : 'Unavailable'}</span></p>)}
+      {([['UI FPS', 'fps', frames], ['CPU', 'cpu', percent], ['App RAM', 'appMemory', memory], ['Pi RAM', 'piMemory', memory]] as const).map(([label, metric, format]) => <div key={metric}>
+        <p className="flex justify-between gap-3 border-t border-border pt-1"><span>{label}</span><span>{format(current?.[metric])}</span></p>
+        <History points={points} metric={metric} label={label} />
+      </div>)}
+      <p className="text-muted-foreground">Last 3 minutes. App RAM covers Electron; Pi RAM covers sampled sessions in this workspace, including detached ones. CPU covers both groups, not Herdr or Pi child processes. Pi CPU is an OS average. FPS counts UI animation callbacks while visible.</p>
+    </PopoverContent>
+  </Popover>;
 }
 
 export function StatusBar({ root, backend, showMetrics }: { root?: string; backend: string; showMetrics: boolean }) {

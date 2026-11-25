@@ -1318,6 +1318,108 @@ test('Jira settings use protected credentials and sync status tags without a res
   }
 });
 
+test('Jira status popover keeps focus and yields the native Browser surface', { timeout: 30_000 }, async () => {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'workspace-jira-popover-'));
+  const root = path.join(scratch, 'workspace');
+  const captures = process.env.WORKSPACE_TEST_JIRA_SCREENSHOTS;
+  const measurements = {};
+  let desktop;
+  let requests = 0;
+  const site = createHttpServer((request, response) => {
+    if (request.url !== '/') { response.writeHead(404).end(); return; }
+    requests++;
+    response.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Jira visual fixture</title><p>Browser fixture</p>');
+  });
+  try {
+    await createFixture(root);
+    await new Promise((resolve, reject) => site.listen(0, '127.0.0.1', resolve).once('error', reject));
+    const origin = `http://127.0.0.1:${site.address().port}/`;
+    desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+    await desktop.evaluate(({ dialog }, root) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6000);
+    const window = await desktop.browserWindow(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openWorkspaceFromMenu(desktop);
+    await applicationMenuItem(desktop, 'show-performance', { click: true, checked: true });
+    await applicationMenuItem(desktop, 'show-performance', { checked: false });
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const zones = page.getByRole('region', { name: 'Zone', exact: true });
+    await zones.first().getByRole('button', { name: 'Split side by side' }).click();
+    const right = zones.nth(1);
+    await right.getByRole('button', { name: 'Open Browser' }).click();
+    const address = right.getByRole('textbox', { name: 'Browser address' });
+    await address.fill(origin);
+    await address.press('Enter');
+    await right.getByRole('tab', { name: 'Jira visual fixture' }).waitFor();
+    const nativeBrowser = await window.evaluateHandle((window, origin) => window.contentView.children.find(view => view.webContents?.getURL() === origin), origin);
+    const nativeVisibility = (visible) => nativeBrowser.evaluate(async (view, visible) => {
+      const deadline = Date.now() + 3000;
+      while (view.getVisible() !== visible && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+      return view.getVisible();
+    }, visible);
+    const trigger = page.getByRole('button', { name: 'Jira synchronization' });
+    const content = page.getByRole('dialog', { name: 'Jira sync details' });
+    await trigger.getByText('not configured').waitFor();
+    if (captures) await mkdir(captures, { recursive: true });
+    for (const [size, width] of [['narrow', 664], ['wide', 1324]]) {
+      await window.evaluate((window, width) => window.setContentSize(width, 650), width);
+      await page.waitForFunction(width => innerWidth === width, width);
+      for (const theme of ['light', 'dark']) {
+        await applicationMenuItem(desktop, `theme-${theme}`, { click: true });
+        await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+        // Remove the ephemeral fixture port from the renderer pixels, without navigating the Browser.
+        if (captures) await address.evaluate((field) => { field.value = 'http://127.0.0.1/'; });
+        assert.equal(await nativeVisibility(true), true);
+        await page.mouse.move(100, 100);
+        await page.evaluate(() => document.activeElement?.blur());
+        const name = `${size}-${theme}`;
+        const shot = (state) => page.screenshot({ path: path.join(captures, `${name}-${state}.png`), animations: 'disabled', scale: 'css' });
+        if (captures) await shot('closed');
+        const bounds = await nativeBrowser.evaluate(view => view.getBounds());
+        await trigger.press('Enter');
+        await content.waitFor();
+        assert.equal(await content.evaluate(node => node.contains(document.activeElement)), true);
+        assert.equal(await content.getByRole('button', { name: 'Refresh now' }).isDisabled(), true);
+        assert.equal(await nativeVisibility(false), false);
+        const panel = await content.boundingBox();
+        const anchor = await trigger.boundingBox();
+        assert.ok(Math.abs(anchor.y - panel.y - panel.height - 5) <= 0.5, 'The panel opens 5px above its trigger');
+        const expectedX = Math.min(anchor.x, width - panel.width);
+        assert.ok(Math.abs(panel.x - expectedX) <= 0.5, 'The panel aligns with its trigger or shifts to fit the window');
+        if (captures) {
+          measurements[name] = { zone: await right.boundingBox(), panel, anchor, dpr: await page.evaluate(() => devicePixelRatio), css: await content.evaluate(node => {
+            const { padding, gap, boxShadow, borderRadius, backgroundColor, color } = getComputedStyle(node);
+            return { padding, gap, boxShadow, borderRadius, backgroundColor, color };
+          }) };
+          await shot('open');
+        }
+        await page.keyboard.press('Escape');
+        await content.waitFor({ state: 'hidden' });
+        await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Jira synchronization');
+        assert.equal(await nativeVisibility(true), true);
+        assert.deepEqual(await nativeBrowser.evaluate(view => view.getBounds()), bounds);
+        await trigger.click();
+        await content.waitFor();
+        assert.equal(await nativeVisibility(false), false);
+        await address.click();
+        await content.waitFor({ state: 'hidden' });
+        assert.equal(await address.evaluate(node => node === document.activeElement), true);
+        assert.equal(await nativeVisibility(true), true);
+        assert.deepEqual(await nativeBrowser.evaluate(view => view.getBounds()), bounds);
+        assert.equal(requests, 1, 'Opening and closing the popover does not reload the Browser page');
+      }
+    }
+    if (captures) await writeFile(path.join(captures, 'measurements.json'), JSON.stringify(measurements, null, 2) + '\n');
+  } finally {
+    await desktop?.close();
+    if (site.listening) await new Promise(resolve => site.close(resolve));
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test('named general tabs reconnect to the original terminal after a profile move', { timeout: 35_000, skip: !hcBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-general-'));
   const root = path.join(scratch, 'workspace');

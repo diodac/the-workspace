@@ -10,6 +10,7 @@ export default defineConfig({
   preload: { build: { rollupOptions: { input: { index: resolve('./src/electron/preload.ts') } } } },
   renderer: {
     root: resolve('./src/client'),
+    resolve: { alias: { '@': resolve('./src/client') } },
     plugins: [react(), tailwindcss()],
     build: { rollupOptions: { input: resolve('./src/client/index.html') } },
   },
