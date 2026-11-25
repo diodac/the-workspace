@@ -1,21 +1,40 @@
-import type { BackendStatus, FileDirectory, JiraSyncUpdate, PiResponseRef, TaskDetail, TasksChanged, TextFile, PiTarget, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
+import type { BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiTarget, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
+import type { PiResponseRef } from '../shared/workspace-links';
 import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status';
 import { createRepositorySync } from './repository-sync';
 import { createJiraSync } from './jira-sync';
 import { readWorkspaceSettings, watchWorkspaceSettings } from './workspace-settings';
 import { MessageBus } from './message-bus';
+import { createGitChanges } from './git-changes';
+import type { ChangedRepo, PatchRequest } from '../shared/git-changes';
 import { createWorkspaceFiles } from './workspace-files';
 import { watchActiveTasks } from './task-watcher';
 import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
 import { createTerminalSessions } from './terminal/sessions';
-import { appendPiDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse } from './terminal/pi-channel';
+import { appendPiDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse } from './terminal/pi-channel';
+import { exportPiHistory, readPiHistory } from './terminal/pi-history';
+import type { PiHistory, PiHistoryRef } from '../shared/pi-history';
 import { herdrProvider } from './terminal/herdr-provider';
 import type { TerminalProvider } from './terminal/provider';
+import { notifyLocator, startNotifyEndpoint } from './terminal/notify-endpoint';
+import { createPiAlerts } from './pi-alerts';
+import type { AlertInput, PiAlert, PiAlertsSnapshot } from '../shared/pi-alerts';
+import type { InboxDestination, InboxSnapshot } from '../shared/inbox';
+import { createInbox, inboxFile } from './inbox';
+import { createPiInboxSource } from './inbox-pi';
 
-type AttachRequest = { root: string; context: TerminalContext; target: TerminalTarget; size: TerminalSize };
+type AttachRequest = { root: string; context: TerminalContext; target: TerminalTarget; size: TerminalSize; colors: TerminalColors };
 
 type Commands = {
+  'inbox.get': { request: string; response: InboxSnapshot };
+  'inbox.add': { request: { root: string; input: unknown }; response: void };
+  'inbox.edit': Commands['inbox.add'];
+  'inbox.change': { request: { root: string; input: unknown }; response: void };
+  'inbox.move-to-end': Commands['inbox.change'];
+  'inbox.open': { request: { root: string; input: unknown }; response: InboxDestination };
+  'git.changes': { request: { root: string; id: string }; response: ChangedRepo[] };
+  'git.patch': { request: { root: string; id: string; patch: PatchRequest }; response: string };
   'backend.status': { request: undefined; response: BackendStatus };
   'repositories.status': { request: string; response: RepositoryStatus | null };
   'repositories.refresh': { request: string; response: void };
@@ -32,16 +51,21 @@ type Commands = {
   'terminal.end': { request: string; response: void };
   'pi.preview-response': { request: { attachment: string; ref: PiResponseRef }; response: string };
   'pi.view-state': { request: string; response: Awaited<ReturnType<typeof readPiViewState>> };
+  'pi.export-history': { request: PiHistoryRef & { directory: string }; response: string };
+  'pi.read-history': { request: PiHistoryRef; response: PiHistory };
+  'pi.append-history-draft': { request: PiHistoryRef & { text: string }; response: void };
   'pi.close-mcp-app': { request: { attachment: string; id: string }; response: void };
   'pi.insert-draft': { request: { root: string; taskId: string; text: string; target?: PiTarget }; response: void };
   'pi.append-draft': Commands['pi.insert-draft'];
 };
 
-export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; questionExtension?: string; previewExtension?: string; delegationExtension?: string; terminalProvider?: TerminalProvider } = {}) {
+export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; questionExtension?: string; previewExtension?: string; delegationExtension?: string; browserExtension?: string; notifyExtension?: string; terminalProvider?: TerminalProvider } = {}) {
   type CompletedTurn = { root: string; taskId: string };
-  const bus = new MessageBus<Commands, { 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'jira.updated': JiraSyncUpdate }>();
+  type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
+  const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'jira.updated': JiraSyncUpdate }>();
   let sync: ReturnType<typeof createRepositorySync> | undefined;
-  let active: { root: string; stopSettings?: () => void; stopTasks?: () => void; jira?: ReturnType<typeof createJiraSync> } | undefined;
+  const inboxStorage = inboxFile(options.profile);
+  let active: { root: string; inbox: ReturnType<typeof createInbox>; inboxPi: ReturnType<typeof createPiInboxSource>; alerts: ReturnType<typeof createPiAlerts>; stopSettings?: () => void; stopTasks?: () => void; jira?: ReturnType<typeof createJiraSync> } | undefined;
   const tagWrites = new Map<string, Promise<unknown>>();
 
   async function withTagWrite<T>(root: string, id: string, write: () => Promise<T>): Promise<T> {
@@ -61,6 +85,9 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   });
   bus.register('jira.status', (root) => active?.root === root ? active.jira?.snapshot() ?? null : null);
   bus.register('jira.refresh', (root) => { if (active?.root === root) void active.jira?.refresh(); });
+  const changes = createGitChanges(workspace);
+  bus.register('git.changes', ({ root, id }) => changes.list(root, id));
+  bus.register('git.patch', ({ root, id, patch }) => changes.patch(root, id, patch));
   const files = createWorkspaceFiles(workspace);
   bus.register('workspace.list-files', ({ root, taskId, path }) => files.list(root, taskId, path));
   bus.register('workspace.read-file', ({ root, path }) => files.read(root, path));
@@ -72,7 +99,10 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     const { directory: _directory, ...detail } = await workspace.readTask(root, id);
     return detail;
   });
-  const terminal = createTerminalSessions(options.terminalProvider ?? herdrProvider, workspace, options.profile ?? 'standalone', { questions: options.questionExtension, preview: options.previewExtension, delegation: options.delegationExtension }, (root) => {
+  const notify = options.notifyExtension && options.profile && process.platform !== 'win32'
+    ? { extension: options.notifyExtension, locator: notifyLocator(options.profile) } : undefined;
+  const terminal = createTerminalSessions(options.terminalProvider ?? herdrProvider, workspace, options.profile ?? 'standalone', { questions: options.questionExtension, preview: options.previewExtension, delegation: options.delegationExtension, browser: options.browserExtension, notify }, (root) => {
+    if (active?.root === root) active.inbox.reconcile('pi', active.inboxPi(terminal.getInboxActivity(root)));
     void bus.publish('agent.activity-changed', root).catch((error: unknown) => console.error('Could not deliver agent activity:', error));
   }, (root, taskId) => {
     void bus.publish('agent.turn-completed', { root, taskId }).catch((error: unknown) => console.error('Could not deliver completed turn:', error));
@@ -83,13 +113,54 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     const catalog = await workspace.listTasks(root);
     return { root: catalog.root, tasks: catalog.tasks.map(({ directory: _directory, ...task }) => task) };
   });
-  bus.register('terminal.attach', ({ root, context, target, size }) => terminal.attach(root, context, target, size));
+  function requireInbox(root: string) {
+    if (active?.root !== root) throw new Error('Invalid workspace selection.');
+    return active.inbox;
+  }
+  bus.register('inbox.get', root => requireInbox(root).snapshot());
+  bus.register('inbox.add', ({ root, input }) => requireInbox(root).add(input, async (id) => {
+    const { tasks } = await workspace.listTasks(root);
+    if (!tasks.some(task => task.id === id)) throw new Error('The selected task is no longer available.');
+  }));
+  bus.register('inbox.edit', ({ root, input }) => requireInbox(root).edit(input));
+  bus.register('inbox.change', ({ root, input }) => requireInbox(root).change(input));
+  bus.register('inbox.move-to-end', ({ root, input }) => requireInbox(root).moveToEnd(input));
+  bus.register('inbox.open', async ({ root, input }) => {
+    const inbox = requireInbox(root);
+    const destination = await inbox.destination(input);
+    if (destination.kind === 'pi' && !await terminal.isAlertSourceLive(destination.source).catch(() => false)) {
+      throw new Error('The Pi session is not reachable. Try again once it reconnects.');
+    }
+    if (requireInbox(root) !== inbox) throw new Error('The active workspace changed.');
+    return destination;
+  });
+  bus.register('terminal.attach', ({ root, context, target, size, colors }) => {
+    const scope = active?.root === root ? active : undefined;
+    const source = target.kind === 'alert-source' ? scope?.alerts.get(target.key)?.source
+      : target.kind === 'inbox-source' ? scope?.inbox.piSource(target.id, target.version) : undefined;
+    return terminal.attach(root, context, target, size, colors, source);
+  });
   bus.register('terminal.end', (id) => terminal.end(id));
   bus.register('pi.preview-response', ({ attachment, ref }) => readPiResponse(terminal.piChannelForAttachment(attachment), ref));
   bus.register('pi.view-state', (attachment) => readPiViewState(terminal.piChannelForAttachment(attachment)));
+  bus.register('pi.export-history', ({ attachment, sessionId, directory }) => exportPiHistory(terminal.piChannelForAttachment(attachment), sessionId, directory));
+  bus.register('pi.read-history', ({ attachment, sessionId }) => readPiHistory(terminal.piChannelForAttachment(attachment), sessionId));
+  bus.register('pi.append-history-draft', ({ attachment, sessionId, text }) => appendPiHistoryDraft(terminal.piChannelForAttachment(attachment), sessionId, text));
   bus.register('pi.close-mcp-app', ({ attachment, id }) => closePiMcpApp(terminal.piChannelForAttachment(attachment), id));
   bus.register('pi.insert-draft', async ({ root, taskId, text, target }) => insertPiDraft(await terminal.findPiChannel(root, taskId, target), text));
   bus.register('pi.append-draft', async ({ root, taskId, text, target }) => appendPiDraft(await terminal.findPiChannel(root, taskId, target), text));
+
+  function publishAlerts(snapshot: PiAlertsSnapshot | undefined, announce?: PiAlert) {
+    if (snapshot) void bus.publish('agent.alerts-changed', { snapshot, announce }).catch(console.error);
+  }
+
+  async function reportAlert(token: string, input: AlertInput) {
+    const scope = active;
+    const source = scope && await terminal.identifyAlertSource(scope.root, token);
+    if (!scope || active !== scope || !source) throw new Error('The source is not a live Pi terminal in the active workspace.');
+    const { snapshot, announce } = scope.alerts.report(source, input);
+    publishAlerts(snapshot, announce);
+  }
 
   function restartJiraSync() {
     const scope = active;
@@ -112,6 +183,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   function deactivateWorkspace() {
     const previous = active;
     active = undefined;
+    previous?.inbox.close();
     previous?.stopSettings?.();
     previous?.stopTasks?.();
     previous?.jira?.close();
@@ -124,7 +196,10 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     activateWorkspace(root: string) {
       if (active?.root === root) return;
       deactivateWorkspace();
-      const scope: NonNullable<typeof active> = { root };
+      const inbox = createInbox(root, inboxStorage, snapshot => {
+        if (active?.inbox === inbox) void bus.publish('inbox.changed', snapshot).catch(console.error);
+      });
+      const scope: NonNullable<typeof active> = { root, inbox, inboxPi: createPiInboxSource(), alerts: createPiAlerts(root) };
       active = scope;
       scope.stopTasks = watchActiveTasks(root, (taskIds) => {
         if (active === scope) void bus.publish('workspace.tasks-changed', { root, taskIds }).catch((error: unknown) => console.error('Could not deliver task changes:', error));
@@ -140,6 +215,28 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       terminal.startObserving(root);
     },
     deactivateWorkspace,
+    startNotifyEndpoint: async () => notify && await startNotifyEndpoint(notify.locator, reportAlert),
+    getInbox: (root: string) => bus.execute('inbox.get', root),
+    addInboxItem: (root: string, input: unknown) => bus.execute('inbox.add', { root, input }),
+    editInboxItem: (root: string, input: unknown) => bus.execute('inbox.edit', { root, input }),
+    changeInbox: (root: string, input: unknown) => bus.execute('inbox.change', { root, input }),
+    moveInboxToEnd: (root: string, input: unknown) => bus.execute('inbox.move-to-end', { root, input }),
+    openInboxItem: (root: string, input: unknown) => bus.execute('inbox.open', { root, input }),
+    onInboxChanged: (listener: (snapshot: InboxSnapshot) => void) => bus.subscribe('inbox.changed', listener),
+    getPiAlerts: (root: string) => active?.root === root ? active.alerts.snapshot() : { root, revision: 0, alerts: [] },
+    onPiAlertsChanged: (listener: (change: AlertsChanged) => void) => bus.subscribe('agent.alerts-changed', listener),
+    markPiAlertsRead: (root: string) => { if (active?.root === root) publishAlerts(active.alerts.markRead()); },
+    requestOpenPiAlert: (root: string, id: string) => { if (active?.root === root) publishAlerts(active.alerts.requestOpen(id)); },
+    async openPiAlert(root: string, id: string) {
+      const scope = active;
+      const alert = scope?.root === root ? scope.alerts.get(id) : undefined;
+      if (!scope || !alert) throw new Error('This alert is no longer available.');
+      publishAlerts(scope.alerts.consumeOpen(id));
+      publishAlerts(scope.alerts.markRead(id));
+      const live = await terminal.isAlertSourceLive(alert.source).catch(() => false);
+      if (active !== scope) throw new Error('The active workspace changed.');
+      return { alert, live };
+    },
     restartJiraSync,
     getJiraSyncStatus: (root: string) => bus.execute('jira.status', root),
     refreshJiraSync: (root: string) => bus.execute('jira.refresh', root),
@@ -147,10 +244,15 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     onWorkspaceSettingsChanged: (listener: (root: string) => void) => bus.subscribe('workspace.settings-changed', listener),
     previewPiResponse: (attachment: string, ref: PiResponseRef) => bus.execute('pi.preview-response', { attachment, ref }),
     getPiViewState: (attachment: string) => bus.execute('pi.view-state', attachment),
+    exportPiHistory: (attachment: string, sessionId: string, directory: string) => bus.execute('pi.export-history', { attachment, sessionId, directory }),
+    readPiHistory: (ref: PiHistoryRef) => bus.execute('pi.read-history', ref),
+    appendPiHistoryDraft: (ref: PiHistoryRef, text: string) => bus.execute('pi.append-history-draft', { ...ref, text }),
     closePiMcpApp: (attachment: string, id: string) => bus.execute('pi.close-mcp-app', { attachment, id }),
     insertPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.insert-draft', { root, taskId, text, target }),
     appendPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.append-draft', { root, taskId, text, target }),
     getBackendStatus: () => bus.execute('backend.status', undefined),
+    gitChanges: (root: string, id: string) => bus.execute('git.changes', { root, id }),
+    gitPatch: (root: string, id: string, patch: PatchRequest) => bus.execute('git.patch', { root, id, patch }),
     listFiles: (root: string, taskId: string | null, path: string | null) => bus.execute('workspace.list-files', { root, taskId, path }),
     readFile: (root: string, path: string) => bus.execute('workspace.read-file', { root, path }),
     repositories: {
@@ -172,9 +274,11 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     onAgentActivityChanged: (listener: (root: string) => void) => bus.subscribe('agent.activity-changed', listener),
     terminal: {
       livePiReference: terminal.livePiReference,
+      browserChannelForAttachment: terminal.browserChannelForAttachment,
       read: terminal.read,
       write: terminal.write,
       resize: terminal.resize,
+      updateColors: terminal.updateColors,
       detach: terminal.detach,
       detachAll: terminal.detachAll,
       attach: (request: AttachRequest) => bus.execute('terminal.attach', request),

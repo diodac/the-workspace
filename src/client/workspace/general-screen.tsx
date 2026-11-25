@@ -1,19 +1,23 @@
 import { useLayoutEffect, useState } from 'react';
+import { Inbox } from 'lucide-react';
 import { isTerminalKey } from '../../shared/desktop-api';
 import type { SessionActivity } from '../../shared/desktop-api';
-import type { ImageSource } from '../image-source';
+import { type PiSourceNavigation, usePiSource } from './pi-source';
+import { InboxView } from './inbox';
 import { ZoneLayout } from '../layout/zone-layout';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
-import { addModule, createZone, findZone } from '../layout/zone-tree';
+import { activateModule, addModule, createZone, findZone } from '../layout/zone-tree';
 import type { ZoneModule } from '../layout/zone-tree';
 import { useZoneLayout } from '../layout/use-zone-layout';
-import type { ZoneLayoutState } from '../layout/use-zone-layout';
+import { forgetPreviewHistory, isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
+import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { ImageViewer } from '../ui/image-viewer';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { AgentIndicators } from './agent-indicators';
 import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { FileBrowser } from './file-browser';
 import { requestPiResponse } from './pi-response-preview';
+import { isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
 import { isMcpAppsModule, useMcpAppModules, type McpAppsModule } from './mcp-apps';
 import { TerminalView } from './terminal-view';
 import { useScreenPiFocus } from './use-screen-pi-focus';
@@ -22,54 +26,65 @@ const choices = [
   { value: 'pi', label: 'Open Pi terminal' },
   { value: 'shell', label: 'Open Shell' },
   { value: 'files', label: 'Browse files' },
+  { value: 'inbox', label: 'Show Inbox' },
 ] as const;
 
 type StartModule = typeof choices[number]['value'];
-type GeneralModule = StartModule | 'pi-response' | 'image-preview' | McpAppsModule;
-type GeneralLayout = ZoneLayoutState<GeneralModule>;
-const titles: Record<Exclude<GeneralModule, McpAppsModule>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview' };
+type GeneralModule = StartModule | 'pi-response' | 'image-preview' | McpAppsModule | PiHistoryModule;
+type GeneralLayout = PreviewLayout<GeneralModule>;
+const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', inbox: 'Inbox', 'pi-response': 'Pi response', 'image-preview': 'Image preview' };
 const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
 
 const storageKey = (root: string, id: string) => `workspace-general-layout:v1:${JSON.stringify([root, id])}`;
 
 export function forgetGeneralLayout(root: string, id: string) {
-  try { localStorage.removeItem(storageKey(root, id)); } catch { /* The closed screen is no longer listed. */ }
+  const key = storageKey(root, id);
+  try { localStorage.removeItem(key); } catch { /* The closed screen is no longer listed. */ }
+  void forgetPreviewHistory(key).catch(() => {});
 }
 
-function restoreLayout(key: string): GeneralLayout {
+function restoreLayout(key: string, startWithPi: boolean): GeneralLayout {
   try {
     const raw = localStorage.getItem(key);
     if (raw && raw.length <= 256 * 1024) {
-      const { tree: saved, maximizedZone } = JSON.parse(raw);
-      const tree = decodeZoneTree<GeneralModule>(saved, isTerminalKey, isStartModule);
-      if (tree) return { tree, maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
+      const { tree: saved, maximizedZone, filePreviews } = JSON.parse(raw);
+      const tree = decodeZoneTree<GeneralModule>(saved, isTerminalKey, (value): value is GeneralModule => isStartModule(value) || isPreviewModule(value));
+      if (tree) return { tree, filePreviews: readFilePreviews(tree, filePreviews), maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
     }
   } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
-  return { tree: createZone(crypto.randomUUID(), { id: crypto.randomUUID(), value: 'pi' }) };
+  return { filePreviews: {}, tree: createZone(crypto.randomUUID(), startWithPi ? { id: crypto.randomUUID(), value: 'pi' } : undefined) };
 }
 
-function matchesAgent({ id, value }: ZoneModule<GeneralModule>, { session }: SessionActivity) {
+function matchesAgent({ id, value }: ZoneModule<GeneralModule>, { session }: Pick<SessionActivity, 'session'>) {
   return value === 'pi' && session.kind === 'pi-session' && session.terminalKey === id;
 }
 
-export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piScrollSensitivity }: {
-  root: string; id: string; active: boolean; agents?: readonly SessionActivity[];
+export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piScrollSensitivity, piNavigation }: {
+  root: string; id: string; active: boolean; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
 }) {
   const key = storageKey(root, id);
-  const [layout, setLayout] = useState(() => restoreLayout(key));
+  const [layout, setLayout] = useState(() => restoreLayout(key, !piNavigation));
   const [saveFailed, setSaveFailed] = useState(false);
   const [focusModule, setFocusModule] = useState<string>();
   useScreenPiFocus(active, layout.tree, layout.maximizedZone, (value) => value === 'pi', setFocusModule);
-  const [response, setResponse] = useState<{ href: string; markdown: string }>();
-  const [image, setImage] = useState<{ key: string; source: ImageSource }>();
-  const { controls, close, setTree, showPreview } = useZoneLayout<GeneralModule, GeneralLayout>(setLayout);
+  usePiSource<GeneralModule, GeneralLayout>(active, piNavigation, layout, setLayout, ({ source, live }) => {
+    const { session } = source;
+    const id = session.kind === 'pi-session' ? session.terminalKey : undefined;
+    if (!live || !id) return;
+    return { matches: entry => matchesAgent(entry, source), create: () => ({ id, value: 'pi' }) };
+  }, setFocusModule);
+  const { controls, close, setTree, showPreview, setMaximizedZone } = useZoneLayout<GeneralModule, GeneralLayout>(setLayout);
+  const previews = useWorkspacePreviews<GeneralModule, GeneralLayout>(key, setLayout, showPreview);
+  const { image, response } = previews;
   const mcpApps = useMcpAppModules(layout.tree, showPreview, close);
+  const history = usePiHistoryModules(layout.tree, showPreview);
   useAcknowledgeVisibleCompletions(active, agents, layout.tree, layout.maximizedZone, matchesAgent, onCompletionsSeen);
 
   useLayoutEffect(() => {
     try {
-      localStorage.setItem(key, JSON.stringify(persistedZoneLayout(layout, isStartModule)));
+      const saved = persistedZoneLayout(layout, (value) => isStartModule(value) || isPreviewModule(value));
+      localStorage.setItem(key, JSON.stringify({ ...saved, filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
       setSaveFailed(false);
     } catch { setSaveFailed(true); }
   }, [key, layout]);
@@ -80,15 +95,25 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
     setTree((tree) => addModule(tree, zoneId, { id, value }));
   }
 
+  function focusSource(moduleId: string) {
+    const zone = findZone(layout.tree, ({ modules }) => modules.some(({ id }) => id === moduleId));
+    if (!zone) return;
+    if (layout.maximizedZone && layout.maximizedZone !== zone.id) setMaximizedZone(undefined);
+    setTree((tree) => activateModule(tree, zone.id, moduleId));
+    setFocusModule(moduleId);
+  }
+
   return <>
     {saveFailed && <p role="status" className="px-2 text-xs text-muted-foreground">Could not save this screen layout.</p>}
+    {previews.error && <p role="status" className="px-2 text-xs text-muted-foreground">{previews.error}</p>}
     {mcpApps.closeError && <p role="alert" className="px-2 text-xs">{mcpApps.closeError}</p>}
     <ZoneLayout<GeneralModule> tree={layout.tree} maximizedZone={layout.maximizedZone} {...controls} moduleChoices={choices} onAddModule={add}
       onCloseModule={(zoneId, moduleId) => mcpApps.dismiss(zoneId, moduleId, () => controls.onCloseModule(zoneId, moduleId))}
       onCloseZone={(zoneId) => mcpApps.dismiss(zoneId, undefined, () => controls.onCloseZone(zoneId))}
       onEnterModule={({ id, value }) => setFocusModule(value === 'pi' || value === 'shell' ? id : undefined)}
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
-      moduleTitle={(module) => isMcpAppsModule(module) ? 'MCP Apps' : titles[module]}
+      moduleTitle={(module) => isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History' : titles[module]}
+      renderTabIcon={({ value }) => value === 'inbox' ? <Inbox size={14} className="inbox-tab-icon" /> : null}
       renderTabIndicator={(module) => {
         const agent = agents?.findLast((agent) => matchesAgent(module, agent));
         return agent ? <AgentIndicators activities={[agent.activity]} /> : null;
@@ -98,22 +123,31 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
       </div>}
       moduleHandlesClose={(module) => module === 'pi' || module === 'shell'}
       renderModule={(module, { moduleId, zoneId, selected, actionsHost, onAttachmentChange }) => {
-        if (module === 'files') return <FileBrowser root={root} taskId={null} />;
-        if (module === 'pi-response') return response && <div className="min-h-0 flex-1 overflow-auto">
-          <MarkdownPreview key={response.href} label="Pi response" text={response.markdown} copyMarkdown />
-        </div>;
-        if (module === 'image-preview') return image && <ImageViewer key={image.key} image={image.source} label="Image preview" alt="Terminal image" />;
+        if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]}
+          onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />;
+        if (module === 'inbox') return <InboxView moduleId={moduleId} />;
+        if (module === 'pi-response') return response ? <div key={response.href} className="min-h-0 flex-1 overflow-auto">
+          <MarkdownPreview label="Pi response" text={response.markdown} copyMarkdown toolbarEnd={previews.menu(moduleId, module)} />
+        </div> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
+        if (module === 'image-preview') return image ? <ImageViewer key={image.id} image={image} label="Image preview" alt="Terminal image"
+          toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
         if (isMcpAppsModule(module)) return mcpApps.render(module);
+        if (isPiHistoryModule(module)) {
+          const view = history.views.get(module);
+          return view && <PiHistoryView key={view.ref.sessionId} view={view} focusSource={focusSource} onImage={(source) => previews.openImage(moduleId, source)} />;
+        }
         return <TerminalView root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
+          attachFromSource={piNavigation?.live && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
           actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={onAttachmentChange}
           focusWhenAttached={active && selected && focusModule === moduleId && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
           onFocusHandled={() => setFocusModule((current) => current === moduleId ? undefined : current)}
           onLinkActivate={module === 'pi' ? async ({ attachment, href, signal }) => {
             const response = await requestPiResponse(window.workspace, attachment, href);
-            if (response && !signal.aborted) { setResponse(response); showPreview(moduleId, 'pi-response'); }
+            if (response && !signal.aborted) previews.openResponse(moduleId, response);
           } : undefined}
           onMcpApps={(snapshot) => mcpApps.update(moduleId, snapshot)}
-          onImageActivate={(source) => { setImage({ key: crypto.randomUUID(), source }); showPreview(moduleId, 'image-preview'); }} />;
+          onOpenHistory={(ref) => history.open(moduleId, ref)}
+          onImageActivate={(source) => previews.openImage(moduleId, source)} />;
       }} />
   </>;
 }

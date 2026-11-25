@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { rmdirSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { dirname } from 'node:path';
 
 type Message = { role: string; content?: { type: string; text?: string }[] };
 type Entry = { type: string; id: string; message?: Message; customType?: string; data?: { entryId?: string } };
-type Session = { getSessionId(): string; getEntry(id: string): Entry | undefined; getBranch(): Entry[] };
+type Session = { getSessionId(): string; getEntry(id: string): Entry | undefined; getBranch(): Entry[]; getHeader(): unknown };
 type Context = {
   sessionManager: Session;
   hasUI: boolean;
@@ -21,7 +22,7 @@ type AppView = { url: string; server: string; tool: string; close(): Promise<voi
 type AppHostRequest = { open?: (view: AppView) => (() => void) | undefined };
 type Pi = {
   events?: { on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void };
-  on(name: 'session_start' | 'session_tree', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
+  on(name: 'session_start' | 'session_tree' | 'session_compact', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
   on(name: 'session_shutdown', handler: (event: { reason: string }) => void | Promise<void>): void;
   on(name: 'turn_end', handler: (event: Turn) => { entries: unknown[] } | undefined): void;
   registerMarkdownTransformer(transform: (markdown: string, info: { messageId?: string; isStreaming: boolean }) => string, options: { messageTypes: string[] }): void;
@@ -32,7 +33,7 @@ const card = 'workspace-response-link';
 const title = 'Open in Workspace';
 const buttonLabel = `[ ${title} ]`;
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length <= 128 && value.length > 0 && !/[^a-zA-Z0-9_.-]/.test(value);
-const url = (sessionId: string, entryId: string) => `workspace-pi://response/${sessionId}/${entryId}`;
+const url = (sessionId: string, entryId: string) => `workspace://pi/response/${sessionId}/${entryId}`;
 const blocks = (message: Message) => Array.isArray(message.content) ? message.content.flatMap((block) => block.type === 'text' && typeof block.text === 'string' && block.text.trim() ? [block.text] : []) : [];
 
 export function appendToDraft(draft: string, text: string): string {
@@ -47,6 +48,7 @@ export default function installResponsePreview(pi: Pi): void {
   let insertDraft: ((text: string, append: boolean) => boolean) | undefined;
   let listening = false;
   let linked = new Set<string>();
+  let historySessionId: string | null = null;
   const apps = new Map<string, AppView>();
   pi.events?.on('workspace:mcp-apps:host:v1', (request) => {
     if (!listening || !session || request.open) return;
@@ -58,8 +60,11 @@ export default function installResponsePreview(pi: Pi): void {
     };
   });
 
-  function updateLinks() {
-    linked = new Set(session?.getBranch().flatMap((entry) => entry.type === 'custom' && entry.customType === card && validId(entry.data?.entryId) ? [entry.data.entryId] : []));
+  function updateBranch() {
+    const branch = session?.getBranch() ?? [];
+    linked = new Set(branch.flatMap((entry) => entry.type === 'custom' && entry.customType === card && validId(entry.data?.entryId) ? [entry.data.entryId] : []));
+    const id = session?.getSessionId();
+    historySessionId = validId(id) && branch.some(({ type }) => type === 'compaction') ? id : null;
   }
 
   function link(entryId: string): string | undefined {
@@ -80,7 +85,24 @@ export default function installResponsePreview(pi: Pi): void {
       try {
         const request = JSON.parse(input);
         if (request?.command === 'list-mcp-apps') {
-          socket.end(JSON.stringify({ apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
+          socket.end(JSON.stringify({ historySessionId, apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
+          return;
+        }
+        if (request?.command === 'snapshot-history') {
+          const current = session;
+          const header = current?.getHeader();
+          const branch = current && request.sessionId === current.getSessionId() ? current.getBranch() : [];
+          if (!header || !branch.some(({ type }) => type === 'compaction') || typeof request.destination !== 'string') {
+            socket.end('{"error":"history-unavailable"}');
+            return;
+          }
+          // The on-disk last entry may be on a different branch after /tree navigation.
+          const snapshot = [header, ...branch].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+          socket.setTimeout(15_000);
+          void writeFile(request.destination, snapshot, { flag: 'wx', mode: 0o600 }).then(
+            () => socket.end('{"saved":true}'),
+            () => socket.end('{"error":"snapshot-failed"}'),
+          );
           return;
         }
         if (request?.command === 'close-mcp-app') {
@@ -91,11 +113,15 @@ export default function installResponsePreview(pi: Pi): void {
           );
           return;
         }
-        if (request?.command === 'insert-draft' || request?.command === 'append-draft') {
+        if (request?.command === 'insert-draft' || request?.command === 'append-draft' || request?.command === 'append-history-draft') {
+          if (request.command === 'append-history-draft' && (!session || request.sessionId !== session.getSessionId())) {
+            socket.end('{"error":"history-unavailable"}');
+            return;
+          }
           const text: unknown = request.text;
           const valid = typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= 48 * 1024 && !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text);
           if (!valid) socket.end('{"error":"invalid-text"}');
-          else socket.end(JSON.stringify(insertDraft?.(text, request.command === 'append-draft') ? { inserted: true } : { error: 'draft-unavailable' }));
+          else socket.end(JSON.stringify(insertDraft?.(text, request.command !== 'insert-draft') ? { inserted: true } : { error: 'draft-unavailable' }));
           return;
         }
         const entry = session && request?.sessionId === session.getSessionId() && validId(request.entryId) ? session.getEntry(request.entryId) : null;
@@ -122,7 +148,7 @@ export default function installResponsePreview(pi: Pi): void {
         return ctx.ui.getEditorText() !== before;
       } catch { return false; }
     };
-    updateLinks();
+    updateBranch();
     await new Promise<void>((resolve) => {
       server.once('error', resolve);
       server.listen(socketPath, () => { server.off('error', resolve); listening = true; resolve(); });
@@ -130,6 +156,7 @@ export default function installResponsePreview(pi: Pi): void {
   });
   pi.on('session_shutdown', async ({ reason }) => {
     session = undefined;
+    historySessionId = null;
     insertDraft = undefined;
     await Promise.allSettled(Array.from(apps.values(), (app) => app.close()));
     apps.clear();
@@ -140,7 +167,8 @@ export default function installResponsePreview(pi: Pi): void {
       try { rmdirSync(dirname(socketPath)); } catch { /* The directory may already have been removed. */ }
     }
   });
-  pi.on('session_tree', updateLinks);
+  pi.on('session_tree', updateBranch);
+  pi.on('session_compact', updateBranch);
 
   pi.registerMarkdownTransformer((markdown, { messageId, isStreaming }) => {
     // Older conversations have no stored card. Decorate their transcript on read, without migrating it.

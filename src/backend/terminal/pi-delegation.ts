@@ -3,7 +3,7 @@ import { lstat, mkdtemp, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 type Message = { role: string; stopReason?: string; content?: string | { type: string; text?: string }[] };
@@ -34,7 +34,7 @@ const peerInstructionType = 'workspace-peer-request';
 const peerResultType = 'workspace-peer-result';
 const peerTimeoutMs = 5 * 60_000;
 const taskSchema = { type: 'string', minLength: 1, maxLength: 16000, description: 'Self-contained request and its constraints' };
-const cwdSchema = { type: 'string', minLength: 1, maxLength: 4096, description: 'Spawn only: existing directory under this workspace’s tasks/ (for example tasks/my-subtask), absolute or relative to the lead Pi’s current directory. Omit to inherit that directory.' };
+const cwdSchema = { type: 'string', minLength: 1, maxLength: 4096, description: 'Spawn only: any existing local directory, absolute or relative to the lead Pi’s current directory. Omit to inherit that directory.' };
 const deliverySchema = { enum: ['followUp', 'steer'], description: 'Deliver the report after the sender finishes (default), or at the next safe tool boundary' };
 const terminalPattern = /^t[a-z0-9]{1,30}$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -114,19 +114,13 @@ function monitorChild(socketPath: string, terminal: string, jobId: string, onExi
   return () => { stopped = true; clearTimeout(retry); socket?.destroy(); };
 }
 
-export async function resolveChildCwd(current: string, requested: string | undefined, tasksDir: string | undefined): Promise<string> {
+export async function resolveChildCwd(current: string, requested?: string): Promise<string> {
   if (requested === undefined) return current;
   if (!requested.trim() || requested.length > cwdSchema.maxLength || /[\x00-\x1f\x7f]/.test(requested)) throw new Error('Provide a valid working directory.');
-  if (!tasksDir || !isAbsolute(tasksDir)) throw new Error('Open a new Workspace Pi terminal to spawn in a different directory.');
-  const root = await realpath(tasksDir).catch(() => undefined);
-  if (!root) throw new Error('This workspace’s tasks directory is unavailable.');
   const cwd = await realpath(resolve(current, requested)).catch(() => undefined);
-  if (!cwd) throw new Error('The requested working directory does not exist or is inaccessible.');
-  const subpath = relative(root, cwd);
-  if (!subpath || isAbsolute(subpath) || subpath === '..' || subpath.startsWith(`..${sep}`)) {
-    throw new Error('The working directory must be under this workspace’s tasks directory.');
-  }
-  if (!(await stat(cwd).catch(() => undefined))?.isDirectory()) throw new Error('The requested working directory is not a directory.');
+  const info = cwd && await stat(cwd).catch(() => undefined);
+  if (!cwd || !info) throw new Error('The requested working directory does not exist or is inaccessible.');
+  if (!info.isDirectory()) throw new Error('The requested working directory is not a directory.');
   return cwd;
 }
 
@@ -347,11 +341,12 @@ export default function workspaceDelegation(pi: Pi) {
   const hcSocket = process.env.HC_TERMINAL_SOCKET;
   const parent = process.env.HC_TERMINAL_ID;
   const taskKey = process.env.WORKSPACE_DELEGATION_TASK;
-  const tasksDir = process.env.WORKSPACE_DELEGATION_TASKS_DIR;
   const profile = process.env.WORKSPACE_DELEGATION_PROFILE;
   const executable = process.env.WORKSPACE_DELEGATION_PI;
   if (!hcSocket || !parent || !profile || !executable || !isAbsolute(executable)) return;
   const preview = process.env.WORKSPACE_PI_PREVIEW_SOCKET;
+  const notifyExtension = process.env.WORKSPACE_NOTIFY_EXTENSION;
+  const notifyLocator = process.env.WORKSPACE_NOTIFY_ENDPOINT;
   const inbox = preview && peerSocket(dirname(preview).split('/').pop());
   if (inbox && preview === join(dirname(inbox), 'pi.sock')) receivePeerRequests(pi, inbox, parent);
 
@@ -405,7 +400,7 @@ export default function workspaceDelegation(pi: Pi) {
   async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, delivery }: LaunchRequest, ctx: Context, signal?: AbortSignal): Promise<ToolResult> {
     if (!taskKey || !parent || !profile || !executable) throw new Error('Spawning a subagent requires a Workspace Pi in a task.');
     const argv = validatePiArgs(args ?? []);
-    const cwd = await resolveChildCwd(ctx.cwd, requested, tasksDir);
+    const cwd = await resolveChildCwd(ctx.cwd, requested);
     if (closed || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
     const current = mailbox ??= createMailbox();
     let endpoint;
@@ -413,6 +408,7 @@ export default function workspaceDelegation(pi: Pi) {
     catch (error) { if (mailbox === current) mailbox = undefined; throw error; }
     if (current !== mailbox || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
     const id = randomUUID();
+    const notifyToken = notifyExtension && notifyLocator ? randomUUID() : undefined;
     const job: Job = { name, endpoint: childSocket(endpoint.socket, id), pending: { id, delivery: delivery ?? 'followUp' } };
     jobs.set(id, job);
     try {
@@ -421,9 +417,12 @@ export default function workspaceDelegation(pi: Pi) {
         name: `sub-${id.slice(0, 23)}`,
         labels: { 'workspace-app-delegation': id, 'workspace-app-subagent-task': taskKey, 'workspace-app-subagent-profile': profile, 'workspace-app-subagent-name': name, 'workspace-app-subagent-parent': parent,
           ...(requested !== undefined && { 'workspace-app-subagent-cwd': cwd }),
+          // The standalone Pi extension and the backend agree on this launch label.
+          ...(notifyToken && { 'workspace-app-notify-token': notifyToken }),
         },
-        env: { PI_IMAGE_PROTOCOL: 'kitty', WORKSPACE_DELEGATION_ID: id, WORKSPACE_DELEGATION_REPLY: endpoint.socket },
-        argv: [executable, ...argv, '-e', fileURLToPath(import.meta.url), '--', `${taskMarker(id)}${task}\n\nWork within this assignment. Do not delegate further. Give your final result in this conversation; it is forwarded automatically.`],
+        env: { PI_IMAGE_PROTOCOL: 'kitty', WORKSPACE_DELEGATION_ID: id, WORKSPACE_DELEGATION_REPLY: endpoint.socket,
+          ...(notifyToken && { WORKSPACE_NOTIFY_ENDPOINT: notifyLocator, WORKSPACE_NOTIFY_TOKEN: notifyToken }) },
+        argv: [executable, ...argv, '-e', fileURLToPath(import.meta.url), ...(notifyExtension && notifyToken ? ['-e', notifyExtension] : []), '--', `${taskMarker(id)}${task}\n\nWork within this assignment. Do not delegate further. Give your final result in this conversation; it is forwarded automatically.`],
       });
       if (typeof result.address !== 'string' || !terminalPattern.test(result.address)) throw new Error('Herdr did not return a local terminal address.');
       const terminal = job.terminal = result.address;

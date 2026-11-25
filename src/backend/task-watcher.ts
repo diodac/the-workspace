@@ -1,7 +1,7 @@
 import { watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isTaskId } from './workspace-cli';
+import { isTaskId } from '../shared/workspace-links';
 
 async function statIfPresent(path: string) {
   try { return await lstat(path); }

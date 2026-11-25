@@ -1,4 +1,5 @@
 import { jiraLinks } from '../shared/jira-links';
+import { isTaskId } from '../shared/workspace-links';
 import { execFile } from 'node:child_process';
 import { realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,8 +15,6 @@ export interface WorkspaceReader {
 
 const run = promisify(execFile);
 const cliDirectory = '.agents/skills/the-workspace/scripts';
-const taskId = /^[a-z0-9][a-z0-9._-]*$/;
-export const isTaskId = (name: string) => taskId.test(name) && !name.includes('..');
 
 function asRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

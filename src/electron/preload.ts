@@ -8,6 +8,25 @@ function deliverTaskChange(_event: unknown, change: TasksChanged) {
 }
 
 const api: DesktopApi = {
+  getInbox: root => ipcRenderer.invoke(channels.inbox, root),
+  addInboxItem: (root, draft) => ipcRenderer.invoke(channels.inboxAdd, root, draft),
+  editInboxItem: (root, edit) => ipcRenderer.invoke(channels.inboxEdit, root, edit),
+  changeInbox: (root, change) => ipcRenderer.invoke(channels.inboxChange, root, change),
+  moveInboxToEnd: (root, ref) => ipcRenderer.invoke(channels.inboxMoveToEnd, root, ref),
+  openInboxItem: (root, ref) => ipcRenderer.invoke(channels.inboxOpen, root, ref),
+  onInboxChanged: listener => {
+    const changed = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
+    ipcRenderer.on(channels.inboxChanged, changed);
+    return () => { ipcRenderer.removeListener(channels.inboxChanged, changed); };
+  },
+  getPiAlerts: root => ipcRenderer.invoke(channels.piAlerts, root),
+  markPiAlertsRead: root => ipcRenderer.invoke(channels.piAlertsRead, root),
+  openPiAlert: (root, id) => ipcRenderer.invoke(channels.openPiAlert, root, id),
+  onPiAlertsChanged: (listener) => {
+    const changed = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
+    ipcRenderer.on(channels.piAlertsChanged, changed);
+    return () => { ipcRenderer.removeListener(channels.piAlertsChanged, changed); };
+  },
   getBackendStatus: () => ipcRenderer.invoke(channels.backendStatus),
   chooseWorkspace: () => ipcRenderer.invoke(channels.chooseWorkspace),
   restoreWorkspace: () => ipcRenderer.invoke(channels.restoreWorkspace),
@@ -22,6 +41,8 @@ const api: DesktopApi = {
       if (!taskListeners.size) ipcRenderer.removeListener(channels.tasksChanged, deliverTaskChange);
     };
   },
+  gitChanges: (root, task) => ipcRenderer.invoke(channels.gitChanges, root, task),
+  gitPatch: (root, task, request) => ipcRenderer.invoke(channels.gitPatch, root, task, request),
   listFiles: (root, task, path) => ipcRenderer.invoke(channels.listFiles, root, task, path),
   readFile: (root, path) => ipcRenderer.invoke(channels.readFile, root, path),
   getFileVersion: (root, path) => ipcRenderer.invoke(channels.fileVersion, root, path),
@@ -32,6 +53,12 @@ const api: DesktopApi = {
     ipcRenderer.on(channels.openSettings, open);
     return () => { ipcRenderer.removeListener(channels.openSettings, open); };
   },
+  onApplicationMenuCommand: (listener) => {
+    const run = (_event: unknown, command: Parameters<typeof listener>[0]) => listener(command);
+    ipcRenderer.on(channels.applicationMenuCommand, run);
+    return () => { ipcRenderer.removeListener(channels.applicationMenuCommand, run); };
+  },
+  updateApplicationMenu: (state) => ipcRenderer.invoke(channels.applicationMenuState, state),
   getJiraSettings: () => ipcRenderer.invoke(channels.jiraSettings),
   saveJiraSettings: credentials => ipcRenderer.invoke(channels.jiraSaveSettings, credentials),
   removeJiraSettings: () => ipcRenderer.invoke(channels.jiraRemoveSettings),
@@ -43,7 +70,18 @@ const api: DesktopApi = {
     return () => { ipcRenderer.removeListener(channels.jiraSyncUpdate, changed); };
   },
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
-  attachTerminal: (root, context, target, size) => ipcRenderer.invoke(channels.attachTerminal, root, context, target, size),
+  browserCommand: (scope, command) => ipcRenderer.invoke(channels.browserCommand, scope, command),
+  onBrowserChanged: (listener) => {
+    const changed = (_event: unknown, state: Parameters<typeof listener>[0]) => listener(state);
+    ipcRenderer.on(channels.browserChanged, changed);
+    return () => { ipcRenderer.removeListener(channels.browserChanged, changed); };
+  },
+  onBrowserOpenRequest: (listener) => {
+    const open = (_event: unknown, request: Parameters<typeof listener>[0]) => listener(request);
+    ipcRenderer.on(channels.browserOpenRequest, open);
+    return () => { ipcRenderer.removeListener(channels.browserOpenRequest, open); };
+  },
+  attachTerminal: (root, context, target, size, colors) => ipcRenderer.invoke(channels.attachTerminal, root, context, target, size, colors),
   listSubagents: (root, task) => ipcRenderer.invoke(channels.subagents, root, task),
   onSubagentsChanged: (listener) => {
     const changed = () => listener();
@@ -53,11 +91,15 @@ const api: DesktopApi = {
   readTerminal: (id) => ipcRenderer.invoke(channels.readTerminal, id),
   previewPiResponse: (id, href) => ipcRenderer.invoke(channels.previewPiResponse, id, href),
   getPiViewState: (id) => ipcRenderer.invoke(channels.getPiViewState, id),
+  openPiHistory: (id, sessionId) => ipcRenderer.invoke(channels.openPiHistory, id, sessionId),
+  readPiHistory: (ref) => ipcRenderer.invoke(channels.readPiHistory, ref),
+  appendPiHistoryDraft: (ref, text) => ipcRenderer.invoke(channels.appendPiHistoryDraft, ref, text),
   closePiMcpApp: (attachment, id) => ipcRenderer.invoke(channels.closePiMcpApp, attachment, id),
   insertPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.insertPiDraft, root, taskId, text, target),
   appendPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.appendPiDraft, root, taskId, text, target),
   writeTerminal: (id, text) => ipcRenderer.invoke(channels.writeTerminal, id, text),
   resizeTerminal: (id, size) => ipcRenderer.invoke(channels.resizeTerminal, id, size),
+  updateTerminalColors: (id, colors) => ipcRenderer.invoke(channels.updateTerminalColors, id, colors),
   detachTerminal: (id) => ipcRenderer.invoke(channels.detachTerminal, id),
   endTerminal: (id) => ipcRenderer.invoke(channels.endTerminal, id),
   getRepositoryStatus: (root) => ipcRenderer.invoke(channels.repositoryStatus, root),

@@ -46,7 +46,7 @@ test('only the active workspace observes sessions, without ending them during a 
         async end() { assert.fail('Switching or detaching must not end live terminals'); },
         async setLabels() { assert.fail('Existing keys and labels must be preserved'); },
         async attach(address) {
-          return { next: async () => ({ closed: 'fixture' }), write() {}, resize() {}, close: () => stops.push(`view:${address}`) };
+          return { next: async () => ({ closed: 'fixture' }), write() {}, resize() {}, updateColors() {}, close: () => stops.push(`view:${address}`) };
         },
         close() {},
       };
@@ -91,7 +91,7 @@ test('only the active workspace observes sessions, without ending them during a 
     server.activateWorkspace(a);
     assert.deepEqual(server.getAgentActivity(b), []);
     await watchedA.promise;
-    const id = await server.terminal.attach({ root: a, context: { kind: 'task', id: task.id }, target: { kind: 'terminal', key: terminalKey, program: 'pi' }, size: { cols: 80, rows: 24 } });
+    const id = await server.terminal.attach({ root: a, context: { kind: 'task', id: task.id }, target: { kind: 'terminal', key: terminalKey, program: 'pi' }, size: { cols: 80, rows: 24 }, colors: { foreground: '#0a0a0a', background: '#ffffff', cursor: '#0a0a0a' } });
     assert.deepEqual(server.getAgentProcesses(a), [
       { pid: 42, address: 'ta', context: { kind: 'task', id: task.id }, state: 'idle', attached: true },
     ]);

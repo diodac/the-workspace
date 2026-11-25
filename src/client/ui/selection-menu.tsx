@@ -30,11 +30,16 @@ export function SelectionMenu({ anchor, viewport, onDismiss, children }: {
     const resize = new ResizeObserver(place);
     resize.observe(area);
     resize.observe(overlay);
+    function openPopup() {
+      const id = overlay?.querySelector('[aria-expanded="true"][aria-controls]')?.getAttribute('aria-controls');
+      return id ? document.getElementById(id) : null;
+    }
     function pointerDown(event: PointerEvent) {
-      if (event.target instanceof Node && !overlay?.contains(event.target)) onDismiss();
+      // A portalled recipient picker belongs to the selection even outside its DOM subtree.
+      if (event.target instanceof Node && !overlay?.contains(event.target) && !openPopup()?.contains(event.target)) onDismiss();
     }
     function keyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') onDismiss();
+      if (event.key === 'Escape' && !event.defaultPrevented && !openPopup()) onDismiss();
     }
     document.addEventListener('pointerdown', pointerDown);
     document.addEventListener('keydown', keyDown);

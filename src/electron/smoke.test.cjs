@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { createServer: createHttpServer } = require('node:http');
 const { mkdir, mkdtemp, readFile, realpath, rename: movePath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -36,6 +37,23 @@ async function launchDesktop(profile, env) {
   }
 }
 
+async function applicationMenuItem(desktop, id, { click = false, checked } = {}) {
+  const deadline = Date.now() + 6000;
+  do {
+    const item = await desktop.evaluate(({ Menu, BrowserWindow }, { id, click, checked }) => {
+      const item = Menu.getApplicationMenu().getMenuItemById(id);
+      if (!item?.enabled || (checked !== undefined && item.checked !== checked)) return null;
+      const state = { label: item.label, type: item.type, accelerator: item.accelerator, checked: item.checked };
+      if (click) item.click({}, BrowserWindow.getAllWindows()[0], {});
+      return state;
+    }, { id, click, checked });
+    if (item) return item;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  } while (Date.now() < deadline);
+  throw new Error(`Application menu item ${id} did not reach the expected state.`);
+}
+
+const openWorkspaceFromMenu = (desktop) => applicationMenuItem(desktop, 'open-workspace', { click: true });
 const copyPiReferenceLabel = 'Copy Pi Session Reference';
 
 async function copyPiReference(desktop, tab, expected, open = () => tab.click({ button: 'right' })) {
@@ -118,6 +136,186 @@ async function createFixture(root) {
   `);
 }
 
+test('Git changes opens a task worktree patch without opening its repository', { timeout: 20_000 }, async () => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-git-view-')));
+  const root = path.join(scratch, 'workspace');
+  let desktop;
+  try {
+    await createFixture(root);
+    const cwd = path.join(root, 'tasks/first/worktrees/review/sample');
+    await mkdir(cwd, { recursive: true });
+    await exec('git', ['init', '-q'], { cwd });
+    const context = 'import a\nimport b\nimport c\n';
+    await writeFile(path.join(cwd, 'hello.txt'), context + 'Original line\n');
+    await exec('git', ['add', 'hello.txt'], { cwd });
+    await exec('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base'], { cwd });
+    await writeFile(path.join(cwd, 'hello.txt'), context + 'Only in this checkout\n');
+    desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+    await desktop.evaluate(({ dialog }, root) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] }); }, root);
+    const page = await desktop.firstWindow();
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    await page.getByRole('button', { name: 'Split side by side' }).click();
+    await page.getByRole('button', { name: 'View Git changes' }).click();
+    const piZone = page.getByRole('region', { name: 'Zone', exact: true }).first();
+    await piZone.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
+    const piTabs = piZone.getByRole('tab', { name: 'first', exact: true });
+    assert.equal(await piTabs.count(), 2);
+    const targets = await piTabs.evaluateAll(tabs => tabs.map(tab => tab.getAttribute('aria-controls').split('-module-').at(-1)));
+    const toolbar = page.getByRole('toolbar', { name: 'Git changes' });
+    await toolbar.getByRole('combobox', { name: 'Checkout' }).waitFor();
+    for (const name of ['Text view', 'Refresh', 'Review notes (0)']) await toolbar.getByRole('button', { name, exact: true }).waitFor();
+    const viewer = page.frameLocator('iframe[title="Isolated Git review"]');
+    await viewer.getByRole('treeitem', { name: 'hello.txt', exact: true }).click({ timeout: 6000 });
+    await viewer.getByText(/Only in this checkout/).first().waitFor({ timeout: 6000 });
+    const divider = viewer.getByRole('separator', { name: 'File sidebar width' });
+    const sidebar = viewer.getByRole('navigation', { name: 'Changed files' });
+    const initialWidth = (await sidebar.boundingBox()).width;
+    const handle = await divider.boundingBox();
+    await page.mouse.move(handle.x + 3, handle.y + 35); await page.mouse.down();
+    await page.mouse.move(handle.x - 29, handle.y + 35, { steps: 8 }); await page.mouse.up();
+    assert.equal((await sidebar.boundingBox()).width, initialWidth - 32);
+    await divider.press('ArrowRight');
+    assert.equal((await sidebar.boundingBox()).width, initialWidth - 16);
+    await divider.dblclick();
+    assert.equal((await sidebar.boundingBox()).width, initialWidth);
+    const startRow = viewer.locator('[data-line="1"][data-line-type="context"]');
+    const endRow = viewer.locator('[data-line="4"][data-line-type="change-deletion"]');
+    const from = await startRow.boundingBox(), to = await endRow.boundingBox();
+    await page.mouse.move(from.x + 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 18, to.y + to.height / 2, { steps: 12 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: 'Comment on selection' }).click({ timeout: 4000 });
+    assert.match(await page.locator('form blockquote').innerText(), /import b\nimport c/);
+    const editor = page.getByRole('textbox', { name: 'Review comment' });
+    await editor.fill('Discard only this note');
+    await editor.press('Escape');
+    await editor.waitFor({ state: 'hidden' });
+    await toolbar.getByRole('button', { name: 'Review notes (0)' }).click();
+    for (const [label, style] of [['Split', 'split'], ['Stacked', 'single'], ['Split', 'split']]) {
+      const button = toolbar.getByRole('button', { name: label, exact: true });
+      await button.click();
+      await viewer.locator(`pre[data-diff-type="${style}"]`).waitFor({ timeout: 4000 });
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    }
+    const security = await viewer.locator('body').evaluate(async () => {
+      let parentIsolated = false;
+      try { void parent.document; } catch { parentIsolated = true; }
+      const directive = new Promise(resolve => document.addEventListener('securitypolicyviolation', e => resolve(e.effectiveDirective), { once: true }));
+      await fetch('https://example.invalid/probe').catch(() => {});
+      const fetchBlocked = await directive === 'connect-src';
+      return [typeof window.workspace, typeof window.require, parentIsolated, fetchBlocked, !!document.querySelector('diffs-container')];
+    });
+    assert.deepEqual(security, ['undefined', 'undefined', true, true, true]);
+    await desktop.evaluate(({ ipcMain }) => {
+      globalThis.gitDrafts = [];
+      ipcMain.removeHandler('pi:append-draft');
+      ipcMain.handle('pi:append-draft', (_, root, task, text, target) => { globalThis.gitDrafts.push({ task, text, target }); });
+      ipcMain.removeHandler('pi:insert-draft');
+      ipcMain.handle('pi:insert-draft', (_, root, task, text, target) => { globalThis.gitDrafts.push({ task, text, target }); });
+    });
+    async function selectWords(locator) {
+      await locator.evaluate(el => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const start = node.textContent.indexOf('checkout');
+          if (start < 0) continue;
+          const range = document.createRange(); range.setStart(node, start); range.setEnd(node, start + 8);
+          const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+          el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, composed: true })); return;
+        }
+        throw new Error('Missing fixture text');
+      });
+    }
+    await selectWords(viewer.locator('[data-line][data-line-type="change-addition"]').first());
+    await page.getByRole('button', { name: 'Comment on selection' }).click({ timeout: 4000 });
+    await editor.fill('Check this change');
+    await editor.press('Shift+Enter');
+    await editor.pressSequentially('Second line');
+    assert.equal(await editor.inputValue(), 'Check this change\nSecond line');
+    await editor.press('Enter');
+    await editor.waitFor({ state: 'hidden' });
+    const notes = page.getByRole('list', { name: 'Task review notes' });
+    await notes.getByText('checkout', { exact: true }).waitFor();
+    assert.equal(await notes.getByRole('listitem').count(), 1);
+    const actionBox = await page.getByRole('button', { name: 'Add review to Pi draft' }).boundingBox();
+    assert.ok(actionBox.y + actionBox.height <= (await notes.boundingBox()).y);
+    await notes.getByText('worktrees/review/sample/hello.txt [working tree]:new 4', { exact: true }).waitFor();
+    const choose = page.getByRole('dialog', { name: 'Choose Pi draft' });
+    await page.getByRole('button', { name: 'Add review to Pi draft' }).click();
+    await choose.waitFor();
+    await page.keyboard.press('Escape');
+    await choose.waitFor({ state: 'hidden' });
+    assert.deepEqual(await desktop.evaluate(() => globalThis.gitDrafts), []);
+    await page.getByRole('button', { name: 'Add review to Pi draft' }).click();
+    await choose.getByRole('button', { name: `first · ${targets[1].slice(0, 8)}` }).click();
+    await page.getByText(/^Review added to first/).waitFor();
+    await page.getByRole('button', { name: 'Text view' }).click();
+    await toolbar.getByRole('button', { name: 'Tree view' }).waitFor();
+    await toolbar.getByRole('button', { name: 'Review notes (1)' }).waitFor();
+    await page.getByRole('button', { name: /hello\.txt/ }).click();
+    await page.getByText(/\+Only in this checkout/).first().waitFor();
+    await selectWords(page.locator('article pre').filter({ hasText: 'Only in this checkout' }));
+    await page.getByRole('button', { name: 'Add selection to Pi draft' }).click();
+    const recipient = choose.getByRole('button', { name: `first · ${targets[0].slice(0, 8)}` });
+    await recipient.hover();
+    await piZone.locator('[role=tab][data-referenced=true]').waitFor();
+    assert.equal(await piTabs.first().getAttribute('data-referenced'), 'true');
+    await recipient.click();
+    await page.getByText(/^Selection added to first/).waitFor();
+    const [batch, draft] = await desktop.evaluate(() => globalThis.gitDrafts);
+    assert.deepEqual(batch.target, { kind: 'terminal', key: targets[1] });
+    assert.match(batch.text, /Check this change\nSecond line/);
+    assert.deepEqual(draft.target, { kind: 'terminal', key: targets[0] });
+    assert.equal(draft.task, 'first');
+    assert.deepEqual(JSON.parse(draft.text.slice('[Text note]\n'.length)), { source: 'worktrees/review/sample/hello.txt [working tree]:new 4', quote: 'checkout' });
+  } finally { await desktop?.close(); await rm(scratch, { recursive: true, force: true }); }
+});
+
+test('Ctrl+click adds a zone on the opposite side on both axes', { timeout: 15_000 }, async () => {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'workspace-split-'));
+  const root = path.join(scratch, 'workspace');
+  let desktop;
+  try {
+    await createFixture(root);
+    desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+    await desktop.evaluate(({ dialog }, root) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6000);
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const zones = page.getByRole('region', { name: 'Zone', exact: true });
+    const sourceId = await zones.first().getAttribute('data-zone-id');
+    const source = zones.and(page.locator(`[data-zone-id="${sourceId}"]`));
+    const empty = zones.filter({ has: page.getByRole('heading', { name: 'Empty zone', exact: true }) });
+
+    await source.getByRole('button', { name: 'Split side by side' }).click({ button: 'right', modifiers: ['Control'] });
+    assert.equal(await zones.count(), 1, 'Ctrl+right-click does not split a zone');
+
+    for (const [name, axis] of [['Split side by side', 'x'], ['Split top and bottom', 'y']]) {
+      const split = source.getByRole('button', { name, exact: true });
+      for (const reverse of [false, true]) {
+        await split.click({ modifiers: reverse ? ['Control'] : [] });
+        await empty.waitFor();
+        assert.equal(await zones.count(), 2);
+        const a = await empty.boundingBox();
+        const b = await source.boundingBox();
+        assert.ok(reverse ? a[axis] < b[axis] : a[axis] > b[axis], `${name} with Ctrl ${reverse ? 'held' : 'released'}`);
+        await empty.getByRole('button', { name: 'Close zone' }).click();
+        await empty.waitFor({ state: 'detached' });
+      }
+    }
+  } finally {
+    await desktop?.close();
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
 test('active task cards, open briefings and selected file previews follow disk edits', { timeout: 25_000 }, async () => {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-live-files-')));
   const root = path.join(scratch, 'workspace');
@@ -127,6 +325,10 @@ test('active task cards, open briefings and selected file previews follow disk e
     await createFixture(root);
     await writeFile(path.join(taskDir, 'first.md'), '# Before briefing\n\nInitial content.');
     await writeFile(path.join(taskDir, 'note.md'), '# Before file');
+    const late = path.join(taskDir, 'tasks/late-child');
+    const catalogMarker = path.join(root, '.the-workspace/include-late-child');
+    await mkdir(late, { recursive: true });
+    await writeFile(path.join(late, 'late-child.md'), '# Late child');
     await writeFile(path.join(root, '.agents/skills/the-workspace/scripts/task.mjs'), `
       import { join, resolve } from 'node:path';
       import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -140,7 +342,8 @@ test('active task cards, open briefings and selected file previews follow disk e
           return [{ id, path, markdown, title, archived: false, error: null }, ...load(join(path, 'tasks'))];
         });
       }
-      const tasks = load(resolve('../../../../tasks'));
+      const includeLateChild = existsSync(${JSON.stringify(catalogMarker)});
+      const tasks = load(resolve('../../../../tasks')).filter(task => includeLateChild || task.id !== 'late-child');
       console.log(JSON.stringify(process.argv[2] === 'list' ? { tasks } : tasks.find(task => task.id === process.argv[3])));
     `);
     desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
@@ -149,7 +352,7 @@ test('active task cards, open briefings and selected file previews follow disk e
     }, root);
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6000);
-    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await openWorkspaceFromMenu(desktop);
     await assert.rejects(page.evaluate(() => window.workspace.listTasks('/other')), /Invalid workspace selection/);
     const cards = page.getByRole('list', { name: 'Workspace tasks' });
     await cards.getByRole('button', { name: /^Before briefing/ }).click();
@@ -158,9 +361,20 @@ test('active task cards, open briefings and selected file previews follow disk e
     await zones.nth(1).getByRole('button', { name: 'Add Briefing' }).click();
     await page.getByRole('heading', { name: 'Before briefing' }).waitFor();
     await zones.nth(1).getByRole('button', { name: 'Split top and bottom' }).click();
-    await zones.nth(2).getByRole('button', { name: 'Browse files' }).click();
-    await zones.nth(2).getByRole('button', { name: 'note.md', exact: true }).click();
+    const files = zones.nth(2);
+    await files.getByRole('button', { name: 'Browse files' }).click();
+    const entries = files.getByRole('group', { name: 'Directory entries' });
+    const note = entries.getByRole('button', { name: 'note.md', exact: true });
+    await note.click();
     await page.getByRole('heading', { name: 'Before file' }).waitFor();
+
+    const preview = files.getByRole('article', { name: 'Markdown preview' });
+    const expandedWidth = (await preview.boundingBox()).width;
+    const hide = files.getByRole('button', { name: 'Hide file list', expanded: true });
+    await hide.click();
+    await entries.waitFor({ state: 'hidden' });
+    await page.getByRole('heading', { name: 'Before file' }).waitFor();
+    assert.ok((await preview.boundingBox()).width > expandedWidth);
 
     // Change only the briefing body, so a catalog title comparison cannot trigger the refresh.
     await writeFile(path.join(taskDir, '.briefing.tmp'), '# Before briefing\n\nChanged body.');
@@ -175,7 +389,13 @@ test('active task cards, open briefings and selected file previews follow disk e
     await page.getByRole('heading', { name: 'After file' }).waitFor();
     await rm(path.join(taskDir, 'note.md'));
     await zones.nth(2).getByRole('alert').filter({ hasText: 'ENOENT' }).waitFor();
-    await writeFile(path.join(taskDir, 'note.md'), '# Recreated file');
+    await writeFile(path.join(taskDir, 'note.md'), '# Recreated file\n\n[Open late child](workspace://task/late-child)');
+    await page.getByRole('heading', { name: 'Recreated file' }).waitFor();
+    const show = files.getByRole('button', { name: 'Show file list', expanded: false });
+    await show.press('Enter');
+    await note.waitFor();
+    await hide.waitFor();
+    assert.equal(await note.getAttribute('aria-current'), 'true');
     await page.getByRole('heading', { name: 'Recreated file' }).waitFor();
 
     await page.getByRole('tab', { name: 'The Workspace' }).click();
@@ -187,8 +407,13 @@ test('active task cards, open briefings and selected file previews follow disk e
     await rm(nested, { recursive: true });
     await child.waitFor({ state: 'detached' });
     await cards.getByRole('button', { name: /^After briefing/ }).waitFor();
+    assert.equal(await cards.getByRole('button', { name: /^Late child/ }).count(), 0);
     await page.getByRole('tab', { name: 'After briefing' }).click();
     await page.getByRole('heading', { name: 'Recreated file' }).waitFor();
+    // Make the task discoverable without a watcher event, so following the link must refresh the catalog.
+    await writeFile(catalogMarker, '');
+    await page.getByRole('link', { name: 'Open late child' }).click();
+    await page.getByRole('tab', { name: 'Late child', selected: true }).waitFor();
   } finally {
     await desktop?.close();
     await rm(scratch, { recursive: true, force: true });
@@ -214,42 +439,45 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['appendPiDraft', 'attachTerminal', 'chooseWorkspace', 'detachTerminal', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getJiraSettings', 'getJiraSyncStatus', 'getRepositoryStatus', 'getWorkspaceSettings', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'onAgentActivityChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openWebLink', 'previewPiResponse', 'readFile', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'showTabMenu', 'updateTag', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'changeInbox', 'chooseWorkspace', 'closePiMcpApp', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'showTabMenu', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
     await assert.rejects(page.evaluate(() => window.workspace.previewPiResponse('ignored', 'file:///etc/hosts')), /Invalid Pi response link/);
 
     const windowHandle = await desktop.browserWindow(page);
     const dashboard = page.getByRole('tab', { name: 'The Workspace' });
     const titleBar = page.locator('header').filter({ has: page.getByRole('tablist', { name: 'Workspace screens' }) });
-    const openWorkspace = page.getByRole('button', { name: 'Open Workspace' });
-    const theme = page.getByRole('combobox', { name: 'Theme' });
+    const changeTheme = async (theme) => {
+      assert.equal((await applicationMenuItem(desktop, `theme-${theme}`, { click: true })).type, 'radio');
+      await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme);
+    };
+    const togglePerformance = () => applicationMenuItem(desktop, 'show-performance', { click: true });
     const background = () => page.locator('#root > div').evaluate((element) => getComputedStyle(element).backgroundColor);
-    assert.equal(await theme.inputValue(), 'system');
+    await applicationMenuItem(desktop, 'theme-system', { checked: true });
     await page.emulateMedia({ colorScheme: 'dark' });
     assert.equal(await background(), 'oklch(0.145 0 0)');
-    await theme.selectOption('light');
+    await changeTheme('light');
     assert.equal(await background(), 'oklch(1 0 0)');
     await page.emulateMedia({ colorScheme: 'light' });
-    await theme.selectOption('dark');
+    await changeTheme('dark');
     assert.equal(await background(), 'oklch(0.145 0 0)');
+    assert.equal((await togglePerformance()).type, 'checkbox');
+    await page.waitForFunction(() => localStorage.getItem('ui:show-performance') === 'false');
     await page.reload();
-    assert.equal(await theme.inputValue(), 'dark');
-    await theme.selectOption('system');
+    await applicationMenuItem(desktop, 'theme-dark', { checked: true });
+    await applicationMenuItem(desktop, 'show-performance', { checked: false });
+    await changeTheme('system');
     assert.equal(await background(), 'oklch(1 0 0)');
     assert.equal(await dashboard.getAttribute('aria-selected'), 'true');
-    await openWorkspace.waitFor();
     const bar = await titleBar.boundingBox();
     const tab = await dashboard.boundingBox();
-    const open = await openWorkspace.boundingBox();
     assert.equal(bar.y, 0);
     assert.ok(tab.y >= 0 && tab.y + tab.height <= bar.height);
-    assert.ok(open.y >= bar.height);
     if (process.platform === 'darwin') {
       const { outer, content } = await windowHandle.evaluate((window) => ({ outer: window.getBounds(), content: window.getContentBounds() }));
       assert.equal(content.y, outer.y, 'Renderer should extend into the native title bar');
       assert.equal(tab.x - bar.x, 88, 'The native control group should have 14px of space on both sides');
     }
-    await openWorkspace.click();
+    assert.equal((await openWorkspaceFromMenu(desktop)).accelerator, 'CmdOrCtrl+O');
     const tasks = page.getByRole('list', { name: 'Workspace tasks' });
     const first = tasks.getByRole('button', { name: /^First task/ });
     await first.waitFor();
@@ -259,9 +487,12 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.equal(await page.getByText('Could not load tag styles:', { exact: false }).count(), 0);
     assert.deepEqual(await first.locator('[data-task-tag]').allTextContents(), ['needs-review', 'frontend']);
     const painted = await tag.evaluate((element) => getComputedStyle(element).backgroundColor);
-    await theme.selectOption('dark');
+    assert.equal(await page.getByRole('combobox', { name: 'Theme' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Open Workspace' }).count(), 0);
+    assert.equal(await page.getByRole('checkbox', { name: 'Show performance' }).count(), 0);
+    await changeTheme('dark');
     assert.notEqual(await tag.evaluate((element) => getComputedStyle(element).backgroundColor), painted);
-    await theme.selectOption('system');
+    await changeTheme('system');
     const footer = page.getByRole('contentinfo', { name: 'Application status' });
     const repositories = footer.getByRole('button', { name: 'Repositories', exact: true });
     await repositories.locator('svg[data-brand="git"]').waitFor();
@@ -270,6 +501,9 @@ test('the built app reads a workspace and keeps each task layout independent', {
     await page.getByRole('dialog', { name: 'Repository synchronization' }).getByText('No reference repositories.').waitFor();
     await page.keyboard.press('Escape');
     const performance = footer.getByRole('button', { name: 'Performance monitor' });
+    assert.equal(await performance.count(), 0);
+    await togglePerformance();
+    await applicationMenuItem(desktop, 'show-performance', { checked: true });
     await performance.getByText(/RAM App (?:\d+ MiB|\d+\.\d GiB) \| Pi 0 MiB$/).waitFor();
     await performance.click();
     const performanceDetails = page.getByRole('dialog', { name: 'Performance details' });
@@ -518,7 +752,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     const modulePicker = page.getByRole('dialog', { name: 'Add module' });
     await addModule.press('Enter');
     await modulePicker.waitFor();
-    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Open Pi terminal', 'Open Shell', 'Add Briefing', 'Browse files']);
+    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Open Pi terminal', 'Open Shell', 'Add Briefing', 'Browse files', 'Show Inbox', 'View Git changes', 'Open Browser']);
     await page.keyboard.press('Escape');
     await modulePicker.waitFor({ state: 'hidden' });
     await addModule.click();
@@ -639,7 +873,315 @@ test('the built app reads a workspace and keeps each task layout independent', {
     desktop = await launch();
     const missing = await desktop.firstWindow();
     await missing.getByRole('alert').filter({ hasText: 'Could not reopen the last workspace' }).waitFor();
-    assert.equal(await missing.getByRole('button', { name: 'Open Workspace' }).isEnabled(), true);
+    assert.equal((await applicationMenuItem(desktop, 'open-workspace')).label, 'Open Workspace…');
+  } finally {
+    try { await desktop?.close(); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  }
+});
+
+test('the pinned dashboard uses the shared zone layout and owns the Tasks module', { timeout: 20_000 }, async () => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-dashboard-')));
+  const root = path.join(scratch, 'workspace');
+  let desktop;
+  try {
+    await createFixture(root);
+    desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+    await desktop.evaluate(({ dialog }, fixture) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] }); }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6000);
+    await openWorkspaceFromMenu(desktop);
+
+    const screenTabs = page.getByRole('tablist', { name: 'Workspace screens' });
+    const dashboard = screenTabs.getByRole('tab', { name: 'The Workspace' });
+    const zones = page.getByRole('region', { name: 'Zone', exact: true });
+    const search = page.getByRole('searchbox', { name: 'Find tasks' });
+    await zones.getByRole('tab', { name: 'Tasks', selected: true }).waitFor();
+    assert.equal(await dashboard.getAttribute('draggable'), 'false');
+    assert.equal(await screenTabs.getByRole('button', { name: 'Close tab: The Workspace' }).count(), 0);
+    await dashboard.press('Delete');
+    assert.equal(await dashboard.getAttribute('aria-selected'), 'true');
+
+    await search.fill('first');
+    await zones.getByRole('button', { name: 'Split side by side' }).click();
+    await zones.first().getByRole('tab', { name: 'Tasks' }).dragTo(zones.last().getByRole('heading', { name: 'Empty zone' }));
+    await zones.last().getByRole('tab', { name: 'Tasks', selected: true }).waitFor();
+    assert.equal(await search.inputValue(), 'first');
+    await zones.first().getByRole('button', { name: 'Add module' }).click();
+    const picker = page.getByRole('dialog', { name: 'Add module' });
+    assert.deepEqual(await picker.getByRole('button').allTextContents(), ['Show Tasks', 'Show Inbox']);
+    await page.keyboard.press('Escape');
+
+    await search.press('Enter');
+    await screenTabs.getByRole('tab', { name: 'First task', selected: true }).waitFor();
+    await zones.getByRole('button', { name: 'Add module' }).click();
+    await picker.getByRole('button', { name: 'Browse files' }).waitFor();
+    assert.equal(await picker.getByRole('button', { name: 'Show Tasks' }).count(), 0);
+    await page.keyboard.press('Escape');
+    await screenTabs.getByRole('button', { name: 'New general tab' }).click();
+    const create = page.getByRole('dialog', { name: 'New general tab' });
+    await create.getByLabel('Tab name').fill('Notes');
+    await create.getByRole('button', { name: 'Create tab' }).click();
+    const localNote = path.join(root, 'general-notes.md');
+    await writeFile(localNote, '# General tab notes');
+    await zones.getByRole('button', { name: 'Add module' }).click();
+    await picker.getByRole('button', { name: 'Browse files' }).waitFor();
+    assert.equal(await picker.getByRole('button', { name: 'Show Tasks' }).count(), 0);
+    await picker.getByRole('button', { name: 'Browse files' }).click();
+    await zones.getByRole('button', { name: 'general-notes.md', exact: true }).click();
+    await zones.getByRole('heading', { name: 'General tab notes' }).waitFor();
+    await desktop.evaluate(({ dialog }, missing) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [missing] }); }, path.join(scratch, 'missing-workspace'));
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('alert').filter({ hasText: 'missing-workspace' }).waitFor();
+    assert.equal(await screenTabs.getByRole('tab', { name: 'Notes' }).getAttribute('aria-selected'), 'true');
+    await desktop.evaluate(({ dialog }) => { dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] }); });
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('alert').filter({ hasText: 'missing-workspace' }).waitFor({ state: 'hidden' });
+    await dashboard.click();
+    assert.equal(await search.inputValue(), 'first', 'Switching screens keeps the module mounted');
+    await zones.last().getByRole('button', { name: 'Maximize zone' }).click();
+    await page.reload();
+    await zones.getByRole('button', { name: 'Restore layout' }).click();
+    assert.equal(await zones.count(), 2);
+    await zones.last().getByRole('tab', { name: 'Tasks', selected: true }).waitFor();
+    assert.equal(await screenTabs.getByRole('tab').first().textContent(), 'The Workspace');
+    await writeFile(localNote, '# General tab notes from disk');
+    await screenTabs.getByRole('tab', { name: 'Notes', exact: true }).click();
+    await zones.getByRole('heading', { name: 'General tab notes from disk' }).waitFor();
+    await zones.getByRole('button', { name: 'Recent previews' }).click();
+    await page.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: /File\s+general-notes\.md/ }).waitFor();
+  } finally {
+    try { await desktop?.close(); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  }
+});
+
+async function assertTitlebarCount(button, expected, emptyButton) {
+  const count = button.locator('.titlebar-shortcut-count');
+  assert.equal(await count.textContent(), String(expected));
+  const iconBox = await button.locator('svg').boundingBox();
+  const countBox = await count.boundingBox();
+  assert.ok(iconBox.x + iconBox.width < countBox.x, 'The count sits to the right of the icon');
+  assert.equal(await count.evaluate(el => getComputedStyle(el).fontSize), '12px');
+  assert.equal((await button.boundingBox()).height, 28);
+  const appearance = el => {
+    const { backgroundColor, borderRadius, boxShadow, color, height } = getComputedStyle(el);
+    return { backgroundColor, borderRadius, boxShadow, color, height };
+  };
+  const page = button.page();
+  const initialTheme = await page.locator('html').getAttribute('data-theme');
+  const white = 'rgb(255, 255, 255)';
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    const idle = await button.evaluate(appearance);
+    if (theme === 'light') assert.equal(idle.backgroundColor, white);
+    else {
+      assert.notEqual(idle.backgroundColor, white, 'Dark mode does not use a white badge');
+      const titlebar = await page.locator('.window-titlebar').evaluate(appearance);
+      assert.notEqual(idle.backgroundColor, titlebar.backgroundColor, 'The badge stands out from the dark title bar');
+    }
+    await button.hover();
+    const hovered = await button.evaluate(appearance);
+    assert.equal(hovered.backgroundColor, idle.backgroundColor, `The ${theme} badge keeps its background on hover`);
+    assert.notEqual(hovered.boxShadow, idle.boxShadow, `Hover adds an inset border in ${theme} mode`);
+    if (emptyButton) {
+      await emptyButton.hover();
+      assert.deepEqual(await emptyButton.evaluate(appearance), hovered, `Hover uses the same style with or without a count in ${theme} mode`);
+    }
+    await page.mouse.move(0, 0);
+  }
+  await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, initialTheme);
+}
+
+test('Inbox cases are fast to add, open, snooze and finish across independently filtered views', { timeout: 30_000 }, async () => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-inbox-')));
+  const root = path.join(scratch, 'workspace');
+  const profile = path.join(scratch, 'profile');
+  const env = { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') };
+  let desktop;
+  try {
+    await createFixture(root);
+    desktop = await launchDesktop(profile, env);
+    await desktop.evaluate(({ dialog, shell }, root) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+      shell.openExternal = async href => { globalThis.inboxOpened = href; };
+    }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(5000);
+    await openWorkspaceFromMenu(desktop);
+    const shortcut = page.getByRole('button', { name: 'Open Inbox', exact: true });
+    const bell = page.getByRole('button', { name: 'Agent alerts', exact: true });
+    await shortcut.locator('svg.lucide-inbox').waitFor();
+    assert.equal(await shortcut.textContent(), '');
+    const background = el => getComputedStyle(el).backgroundColor;
+    const hovered = [];
+    for (const button of [shortcut, bell]) {
+      const idle = await button.evaluate(background);
+      await button.hover();
+      hovered.push(await button.evaluate(background));
+      assert.notEqual(hovered.at(-1), idle, 'The title-bar shortcut highlights on hover');
+    }
+    assert.equal(hovered[0], hovered[1], 'Inbox and bell share the same highlight');
+    await page.getByRole('button', { name: /^First task/ }).click();
+    await page.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('button', { name: 'Show Inbox' }).click();
+    const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
+    const add = inbox.getByRole('button', { name: 'Add', exact: true });
+    const form = page.getByRole('dialog', { name: 'Add case' });
+    const openForm = async () => { await add.click(); await form.waitFor(); };
+    const addCase = async (title, url) => {
+      await openForm();
+      const heading = form.getByRole('textbox', { name: 'Title', exact: true });
+      const link = form.getByRole('textbox', { name: 'Link (optional)', exact: true });
+      await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'title');
+      assert.ok((await heading.boundingBox()).y < (await link.boundingBox()).y, 'Title is above the optional link');
+      assert.ok((await form.boundingBox()).y >= (await add.boundingBox()).y, 'The form drops below the Add control');
+      await heading.fill(title);
+      if (url) await link.fill(url);
+      await form.getByRole('button', { name: 'Save', exact: true }).click();
+      await form.waitFor({ state: 'hidden' });
+      await inbox.getByRole('heading', { name: title }).waitFor();
+    };
+    await openForm();
+    await page.keyboard.press('Escape');
+    await form.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Add');
+    const pr = 'https://github.com/example/workspace/pull/42';
+    const slack = 'https://example.slack.com/archives/CHANNEL/p123';
+    await addCase('Review the onboarding changes', pr);
+    assert.equal(await inbox.getByRole('combobox', { name: 'Task filter' }).inputValue(), 'task');
+    await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('github');
+    await page.getByRole('button', { name: 'Open Inbox', exact: true }).click();
+    assert.equal(await inbox.getByRole('combobox', { name: 'Source filter' }).inputValue(), 'all');
+    const filters = await inbox.getByRole('group', { name: 'Inbox status' }).boundingBox();
+    const sourceFilter = await inbox.locator('.inbox-source-filter').boundingBox();
+    const filterGap = sourceFilter.x - filters.x - filters.width;
+    assert.ok(filterGap >= 0 && filterGap < 16, `Source filter is ${filterGap}px from status filters`);
+    assert.ok((await add.boundingBox()).x > sourceFilter.x + sourceFilter.width);
+    const chevron = await inbox.locator('.inbox-filter-chevron').boundingBox();
+    assert.ok(sourceFilter.x + sourceFilter.width - chevron.x - chevron.width >= 7, 'The chevron is inset from the right border');
+    await page.getByRole('tab', { name: 'Inbox', exact: true }).locator('.inbox-tab-icon').waitFor();
+    assert.equal(await inbox.getByRole('heading', { name: 'Inbox', exact: true }).count(), 0);
+    await addCase('Reply to the rollout question', slack);
+    await addCase('Confirm next week’s rollout checklist');
+    await shortcut.locator('[data-inbox-documents]').waitFor();
+    await assertTitlebarCount(shortcut, 3, bell);
+    const list = inbox.getByRole('list', { name: 'Cases' });
+    const prRow = list.getByRole('listitem').filter({ hasText: 'Review the onboarding changes' });
+    const slackRow = list.getByRole('listitem').filter({ hasText: 'Reply to the rollout question' });
+    const manualRow = list.getByRole('listitem').filter({ hasText: 'Confirm next week’s rollout checklist' });
+    assert.equal(await list.getByRole('listitem').count(), 3);
+    assert.equal(await manualRow.getByRole('button', { name: /^Open/ }).count(), 0);
+    const editManual = manualRow.getByRole('button', { name: 'Edit', exact: true });
+    const opacity = button => button.evaluate(el => getComputedStyle(el).opacity);
+    assert.equal(await opacity(editManual), '0');
+    await manualRow.hover();
+    assert.equal(await opacity(editManual), '1');
+    await editManual.click();
+    const editor = page.getByRole('dialog', { name: 'Edit case' });
+    const editorTitle = editor.getByRole('textbox', { name: 'Title' });
+    const editorLink = editor.getByRole('textbox', { name: 'Link (optional)' });
+    assert.equal(await editorTitle.inputValue(), 'Confirm next week’s rollout checklist');
+    await editorLink.fill('https://example.org/checklist');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await manualRow.getByRole('button', { name: 'Open link' }).waitFor();
+    await editor.waitFor({ state: 'hidden' });
+    await manualRow.hover();
+    await editManual.click();
+    assert.equal(await editorLink.inputValue(), 'https://example.org/checklist');
+    await editorLink.fill('');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await editor.waitFor({ state: 'hidden' });
+    await manualRow.getByRole('button', { name: 'Open link' }).waitFor({ state: 'detached' });
+    assert.equal(await list.getByRole('listitem').last().getByRole('button', { name: 'Move to end' }).count(), 0);
+    const moveManual = manualRow.getByRole('button', { name: 'Move to end' });
+    await moveManual.click();
+    await list.getByRole('listitem').last().getByRole('heading', { name: 'Confirm next week’s rollout checklist' }).waitFor();
+    await moveManual.waitFor({ state: 'detached' });
+    assert.equal(await list.getByRole('listitem').count(), 3);
+    assert.equal(await prRow.evaluate(el => getComputedStyle(el).borderTopWidth), '1px');
+    assert.equal(await list.getByText('Saved for follow-up').count(), 0);
+    const footer = prRow.getByRole('group', { name: 'Actions for Review the onboarding changes' });
+    const title = await prRow.getByRole('heading').boundingBox();
+    assert.ok((await footer.boundingBox()).y > title.y + title.height, 'Actions sit below the title');
+    assert.equal(await footer.evaluate(el => getComputedStyle(el).borderTopWidth), '1px');
+    assert.notEqual(await footer.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+    if (process.env.WORKSPACE_TEST_INBOX_SCREENSHOT) {
+      const screenshot = process.env.WORKSPACE_TEST_INBOX_SCREENSHOT;
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+      await page.screenshot({ path: `${screenshot}-light.png` });
+      await openForm();
+      await page.screenshot({ path: `${screenshot}-form.png` });
+      await page.keyboard.press('Escape');
+      await form.waitFor({ state: 'hidden' });
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+      await page.screenshot({ path: `${screenshot}-dark.png` });
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    }
+    await page.getByRole('button', { name: 'Split side by side' }).click();
+    assert.ok((await footer.boundingBox()).width >= (await prRow.boundingBox()).width - 2, 'The footer spans the narrow card');
+    assert.ok(await prRow.evaluate(el => [...el.querySelectorAll('button')].every(button => button.getBoundingClientRect().right <= el.getBoundingClientRect().right)), 'Actions stay inside a narrow zone');
+    await page.getByRole('button', { name: 'Close zone' }).click();
+    await prRow.getByRole('button', { name: 'Open PR' }).click();
+    assert.equal(await desktop.evaluate(() => globalThis.inboxOpened), pr);
+    assert.equal(await prRow.count(), 1, 'Opening the source is not completion');
+    await slackRow.getByRole('button', { name: /^Snooze:/ }).click();
+    const snoozeMenu = page.getByRole('dialog', { name: 'Snooze until' });
+    await snoozeMenu.waitFor();
+    assert.deepEqual(await snoozeMenu.getByRole('button').allTextContents(), [
+      'In 30 mins', 'In 1 hour', 'In 3 hours', 'Tomorrow at 07:00', 'Monday at 07:00', 'Custom…',
+    ]);
+    await snoozeMenu.getByRole('button', { name: 'In 1 hour' }).click();
+    await manualRow.getByRole('button', { name: /^Snooze:/ }).click();
+    await snoozeMenu.getByRole('button', { name: 'Custom…' }).click();
+    await snoozeMenu.getByRole('button', { name: 'Back' }).click();
+    await snoozeMenu.getByRole('button', { name: 'Custom…' }).click();
+    const date = snoozeMenu.getByLabel('Date', { exact: true });
+    const time = snoozeMenu.getByLabel('Time', { exact: true });
+    await time.fill('16:35');
+    const expectedWake = await date.inputValue();
+    await snoozeMenu.getByRole('button', { name: 'Snooze', exact: true }).click();
+    await manualRow.waitFor({ state: 'hidden' });
+    await inbox.getByRole('button', { name: /^Snoozed/ }).click();
+    await manualRow.getByText(`Returns ${expectedWake} 16:35:00`).waitFor();
+    await manualRow.getByRole('button', { name: 'Wake now' }).click();
+    await inbox.getByRole('button', { name: /^Needs attention/ }).click();
+    await slackRow.waitFor({ state: 'hidden' });
+    await prRow.getByRole('button', { name: 'Done', exact: true }).click();
+    await inbox.getByRole('button', { name: 'Undo', exact: true }).click();
+    await prRow.waitFor();
+    await page.getByRole('tab', { name: /^First task/ }).click();
+    assert.equal(await inbox.getByRole('combobox', { name: 'Source filter' }).inputValue(), 'github');
+    await prRow.getByRole('button', { name: 'Done', exact: true }).click();
+    await prRow.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Open Inbox', exact: true }).click();
+    await inbox.getByRole('group', { name: 'Inbox status' }).getByRole('button', { name: /^Done/ }).click();
+    await prRow.waitFor();
+    await desktop.close();
+    desktop = await launchDesktop(profile, env);
+    const reopened = await desktop.firstWindow();
+    await reopened.getByRole('heading', { name: 'Review the onboarding changes' }).waitFor();
+    await reopened.getByRole('region', { name: 'Inbox', exact: true }).getByRole('button', { name: /^Snoozed/ }).click();
+    await reopened.getByRole('heading', { name: 'Reply to the rollout question' }).waitFor();
+    await reopened.getByText(/^Returns /).waitFor();
+    await reopened.getByRole('button', { name: 'Wake now' }).click();
+    await reopened.getByRole('region', { name: 'Inbox', exact: true }).getByRole('button', { name: /^Needs attention/ }).click();
+    await reopened.getByRole('heading', { name: 'Reply to the rollout question' }).waitFor();
+    const restoredManual = reopened.getByRole('list', { name: 'Cases' }).getByRole('listitem').last();
+    await restoredManual.getByRole('heading', { name: 'Confirm next week’s rollout checklist' }).waitFor();
+    await reopened.clock.install({ time: new Date(2030, 0, 2, 10) });
+    await restoredManual.hover();
+    await restoredManual.getByRole('button', { name: 'Edit', exact: true }).click();
+    const deadlineEditor = reopened.getByRole('dialog', { name: 'Edit case' });
+    await deadlineEditor.getByLabel('Deadline (optional)').fill('2030-01-02T12:00');
+    await deadlineEditor.getByRole('button', { name: 'Save', exact: true }).click();
+    await restoredManual.locator('[data-tone="info"]').getByText('2030-01-02 12:00:00').waitFor();
+    await reopened.clock.fastForward('01:00:00');
+    await restoredManual.locator('[data-tone="warning"]').waitFor();
+    await reopened.clock.fastForward('55:00');
+    await restoredManual.locator('[data-tone="danger"]').waitFor();
+    await reopened.clock.fastForward('05:00');
+    await restoredManual.getByText(/Overdue/).waitFor();
   } finally {
     try { await desktop?.close(); }
     finally { await rm(scratch, { recursive: true, force: true }); }
@@ -708,7 +1250,7 @@ test('Jira settings use protected credentials and sync status tags without a res
     assert.deepEqual(await openSettings(), { label: 'Settings…', accelerator: 'CmdOrCtrl+,' });
     const form = page.getByRole('dialog', { name: 'Jira Cloud' });
     await form.getByRole('button', { name: 'Cancel' }).click();
-    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await openWorkspaceFromMenu(desktop);
     const card = page.getByRole('list', { name: 'Workspace tasks' });
     await card.getByText('status:In Progress', { exact: true }).waitFor();
     const jiraStatus = page.getByRole('button', { name: 'Jira synchronization' });
@@ -824,7 +1366,7 @@ test('named general tabs reconnect to the original terminal after a profile move
     }, root);
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6000);
-    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await openWorkspaceFromMenu(desktop);
     await page.getByRole('button', { name: /^First task/ }).click();
     const rename = page.getByRole('dialog', { name: 'Rename tab' });
     await page.getByRole('button', { name: 'End session' }).waitFor();
@@ -1002,10 +1544,10 @@ test('named general tabs reconnect to the original terminal after a profile move
   }
 });
 
-test('Pi and a subtask worker survive Electron closing, exchange peer reports, and request a restart', { timeout: 60_000, skip: !hcBinary || !piBinary }, async () => {
+test('Pi and a worker outside the workspace survive Electron closing, exchange peer reports, and request a restart', { timeout: 60_000, skip: !hcBinary || !piBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-delegate-'));
   const root = path.join(scratch, 'workspace');
-  const subtask = path.join(root, 'tasks', 'first', 'tasks', 'review');
+  const reviewDir = path.join(scratch, 'external review');
   const wrapper = path.join(scratch, 'pi-fixture');
   const fixture = path.join(scratch, 'provider.ts');
   const history = path.join(scratch, 'parent.jsonl');
@@ -1016,7 +1558,7 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
   const restartDialog = path.join(scratch, 'restart-dialog.json');
   let relaunchedPid;
   const env = { ...process.env, HC_SESSION: path.basename(scratch) };
-  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET']) delete env[key];
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'WORKSPACE_DELEGATION_TASKS_DIR']) delete env[key];
   for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
   env.XDG_RUNTIME_DIR = path.join(scratch, 'run');
   let desktop;
@@ -1027,9 +1569,8 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
   try {
     await mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 });
     await createFixture(root);
-    await mkdir(subtask, { recursive: true });
-    await writeFile(path.join(subtask, 'review.md'), '# Review subtask');
-    const subtaskCwd = await realpath(subtask);
+    await mkdir(reviewDir);
+    const reviewCwd = await realpath(reviewDir);
     await writeFile(fixture, `
       import { existsSync, writeFileSync } from 'node:fs';
       import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
@@ -1071,8 +1612,8 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
             } else if (messages.includes('Read-only peer fixture request')) {
               say('Unique independent reply');
             } else if (process.env.WORKSPACE_DELEGATION_ID) {
-              if (process.cwd() !== ${JSON.stringify(subtaskCwd)}) {
-                say('Worker started outside the subtask');
+              if (process.cwd() !== ${JSON.stringify(reviewCwd)}) {
+                say('Worker started in the wrong directory');
               } else if (messages.includes('Do phase three')) {
                 say(messages.includes('Unique worker report') && messages.includes('Worker carried context into phase two')
                   ? 'Worker carried context across all phases' : 'Worker lost the earlier phases');
@@ -1094,7 +1635,7 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
                 emit([{ type: 'toolCall', id: 'continue-' + phase, name: 'workspace_delegate', arguments: { mode: 'continue', id, task: 'Do phase ' + phase } }], 'toolUse');
               }
             } else if (!context.messages.some(({ role }) => role === 'toolResult')) {
-              emit([{ type: 'toolCall', id: 'delegate-fixture', name: 'workspace_delegate', arguments: { mode: 'spawn', name: 'Fixture reviewer', task: 'Return the offline report', cwd: 'tasks/review', argv: ['--thinking', 'off'] } }], 'toolUse');
+              emit([{ type: 'toolCall', id: 'delegate-fixture', name: 'workspace_delegate', arguments: { mode: 'spawn', name: 'Fixture reviewer', task: 'Return the offline report', cwd: ${JSON.stringify(reviewDir)}, argv: ['--thinking', 'off'] } }], 'toolUse');
             } else say('Parent is ready for a report');
             return stream;
           },
@@ -1112,7 +1653,7 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] });
     }, root);
     const page = await desktop.firstWindow();
-    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await openWorkspaceFromMenu(desktop);
     await page.getByRole('button', { name: /^First task/ }).click();
     const parent = page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: page.getByRole('tab', { name: 'first', exact: true }) });
     await parent.locator('.xterm-rows').getByText(/offline-test/).last().waitFor();
@@ -1144,10 +1685,17 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
     const childInfo = () => hc('get', child.address, '--json').then(JSON.parse);
     const before = await childInfo();
     assert.equal(before.parent, child.parent);
-    assert.equal(before.cwd, subtaskCwd);
+    assert.equal(before.cwd, reviewCwd);
     assert.deepEqual(await page.evaluate((folder) => window.workspace.listSubagents(folder, 'second'), canonicalRoot), []);
     const leadInfo = () => hc('get', child.parent, '--json').then(JSON.parse);
     const originalLead = await leadInfo();
+    await parentMenu().click();
+    await childEntry().hover();
+    const referencedChild = childTab.and(page.locator('[data-referenced]'));
+    await referencedChild.waitFor();
+    assert.equal(await childTab.getAttribute('aria-selected'), 'false', 'Highlight does not enter the child terminal');
+    await page.keyboard.press('Escape');
+    await referencedChild.waitFor({ state: 'detached' });
     await parentMenu().click();
     await childEntry().click();
     await focus('Fixture reviewer');
@@ -1160,6 +1708,8 @@ test('Pi and a subtask worker survive Electron closing, exchange peer reports, a
     await taskTab.getByText('Agent working', { exact: true }).waitFor();
     assert.equal((await childInfo()).pid, before.pid);
     await parentMenu().click();
+    await childEntry().hover();
+    assert.equal(await page.locator('[data-referenced]').count(), 0, 'Hover does not reopen a detached child tab');
     await childEntry().click();
     await focus('Fixture reviewer');
     assert.equal(await parent.getByRole('tab', { name: 'Fixture reviewer' }).count(), 1);
@@ -1359,7 +1909,7 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
     await desktop.evaluate(({ dialog }, fixture) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] }); }, root);
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6500);
-    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await openWorkspaceFromMenu(desktop);
     await page.getByRole('button', { name: /^First task/ }).click();
     const zones = page.getByRole('region', { name: 'Zone', exact: true });
     const input = zones.first().locator('[data-terminal-input]');
@@ -1437,6 +1987,925 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
   }
 });
 
+test('Pi alerts surface by level and return to the exact live or detached terminal', { timeout: 45_000, skip: !hcBinary || !piBinary || process.platform === 'win32' }, async () => {
+  const scratch = await mkdtemp('/tmp/ws-alerts-');
+  const root = await realpath(scratch).then(dir => path.join(dir, 'workspace'));
+  const profile = path.join(scratch, 'profile');
+  const extension = path.join(scratch, 'fixture.ts');
+  const wrapper = path.join(scratch, 'pi-fixture');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run'), HC_DRAFT_MS: '0' };
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID']) delete env[key];
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  let desktop;
+  let coreStarted = false;
+  try {
+    await Promise.all([createFixture(root), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    await writeFile(extension, `
+      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      export default function(pi) {
+        const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        pi.registerProvider('fixture', {
+          baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-alerts',
+          models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 }],
+          streamSimple(model, context) {
+            const stream = createAssistantMessageEventStream();
+            const user = context.messages.findLast(({ role }) => role === 'user');
+            const { id, ...args } = JSON.parse(typeof user.content === 'string' ? user.content : user.content[0].text);
+            const replied = context.messages.some(({ toolCallId }) => toolCallId === id);
+            const content = replied ? [{ type: 'text', text: 'Alert fixture done ' + id }] : [{ type: 'toolCall', id, name: 'workspace_notify', arguments: args }];
+            const stopReason = replied ? 'stop' : 'toolUse';
+            const message = { role: 'assistant', content, stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
+              usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { ...cost, total: 0 } } };
+            stream.push({ type: 'start', partial: { ...message, content: [] } });
+            if (replied) {
+              stream.push({ type: 'text_start', contentIndex: 0, partial: { ...message, content: [{ type: 'text', text: '' }] } });
+              stream.push({ type: 'text_delta', contentIndex: 0, delta: content[0].text, partial: message });
+              stream.push({ type: 'text_end', contentIndex: 0, content: content[0].text, partial: message });
+            } else {
+              stream.push({ type: 'toolcall_start', contentIndex: 0, partial: message });
+              stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: content[0], partial: message });
+            }
+            stream.push({ type: 'done', reason: stopReason, message });
+            stream.end(message);
+            return stream;
+          },
+        });
+      }
+    `);
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(path.join(scratch, 'pi-home'))}\nexec ${quote(piBinary)} --offline --no-approve --no-extensions --no-skills --no-prompt-templates --model fixture/offline-test -e ${quote(extension)} "$@"\n`, { mode: 0o700 });
+    const core = await hc('server', 'start', '--json');
+    coreStarted = true;
+    assert.equal(core.live, 0);
+    desktop = await launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+    await desktop.evaluate(({ BrowserWindow, dialog, Notification, shell }, root) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+      globalThis.criticalSounds = [];
+      globalThis.alertForeground = true;
+      globalThis.nativeAlerts = [];
+      shell.beep = () => { globalThis.criticalSounds.push('beep'); };
+      const processes = process.getBuiltinModule('node:child_process');
+      const execFile = processes.execFile;
+      processes.execFile = function (file, args, options, callback) {
+        if (file !== '/usr/bin/afplay') return execFile.apply(this, arguments);
+        globalThis.criticalSounds.push(args[0]);
+        callback(null, '', '');
+      };
+      BrowserWindow.getAllWindows()[0].isFocused = () => globalThis.alertForeground;
+      const show = Notification.prototype.show;
+      Notification.prototype.show = function () {
+        show.call(this);
+        if (this.title !== 'Pi finished its turn') globalThis.nativeAlerts.push(this);
+      };
+    }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6500);
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const zone = page.getByRole('region', { name: 'Zone', exact: true });
+    const terminalTab = zone.getByRole('tab', { name: 'first', exact: true });
+    await zone.locator('.xterm-rows').getByText('offline-test', { exact: false }).waitFor();
+    const running = async () => (await hc('ls', '--json')).terminals.filter(({ state }) => state === 'live');
+    const [source] = await running();
+    const dashboard = page.getByRole('tab', { name: 'The Workspace', exact: true });
+    const first = page.getByRole('tab', { name: /^First task/ });
+    const bell = page.getByRole('button', { name: /^Agent alerts/ });
+    const panel = page.getByRole('region', { name: 'Agent alerts' });
+    const go = page.getByRole('button', { name: 'Go to source' });
+    let serial = 0;
+    async function report(args, count) {
+      const id = `alert-${++serial}`;
+      try {
+        await hc('send', '--wait', '--timeout', '5', '--json', source.address, JSON.stringify({ id, ...args }));
+        await page.waitForFunction(async ({ root, title, count }) => (await window.workspace.getPiAlerts(root)).alerts
+          .some(alert => alert.title === title && alert.count === count), { root, title: args.title, count }, { timeout: 5000 });
+      } catch (error) {
+        const output = await exec(hcBinary, ['read', source.address], { env, timeout: 3000 });
+        throw new Error(`Alert did not reach Workspace: ${output.stdout}`, { cause: error });
+      }
+    }
+    await dashboard.click();
+    const rollout = { title: 'Rollout stalled', message: '3 of 5 replicas are ready.', key: 'rollout' };
+    await report(rollout, 1);
+    assert.equal(await go.count(), 0, 'Info does not show a banner');
+    assert.equal(await bell.getAttribute('aria-label'), 'Agent alerts (1 unread)');
+    await assertTitlebarCount(bell, 1);
+    assert.equal(await bell.getAttribute('data-severity'), 'info');
+    const bellIcon = bell.locator('svg');
+    assert.equal(await bellIcon.getAttribute('fill'), 'currentColor');
+    assert.equal(await bellIcon.evaluate(el => getComputedStyle(el).animationName), 'alert-bell-sway');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await bellIcon.evaluate(el => getComputedStyle(el).animationName), 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    assert.equal(await bell.evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
+    const dashboardPanel = page.getByRole('tabpanel', { name: 'The Workspace', exact: true }).first();
+    const beforeMenu = await dashboardPanel.boundingBox();
+    await bell.click();
+    const infoRow = panel.getByRole('button', { name: /Rollout stalled/ });
+    await infoRow.locator('svg.lucide-info').waitFor();
+    assert.equal((await page.getByRole('dialog', { name: 'Agent alerts' }).boundingBox()).width, 500);
+    assert.equal(await infoRow.getAttribute('data-unread'), 'true');
+    const unreadBackground = await infoRow.evaluate(el => getComputedStyle(el).backgroundColor);
+    const menuHeader = await panel.locator('header').boundingBox();
+    assert.ok((await infoRow.boundingBox()).y - (menuHeader.y + menuHeader.height) >= 6, 'The first message is separated from the header');
+    assert.deepEqual(await dashboardPanel.boundingBox(), beforeMenu, 'The bell opens a menu without moving the layout');
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+    await page.clock.install();
+    await report({ ...rollout, level: 'warning' }, 2);
+    const warning = page.locator('[data-alert-banner="warning"]');
+    await go.waitFor();
+    assert.equal(await dashboard.getAttribute('aria-selected'), 'true', 'Showing an alert does not change screens');
+    assert.equal(await bell.getAttribute('aria-label'), 'Agent alerts (1 unread)');
+    assert.equal(await bell.getAttribute('data-severity'), 'warning');
+    assert.equal(await bell.locator('.titlebar-shortcut-count').textContent(), '1');
+    assert.notEqual(await warning.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+    await bell.click();
+    await panel.locator('svg.lucide-triangle-alert').waitFor();
+    await panel.getByText('2 reports', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await warning.waitFor({ state: 'visible' });
+    // Exercise the previous eight-second timeout without slowing the smoke test.
+    await page.clock.fastForward(9000);
+    await warning.waitFor({ state: 'visible' });
+    await go.click();
+    await terminalTab.waitFor();
+    assert.equal(await first.getAttribute('aria-selected'), 'true');
+    await selectDetachMenuItem(desktop, terminalTab);
+    await dashboard.click();
+    await report({ ...rollout, level: 'warning', message: 'Still waiting on 2 replicas.' }, 3);
+    assert.equal(await go.count(), 0, 'A repeat updates the list without another banner');
+    assert.equal(await bell.getAttribute('aria-label'), 'Agent alerts');
+    await report({ ...rollout, level: 'critical' }, 4);
+    await go.waitFor();
+    assert.equal(await bell.getAttribute('data-severity'), 'critical');
+    const criticalBanner = page.locator('[data-alert-banner="critical"]');
+    await criticalBanner.waitFor();
+    if (process.platform === 'darwin') {
+      assert.deepEqual(await desktop.evaluate(() => globalThis.criticalSounds), ['/System/Library/Sounds/Funk.aiff']);
+    } else {
+      assert.ok((await desktop.evaluate(() => globalThis.criticalSounds)).includes('beep'));
+    }
+    await report({ title: 'Another warning', message: 'Keep the critical banner visible.', level: 'warning' }, 1);
+    await report({ title: 'Another info', message: 'This also counts as unread.' }, 1);
+    assert.equal(await bell.locator('.titlebar-shortcut-count').textContent(), '3', 'Unread info, warning and critical each count once');
+    const initialTheme = await page.locator('html').getAttribute('data-theme');
+    await bell.click();
+    const flame = panel.locator('svg.lucide-flame');
+    const triangle = panel.locator('svg.lucide-triangle-alert');
+    await flame.waitFor();
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      assert.equal(await flame.evaluate(el => getComputedStyle(el).fill),
+        await criticalBanner.evaluate(el => getComputedStyle(el).borderBottomColor), `Critical fill matches the border in ${theme} mode`);
+      if (theme === 'light') {
+        assert.equal(await triangle.evaluate(el => getComputedStyle(el).stroke),
+          await warning.evaluate(el => getComputedStyle(el).borderBottomColor), 'The warning icon matches the light banner border');
+      }
+    }
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, initialTheme);
+    await page.keyboard.press('Escape');
+    await panel.waitFor({ state: 'hidden' });
+    await page.locator('[data-alert-banner="warning"]').getByRole('button', { name: 'Dismiss alert banner' }).click();
+    assert.equal(await bell.getAttribute('data-severity'), 'critical');
+    await go.click();
+    await zone.getByRole('button', { name: 'End session' }).waitFor();
+    assert.deepEqual((await running()).map(({ address, pid }) => [address, pid]), [[source.address, source.pid]], 'Recover the same process');
+    assert.equal(await bell.getAttribute('data-severity'), 'warning', 'The read critical alert no longer colors the bell');
+    await bell.click();
+    const retainedCritical = panel.getByRole('button', { name: /Rollout stalled/ });
+    await retainedCritical.locator('svg.lucide-flame').waitFor();
+    await panel.getByRole('button', { name: 'Mark all as read' }).click();
+    await page.getByRole('button', { name: 'Agent alerts', exact: true }).waitFor();
+    assert.equal(await bell.getAttribute('data-severity'), null);
+    assert.equal(await bellIcon.getAttribute('fill'), 'none');
+    assert.equal(await bellIcon.evaluate(el => getComputedStyle(el).animationName), 'none');
+    const readInfo = panel.getByRole('button', { name: /Another info/ });
+    assert.equal(await readInfo.getAttribute('data-unread'), 'false');
+    assert.notEqual(await readInfo.evaluate(el => getComputedStyle(el).backgroundColor), unreadBackground);
+    await page.keyboard.press('Escape');
+    await dashboard.click();
+    await desktop.evaluate(() => { globalThis.alertForeground = false; });
+    await report({ title: 'Background alert', message: 'Check the rollout.', level: 'warning' }, 1);
+    assert.equal(await go.count(), 0);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.nativeAlerts.map(alert => ({ title: alert.title, silent: alert.silent }))), [{ title: 'Background alert', silent: true }]);
+    await desktop.evaluate(() => globalThis.nativeAlerts[0].emit('click'));
+    await terminalTab.waitFor();
+    assert.equal(await first.getAttribute('aria-selected'), 'true', 'The native notification opens its source');
+    await hc('kill', source.address, '--json');
+    await dashboard.click();
+    await bell.click();
+    await retainedCritical.click();
+    await page.getByText(/Opened its task instead/).waitFor();
+    await page.getByRole('heading', { name: 'Briefing for first' }).waitFor();
+    assert.equal((await running()).length, 0, 'An alert never restarts the source process');
+  } finally {
+    try { await desktop?.close(); }
+    finally {
+      try { if (coreStarted) await hc('server', 'stop', '--json'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  }
+});
+
+test('Workspace Browser opens beside Pi and keeps manual and agent access separate', { timeout: 45_000, skip: !hcBinary || !piBinary }, async () => {
+  const scratch = await mkdtemp('/tmp/ws-browser-');
+  const root = path.join(scratch, 'workspace');
+  const profile = path.join(scratch, 'profile');
+  const wrapper = path.join(scratch, 'pi-fixture');
+  const extension = path.join(scratch, 'fixture.ts');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID']) delete env[key];
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
+  const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+  const html = `<!doctype html><title>Local browser fixture</title>
+    <h1>Native Browser Page</h1><label>Name <input id="name"></label>
+    <input type="password" aria-label="Private password"><button onclick="document.querySelector('output').textContent = document.querySelector('#name').value">Apply name</button>
+    <output></output>`;
+  const external = 'https://preview.example.test';
+  const visited = [];
+  let finishSlowPage;
+  const site = createHttpServer((request, response) => {
+    visited.push(request.url);
+    if (request.url === '/slow-page') {
+      finishSlowPage = () => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
+      return;
+    }
+    if (request.url === '/cross-origin') {
+      response.writeHead(302, { location: `http://localhost:${site.address().port}/other` }).end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
+  });
+  let desktop;
+  let coreStarted = false;
+  try {
+    await new Promise((resolve, reject) => site.listen(0, '127.0.0.1', resolve).once('error', reject));
+    const origin = `http://127.0.0.1:${site.address().port}`;
+    await Promise.all([createFixture(root), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    await writeFile(extension, `
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
+      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      export default function(pi) {
+        const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        pi.on('tool_result', (event) => {
+          if (event.toolName === 'workspace_browser') writeFileSync(join(${JSON.stringify(scratch)}, event.toolCallId + '.json'), JSON.stringify(event));
+        });
+        pi.registerProvider('fixture', {
+          baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-browser',
+          models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text', 'image'], cost, contextWindow: 32000, maxTokens: 2048 }],
+          streamSimple(model, context) {
+            const stream = createAssistantMessageEventStream();
+            const user = context.messages.findLast(({ role }) => role === 'user');
+            const { id, ...args } = JSON.parse(typeof user.content === 'string' ? user.content : user.content[0].text);
+            const replied = context.messages.some(({ toolCallId }) => toolCallId === id);
+            const content = replied ? [{ type: 'text', text: 'Browser fixture done ' + id }] : [{ type: 'toolCall', id, name: 'workspace_browser', arguments: args }];
+            const stopReason = replied ? 'stop' : 'toolUse';
+            const message = { role: 'assistant', content, stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
+              usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { ...cost, total: 0 } } };
+            stream.push({ type: 'start', partial: { ...message, content: [] } });
+            if (replied) {
+              stream.push({ type: 'text_start', contentIndex: 0, partial: { ...message, content: [{ type: 'text', text: '' }] } });
+              stream.push({ type: 'text_delta', contentIndex: 0, delta: content[0].text, partial: message });
+              stream.push({ type: 'text_end', contentIndex: 0, content: content[0].text, partial: message });
+            } else {
+              stream.push({ type: 'toolcall_start', contentIndex: 0, partial: message });
+              stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: content[0], partial: message });
+            }
+            function finish() {
+              stream.push({ type: 'done', reason: stopReason, message });
+              stream.end(message);
+            }
+            if (replied && args.text === 'Pi filled this') {
+              const release = join(${JSON.stringify(scratch)}, 'pointer-release');
+              const timer = setInterval(() => {
+                if (existsSync(release)) { clearInterval(timer); finish(); }
+              }, 20);
+            } else finish();
+            return stream;
+          },
+        });
+      }
+    `);
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(path.join(scratch, 'pi-home'))}\nexec ${quote(piBinary)} --offline --no-approve --no-extensions --no-skills --no-prompt-templates --model fixture/offline-test -e ${quote(extension)} "$@"\n`, { mode: 0o700 });
+    const core = await hc('server', 'start', '--json');
+    coreStarted = true;
+    assert.equal(core.live, 0, 'Use only the isolated Herdr fixture');
+    desktop = await launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+    await desktop.evaluate(({ app, dialog }, { root, html, external }) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+      globalThis.browserApprovals = [];
+      dialog.showMessageBox = async (_owner, { message, defaultId, cancelId }) => {
+        globalThis.browserApprovals.push({ message, defaultId, cancelId });
+        return { response: globalThis.browserApprovals.length === 1 ? 0 : 1 };
+      };
+      // Verify a non-loopback HTTPS origin without issuing any external request.
+      app.on('session-created', (session) => session.protocol.handle('https', (request) => new Response(
+        new URL(request.url).origin === external ? html : '', { headers: { 'content-type': 'text/html' } },
+      )));
+    }, { root, html, external });
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6500);
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const zones = page.getByRole('region', { name: 'Zone', exact: true });
+    const terminal = zones.first();
+    await terminal.getByRole('button', { name: 'Split side by side' }).click();
+    const right = zones.nth(1);
+    await right.getByRole('button', { name: 'Open Browser' }).click();
+    const browser = right.getByRole('region', { name: 'Workspace Browser' });
+    const address = browser.getByRole('textbox', { name: 'Browser address' });
+    await address.fill('file:///tmp/not-a-web-page');
+    await address.press('Enter');
+    await browser.getByRole('alert').getByText(/Enter a web address/).waitFor();
+    const tabSpinner = right.getByRole('tab').locator('svg.lucide-loader-circle');
+    await address.fill(`${origin}/slow-page`);
+    await address.press('Enter');
+    await tabSpinner.waitFor();
+    assert.equal(await right.getByRole('tab').locator('svg.lucide-globe').count(), 0, 'Spinner replaces the globe while loading');
+    const waitForRequest = Date.now() + 3000;
+    while (!finishSlowPage && Date.now() < waitForRequest) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.ok(finishSlowPage, 'The browser requested the slow fixture');
+    finishSlowPage();
+    await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
+    await tabSpinner.waitFor({ state: 'detached' });
+    await address.fill(`${new URL(external).host}/manual`);
+    await address.press('Enter');
+    const share = browser.getByRole('button', { name: 'Share with Pi' });
+    const stop = browser.getByRole('button', { name: 'Stop sharing' });
+    await terminal.locator('.xterm-rows').getByText('offline-test', { exact: false }).waitFor();
+    let serial = 0;
+    async function tool(args, inputPage = page, zone = terminal) {
+      const id = `fixture-${++serial}`;
+      const activePanel = zone.getByRole('tabpanel');
+      const terminalInput = activePanel.locator('[data-terminal-input]');
+      await terminalInput.focus();
+      await inputPage.keyboard.insertText(JSON.stringify({ id, ...args }));
+      await terminalInput.press('Enter');
+      const rows = activePanel.locator('.xterm-rows');
+      try { await rows.getByText(`Browser fixture done ${id}`, { exact: true }).waitFor(); }
+      catch (error) { throw new Error(`Browser tool did not finish: ${await rows.innerText()}`, { cause: error }); }
+      return JSON.parse(await readFile(path.join(scratch, `${id}.json`), 'utf8'));
+    }
+    const readGuest = () => desktop.evaluate(async ({ BrowserWindow }) => {
+      const guest = BrowserWindow.getAllWindows()[0].contentView.children.find((view) => view.webContents?.getTitle() === 'Local browser fixture');
+      if (!guest) return null;
+      return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
+        data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
+    });
+    assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Manual browsing is private by default');
+    const manual = await readGuest();
+    assert.equal(manual.url, `${external}/manual`);
+    const browserTabs = right.getByRole('tab').filter({ has: page.locator('svg.lucide-globe, svg.lucide-loader-circle') });
+    await browserTabs.and(page.getByRole('tab', { name: 'Local browser fixture', exact: true })).waitFor();
+    async function setPageTitle(title) {
+      await desktop.evaluate(({ webContents }, { id, title }) => webContents.fromId(id).executeJavaScript(`document.title = ${JSON.stringify(title)}`), { id: manual.id, title });
+      await browserTabs.and(page.getByRole('tab', { name: title, exact: true })).waitFor();
+    }
+    const longTitle = 'A long browser page title that should be truncated without hiding its globe icon';
+    await setPageTitle(longTitle);
+    assert.equal(await browserTabs.getAttribute('title'), longTitle);
+    assert.equal(await browserTabs.getByText(longTitle, { exact: true }).evaluate((label) => label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis'), true);
+    await setPageTitle('Local browser fixture');
+    await right.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    const closeButtons = right.getByRole('button', { name: /^Close (Browser|Local browser fixture)$/ });
+    assert.equal(await browserTabs.count(), 2, 'Every Open Browser creates a module');
+    assert.equal(await browserTabs.last().getAttribute('aria-label'), 'Browser');
+    assert.equal(await address.inputValue(), '', 'The second module starts empty');
+    await browserTabs.first().click();
+    assert.equal((await readGuest()).id, manual.id);
+    await browserTabs.last().click();
+    await address.fill(`${external}/second`);
+    await address.press('Enter');
+    await share.click();
+    await stop.waitFor();
+    const secondSnapshot = await tool({ action: 'snapshot' });
+    assert.equal(JSON.parse(secondSnapshot.content[0].text).url, `${external}/second`);
+    await browserTabs.first().click();
+    const background = await tool({ action: 'snapshot' });
+    assert.equal(JSON.parse(background.content[0].text).url, `${external}/second`, 'Pi still targets its shared card, not the selected one');
+    assert.equal(await browserTabs.first().getAttribute('aria-selected'), 'true', 'Automation does not switch tabs');
+    await share.click();
+    await stop.waitFor();
+    assert.equal(JSON.parse((await tool({ action: 'snapshot' })).content[0].text).url, `${external}/manual`);
+    await browserTabs.last().click();
+    await share.waitFor();
+    await closeButtons.last().click();
+    assert.equal(await browserTabs.count(), 1);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.browserApprovals), [], 'Manual navigation does not ask for Pi approval');
+    await browserTabs.first().click();
+    await stop.waitFor();
+    assert.equal((await tool({ action: 'snapshot' })).isError, false);
+    await address.fill(new URL(origin).host);
+    await address.press('Enter');
+    await share.waitFor();
+    assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Manual cross-origin navigation revokes the grant');
+    await share.click();
+    await stop.waitFor();
+    const guest = await readGuest();
+    assert.deepEqual(guest.data, { workspace: 'undefined', require: 'undefined', output: '' });
+    assert.ok(guest.visible && guest.bounds.width > 200);
+
+    const snapshot = await tool({ action: 'snapshot' });
+    assert.equal(snapshot.isError, false, JSON.stringify(snapshot.content));
+    const { text, controls } = JSON.parse(snapshot.content[0].text);
+    assert.match(text, /Native Browser Page/);
+    assert.ok(!controls.some(({ label }) => label === 'Private password'));
+    await desktop.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`
+      window.pointerMarks = [];
+      new MutationObserver((records) => {
+        for (const record of records) for (const marker of record.addedNodes) {
+          if (marker.dataset?.workspacePiPointer) window.pointerMarks.push([marker.dataset.workspacePiPointer, getComputedStyle(marker).pointerEvents]);
+        }
+      }).observe(document.documentElement, { childList: true }); void 0;
+    `), guest.id);
+    function readPointer() {
+      return desktop.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript("document.querySelector('[data-workspace-pi-pointer]')?.dataset.workspacePiPointer ?? null"), guest.id);
+    }
+    const filling = tool({ action: 'fill', ref: controls.find(({ fillable }) => fillable).ref, text: 'Pi filled this' });
+    // Keep the offline model's reply pending beyond the former 1.1 s timeout.
+    await desktop.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`new Promise((resolve) => {
+      const observer = new MutationObserver(start);
+      function start() {
+        if (!document.querySelector('[data-workspace-pi-pointer="fill"]')) return;
+        observer.disconnect();
+        clearTimeout(deadline);
+        setTimeout(resolve, 1250);
+      }
+      const deadline = setTimeout(resolve, 3500);
+      observer.observe(document.documentElement, { childList: true });
+      start();
+    })`), guest.id);
+    assert.equal(await readPointer(), 'fill', 'Pointer remains during the agent turn');
+    await writeFile(path.join(scratch, 'pointer-release'), 'done');
+    assert.equal((await filling).isError, false);
+    const pointerDeadline = Date.now() + 2500;
+    while (await readPointer() && Date.now() < pointerDeadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await readPointer(), null, 'Pointer clears when the agent settles');
+    const clicked = await tool({ action: 'click', ref: controls.find(({ label }) => label === 'Apply name').ref });
+    assert.equal(clicked.isError, false, JSON.stringify(clicked.content));
+    assert.equal((await readGuest()).data.output, 'Pi filled this');
+    assert.deepEqual(await desktop.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript('window.pointerMarks'), guest.id), [
+      ['fill', 'none'], ['click', 'none'],
+    ]);
+    const screenshot = await tool({ action: 'screenshot' });
+    assert.equal(screenshot.content[0].mimeType, 'image/jpeg', JSON.stringify(screenshot.content.map(({ text }) => text)));
+    assert.equal((await tool({ action: 'open', url: `http://localhost:${site.address().port}/other` })).isError, true);
+
+    await terminal.getByRole('button', { name: 'Maximize zone' }).click();
+    assert.equal((await readGuest()).visible, false);
+    const hidden = await tool({ action: 'snapshot' });
+    assert.equal(hidden.isError, false, JSON.stringify(hidden.content));
+    const hiddenControls = JSON.parse(hidden.content[0].text).controls;
+    const hiddenFill = await tool({ action: 'fill', ref: hiddenControls.find(({ fillable }) => fillable).ref, text: 'Pi filled in background' });
+    assert.equal(hiddenFill.isError, false, JSON.stringify(hiddenFill.content));
+    const hiddenClick = await tool({ action: 'click', ref: hiddenControls.find(({ label }) => label === 'Apply name').ref });
+    assert.equal(hiddenClick.isError, false, JSON.stringify(hiddenClick.content));
+    const hiddenScreenshot = await tool({ action: 'screenshot' });
+    assert.equal(hiddenScreenshot.content[0].mimeType, 'image/jpeg', JSON.stringify(hiddenScreenshot.content.map(({ text }) => text)));
+    assert.equal((await readGuest()).visible, false, 'The card stays hidden after automation');
+    await terminal.getByRole('button', { name: 'Restore layout' }).click();
+    await stop.waitFor();
+    assert.equal((await readGuest()).id, guest.id);
+    assert.equal((await readGuest()).data.output, 'Pi filled in background', 'Background input survives restoring the zone');
+
+    const opened = await tool({ action: 'open', url: `${origin}/next` });
+    assert.equal(opened.isError, false, JSON.stringify(opened.content));
+    assert.equal(await address.inputValue(), `${origin}/next`);
+    const stale = await tool({ action: 'click', ref: controls.find(({ label }) => label === 'Apply name').ref });
+    assert.match(stale.content[0].text, /stale or unavailable/);
+    const redirected = await tool({ action: 'open', url: `${origin}/cross-origin` });
+    assert.equal(redirected.isError, true);
+    assert.equal((await readGuest()).url, `${origin}/next`, 'A redirect cannot escape a shared origin');
+    assert.equal((await tool({ action: 'snapshot' })).isError, false, 'The original page is still usable');
+    await stop.click();
+    await share.waitFor();
+    assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Stopping sharing revokes access');
+    const closeBrowser = async () => {
+      await closeButtons.click();
+      await browser.waitFor({ state: 'detached' });
+      assert.equal(await readGuest(), null, 'Closing the module destroys the content view');
+    };
+    await closeBrowser();
+    const automatic = await tool({ action: 'open', url: `${origin}/auto` });
+    assert.equal(automatic.isError, false, JSON.stringify(automatic.content));
+    await stop.waitFor();
+    assert.equal(await zones.count(), 2, 'React opens the Browser beside the requesting terminal');
+    assert.equal(await terminal.locator('[data-terminal-input]').evaluate((input) => document.activeElement === input), true);
+    assert.equal((await tool({ action: 'snapshot' })).isError, false);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.browserApprovals), [], 'A fresh local preview opens without a prompt');
+    await stop.click();
+    const reopened = await tool({ action: 'open', url: `${origin}/new` });
+    assert.equal(reopened.isError, false, JSON.stringify(reopened.content));
+    assert.equal(await browserTabs.count(), 2, 'Pi opens a new card instead of retaking the old one');
+    assert.equal(JSON.parse((await tool({ action: 'snapshot' })).content[0].text).url, `${origin}/new`);
+    await browserTabs.first().click();
+    assert.equal(await address.inputValue(), `${origin}/auto`);
+    await share.waitFor();
+    await closeButtons.first().click();
+    await closeBrowser();
+
+    const denied = await tool({ action: 'open', url: `${external}/denied` });
+    assert.equal(denied.isError, true);
+    assert.match(denied.content[0].text, /not approved/);
+    assert.equal(await readGuest(), null, 'A denied origin never loads');
+    await closeBrowser();
+    const approved = await tool({ action: 'open', url: `${external}/approved` });
+    assert.equal(approved.isError, false, JSON.stringify(approved.content));
+    assert.equal((await readGuest()).url, `${external}/approved`);
+    assert.equal((await tool({ action: 'open', url: `${external}/next` })).isError, false);
+    assert.equal((await tool({ action: 'open', url: 'https://another.example.test/' })).isError, true);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.browserApprovals), [
+      { message: `Allow Pi to use ${external}?`, defaultId: 0, cancelId: 0 },
+      { message: `Allow Pi to use ${external}?`, defaultId: 0, cancelId: 0 },
+    ], 'External origin access is requested once per new card, not on same-origin navigation');
+    await closeBrowser();
+
+    await terminal.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
+    const piTabs = terminal.getByRole('tab', { name: 'first', exact: true });
+    assert.equal(await piTabs.count(), 2);
+    await terminal.locator('.xterm-rows:visible').getByText('offline-test', { exact: false }).waitFor();
+    await terminal.getByRole('button', { name: 'Split side by side' }).click();
+    await right.getByRole('button', { name: 'Open Browser' }).click();
+    await address.fill(`${origin}/choose`);
+    await address.press('Enter');
+    const picker = page.getByRole('dialog', { name: 'Choose Pi terminal' });
+    await piTabs.first().click();
+    assert.equal(await share.evaluate((button) => {
+      const label = document.createRange();
+      label.selectNode(button.firstChild);
+      const text = label.getBoundingClientRect();
+      const icon = button.querySelector('svg').getBoundingClientRect();
+      return icon.left >= text.right && icon.top < text.bottom && icon.bottom > text.top;
+    }), true, 'The dropdown chevron sits beside the label, not on a second line');
+    const piChoices = picker.getByRole('button', { name: 'first', exact: true });
+    const hinted = page.locator('[data-referenced]');
+    await share.click();
+    await piChoices.last().hover();
+    assert.equal(await piChoices.count(), 2, 'Choices use tab names without zone or tab numbers');
+    await piTabs.last().and(hinted).waitFor();
+    assert.equal(await piTabs.last().getAttribute('aria-selected'), 'false');
+    await piChoices.first().hover();
+    await piTabs.first().and(hinted).waitFor();
+    await share.hover();
+    await hinted.waitFor({ state: 'detached' });
+    await page.keyboard.press('Escape');
+    await picker.waitFor({ state: 'hidden' });
+    assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Opening or dismissing the menu does not grant access');
+    await share.press('Enter');
+    await piTabs.first().and(hinted).waitFor();
+    await page.keyboard.press('Tab');
+    await piTabs.last().and(hinted).waitFor();
+    await page.keyboard.press('Enter');
+    await hinted.waitFor({ state: 'detached' });
+    await stop.and(browser.getByTitle('Shared with first · access continues in the background.')).waitFor();
+    assert.equal(await browser.getByText(/access continues in the background/).count(), 0, 'Sharing adds no extra status row');
+    await address.hover();
+    await stop.hover();
+    await piTabs.last().and(hinted).waitFor();
+    assert.equal(await piTabs.first().getAttribute('aria-selected'), 'true', 'Hover highlights the recipient without switching tabs');
+    await address.hover();
+    await hinted.waitFor({ state: 'detached' });
+    assert.equal((await tool({ action: 'snapshot' })).isError, true, 'The focused Pi does not get the grant');
+    await piTabs.last().click();
+    assert.equal(JSON.parse((await tool({ action: 'snapshot' })).content[0].text).url, `${origin}/choose`);
+    await stop.click();
+    assert.equal((await tool({ action: 'snapshot' })).isError, true);
+    await share.click();
+    await piChoices.last().click();
+    await stop.waitFor();
+    await desktop.evaluate(async ({ webContents, session }, { id, origin }) => {
+      const guest = webContents.fromId(id);
+      await guest.executeJavaScript("localStorage.setItem('login', 'yes'); sessionStorage.setItem('tab', 'yes'); document.querySelector('output').textContent = 'not persisted'; void 0");
+      await guest.session.cookies.set({ url: origin, name: 'login', value: 'fixture', httpOnly: true, expirationDate: Date.now() / 1000 + 600 });
+      await guest.session.cookies.flushStore();
+      await session.defaultSession.cookies.set({ url: origin, name: 'outside-profile', value: 'keep', expirationDate: Date.now() / 1000 + 600 });
+      await session.defaultSession.cookies.flushStore();
+    }, { id: (await readGuest()).id, origin });
+    await right.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await address.fill(`${origin}/restore-active`);
+    await address.press('Enter');
+    await share.click();
+    await piChoices.first().click();
+    await stop.waitFor();
+    const readProfile = (url) => desktop.evaluate(async ({ BrowserWindow }, url) => {
+      const guest = BrowserWindow.getAllWindows()[0].contentView.children.find((view) => view.webContents?.getURL() === url).webContents;
+      const cookies = await guest.session.cookies.get({ url, name: 'login' });
+      const data = await guest.executeJavaScript("({ stored: localStorage.getItem('login'), tab: sessionStorage.getItem('tab'), output: document.querySelector('output').textContent })");
+      return { ...data, cookie: cookies[0]?.value ?? null };
+    }, url);
+    assert.deepEqual(await readProfile(`${origin}/restore-active`), { stored: 'yes', cookie: 'fixture', tab: null, output: '' }, 'Cards share site data, not tab state');
+
+    await desktop.close();
+    const visitAfterRestart = visited.length;
+    desktop = await launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+    const restored = await desktop.firstWindow();
+    restored.setDefaultTimeout(6500);
+    const restoredZones = restored.getByRole('region', { name: 'Zone', exact: true });
+    const restoredRight = restoredZones.nth(1);
+    const restoredTabs = restoredRight.getByRole('tab').filter({ has: restored.locator('svg.lucide-globe, svg.lucide-loader-circle') });
+    await restoredTabs.last().waitFor();
+    assert.equal(await restoredTabs.count(), 2);
+    assert.equal(await restoredTabs.last().getAttribute('aria-selected'), 'true');
+    const restoredAddress = restoredRight.getByRole('textbox', { name: 'Browser address' });
+    assert.equal(await restoredAddress.inputValue(), `${origin}/restore-active`);
+    const restoredShare = restoredRight.getByRole('button', { name: 'Share with Pi' });
+    await restoredShare.and(restored.locator(':enabled')).waitFor();
+    assert.ok(visited.slice(visitAfterRestart).includes('/restore-active'));
+    assert.ok(!visited.slice(visitAfterRestart).includes('/choose'), 'Unselected cards load only when shown');
+    const restoredPi = restoredZones.first();
+    await restoredPi.getByRole('tabpanel').locator('.xterm-rows').getByText(`Browser fixture done fixture-${serial}`, { exact: true }).waitFor();
+    assert.equal((await tool({ action: 'snapshot' }, restored, restoredPi)).isError, true, 'Restart does not restore the Pi grant');
+
+    await restoredTabs.first().click();
+    assert.equal(await restoredAddress.inputValue(), `${origin}/choose`);
+    await restoredShare.and(restored.locator(':enabled')).waitFor();
+    assert.deepEqual(await readProfile(`${origin}/choose`), { stored: 'yes', cookie: 'fixture', tab: null, output: '' });
+    const restoredStop = restoredRight.getByRole('button', { name: 'Stop sharing' });
+    assert.equal(await restoredStop.count(), 0);
+    await restoredShare.click();
+    await restored.getByRole('dialog', { name: 'Choose Pi terminal' }).getByRole('button', { name: 'first', exact: true }).last().click();
+    await restoredStop.waitFor();
+
+    const clearBrowsingData = (response) => desktop.evaluate(({ Menu, dialog, BrowserWindow }, response) => {
+      dialog.showMessageBox = async (_owner, options) => {
+        globalThis.browserResetMessage = options.message;
+        return { response };
+      };
+      const item = Menu.getApplicationMenu().getMenuItemById('clear-browser-data');
+      item.click({}, BrowserWindow.getAllWindows()[0], {});
+    }, response);
+    await clearBrowsingData(0);
+    assert.equal(await desktop.evaluate(() => globalThis.browserResetMessage), 'Clear browsing data for this workspace?');
+    assert.deepEqual(await readProfile(`${origin}/choose`), { stored: 'yes', cookie: 'fixture', tab: null, output: '' });
+    await clearBrowsingData(1);
+    await restoredStop.waitFor({ state: 'detached' });
+    await restoredRight.getByRole('tabpanel').getByText('Enter a web address to preview a page here.').waitFor();
+    assert.equal(await restoredTabs.count(), 2, 'Reset preserves the layout');
+    assert.equal(await restoredAddress.inputValue(), `${origin}/choose`, 'Reset preserves the address');
+    await restoredAddress.press('Enter');
+    await restoredShare.and(restored.locator(':enabled')).waitFor();
+    assert.deepEqual(await readProfile(`${origin}/choose`), { stored: null, cookie: null, tab: null, output: '' });
+    assert.equal(await desktop.evaluate(async ({ session }, url) => (await session.defaultSession.cookies.get({ url, name: 'outside-profile' }))[0]?.value, origin), 'keep');
+  } finally {
+    try { await desktop?.close(); }
+    finally {
+      site.closeAllConnections();
+      await new Promise((resolve) => site.close(resolve));
+      try { if (coreStarted) await hc('server', 'stop', '--json'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  }
+});
+
+test('the Pi history module shows pre-compaction turns, quotes into Pi and can export HTML', { timeout: 45_000, skip: !hcBinary || !piBinary }, async () => {
+  const scratch = await mkdtemp(path.join('/tmp', 'ws-pi-history-'));
+  const root = path.join(scratch, 'workspace');
+  const piHome = path.join(scratch, 'pi-home');
+  const wrapper = path.join(scratch, 'pi-fixture');
+  const history = path.join(scratch, 'session.jsonl');
+  const fixture = path.join(scratch, 'fixture.ts');
+  const draft = path.join(scratch, 'draft.txt');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID']) delete env[key];
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
+  const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+  const launch = () => launchDesktop(path.join(scratch, 'profile'), { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+  let desktop;
+  let coreStarted = false;
+  try {
+    await Promise.all([createFixture(root), mkdir(piHome), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    await writeFile(path.join(piHome, 'settings.json'), JSON.stringify({ compaction: { keepRecentTokens: 0 } }));
+    await writeFile(fixture, `import { writeFileSync } from 'node:fs';
+    export default function (pi) {
+      pi.on('session_start', (_event, ctx) => {
+        let snapshots = 0;
+        ctx.ui.onTerminalInput((data) => {
+          if (data !== '\\x1b[18~') return;
+          writeFileSync(${JSON.stringify(draft)}, ctx.ui.getEditorText());
+          ctx.ui.setStatus('draft-fixture', 'History draft recorded ' + ++snapshots);
+          return { consume: true };
+        });
+      });
+      pi.registerProvider('fixture', {
+        baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-history',
+        models: [{ id: 'offline-test', name: 'Offline Test', input: ['text'], contextWindow: 32000, maxTokens: 2048,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+        streamSimple() { throw new Error('No model request expected'); },
+      });
+      pi.on('session_before_compact', ({ preparation, customInstructions }) => customInstructions === 'cancel'
+        ? { cancel: true }
+        : { compaction: { summary: 'Fixture summary', firstKeptEntryId: '22222222', tokensBefore: preparation.tokensBefore } });
+      pi.registerCommand('fixture-append', { handler: async () => {
+        pi.sendMessage({ customType: 'fixture', content: 'Added after compaction', display: true });
+      } });
+    }`);
+    const timestamp = '2025-01-01T10:00:00.000Z';
+    const agent = { api: 'fixture-history', provider: 'fixture', model: 'offline-test', usage: {
+      input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    } };
+    const message = (id, parentId, payload) => ({ type: 'message', id, parentId, timestamp, message: { ...payload, timestamp: Date.parse(timestamp) } });
+    const entries = [
+      { type: 'session', version: 3, id: 'history-fixture', timestamp, cwd: await realpath(path.join(root, 'tasks/first')) },
+      message('11111111', null, { role: 'user', content: 'Original before compaction' }),
+      message('11111112', '11111111', { ...agent, role: 'assistant', stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: 'fixture-call', name: 'read', arguments: { path: 'history.txt' } }] }),
+      message('11111113', '11111112', { role: 'toolResult', toolCallId: 'fixture-call', toolName: 'read', isError: false,
+        content: [{ type: 'text', text: 'Fixture tool output' }] }),
+      message('11111114', '11111113', { ...agent, role: 'assistant', stopReason: 'stop',
+        content: [{ type: 'text', text: '**Pi answer** before compaction.' }] }),
+      message('22222222', '11111114', { role: 'user', content: 'Retained after compaction' }),
+    ];
+    await writeFile(history, entries.map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(piHome)}\nif [ "$1" = --export ]; then exec ${quote(piBinary)} "$@"; fi\nexec ${quote(piBinary)} --offline --no-approve --no-extensions --no-skills --no-themes --no-prompt-templates --session ${quote(history)} --model fixture/offline-test -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+    const core = await hc('server', 'start', '--json');
+    coreStarted = true;
+    assert.equal(core.live, 0);
+    desktop = await launch();
+    await desktop.evaluate(({ dialog, shell }, root) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+      shell.openPath = async (file) => { globalThis.openedHistory = file; return ''; };
+    }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6500);
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const rows = page.locator('.xterm-rows');
+    const historyButton = page.getByRole('button', { name: 'Open full conversation history' });
+    const input = page.locator('[data-terminal-input]');
+    async function command(text) {
+      await input.focus();
+      await page.keyboard.insertText(text);
+      await page.keyboard.press('Enter');
+    }
+    await rows.getByText('Original before compaction', { exact: true }).waitFor();
+    assert.equal(await historyButton.count(), 0);
+    await command('/compact cancel');
+    await rows.getByText('Compaction cancelled', { exact: false }).waitFor();
+    assert.equal(await historyButton.count(), 0);
+    await command('/compact');
+    try { await historyButton.waitFor(); }
+    catch (error) { throw new Error(`History button did not appear:\n${await rows.innerText()}`, { cause: error }); }
+    await historyButton.click();
+    const preview = page.getByRole('region', { name: 'Pi conversation history' });
+    await preview.getByText('Original before compaction', { exact: true }).waitFor();
+    assert.equal(await preview.getByText('Fixture tool output').count(), 0);
+    await preview.getByText('1 tool operation', { exact: true }).click();
+    await preview.getByText('read', { exact: true }).click();
+    await preview.getByText('Fixture tool output', { exact: true }).waitFor();
+    await preview.getByText('Conversation context compacted', { exact: true }).click();
+    await preview.getByText('Fixture summary', { exact: true }).waitFor();
+    await command('/fixture-append');
+    await rows.getByText('Added after compaction', { exact: false }).waitFor();
+    await preview.getByRole('button', { name: 'Refresh history' }).click();
+    await preview.getByText('Added after compaction', { exact: true }).waitFor();
+    const response = preview.getByRole('article', { name: 'Pi message' });
+    await response.getByText('Pi answer', { exact: true }).click();
+    await preview.getByRole('button', { name: 'Comment on selection' }).click();
+    await preview.getByRole('textbox', { name: 'Review comment' }).fill('A note about the old answer.');
+    await preview.getByRole('button', { name: 'Add comment', exact: true }).click();
+    await preview.getByText('A note about the old answer.', { exact: true }).waitFor();
+    await preview.getByRole('button', { name: 'Review notes (1)' }).click();
+    await response.getByText('Pi answer', { exact: true }).click();
+    await preview.getByRole('button', { name: 'Add selection to Pi draft' }).click();
+    await page.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^Source Pi/ }).click();
+    await preview.getByText(/^Selection added to Source Pi/).waitFor();
+    await page.waitForFunction((element) => document.activeElement === element, await input.elementHandle());
+    await page.keyboard.insertText('Shift Enter first line');
+    await page.keyboard.press('Shift+Enter');
+    await page.keyboard.insertText('Shift Enter second line');
+    await page.keyboard.press('F7');
+    await rows.getByText('History draft recorded 1', { exact: false }).waitFor();
+    const editorText = await readFile(draft, 'utf8');
+    assert.match(editorText, /\[Text note\][\s\S]*workspace:\/\/pi\/response\/history-fixture\/11111114[\s\S]*Pi answer before compaction/);
+    assert.match(editorText, /Shift Enter first line\nShift Enter second line/, 'Shift+Enter inserts a newline without submitting the draft');
+    assert.equal(await desktop.evaluate(() => globalThis.openedHistory), undefined, 'Opening the module does not launch the browser');
+    await preview.getByRole('button', { name: 'Export HTML' }).click();
+    let output;
+    const deadline = Date.now() + 8000;
+    while (!(output = await desktop.evaluate(() => globalThis.openedHistory)) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(output, `No history file was opened: ${await page.getByRole('status').allTextContents()}`);
+    const { stat } = require('node:fs/promises');
+    assert.equal((await stat(path.dirname(output))).mode & 0o077, 0);
+    await assert.rejects(stat(path.join(path.dirname(output), 'history.jsonl')), { code: 'ENOENT' });
+    const html = await readFile(output, 'utf8');
+    const [, encoded] = html.match(/id="session-data" type="application\/json">([^<]+)</);
+    const { entries: exported } = JSON.parse(Buffer.from(encoded, 'base64').toString());
+    assert.deepEqual(exported.filter((entry) => entry.message?.role === 'user').map((entry) => entry.message.content), ['Original before compaction', 'Retained after compaction']);
+    assert.ok(exported.some((entry) => entry.type === 'compaction' && entry.summary === 'Fixture summary'));
+    assert.ok(exported.some((entry) => entry.type === 'custom_message' && entry.content === 'Added after compaction'));
+    await desktop.close();
+    desktop = undefined;
+    await assert.rejects(stat(output), { code: 'ENOENT' });
+    desktop = await launch();
+    const reopened = await desktop.firstWindow();
+    await reopened.getByRole('button', { name: 'Open full conversation history' }).waitFor({ timeout: 6500 });
+    await reopened.locator('[data-terminal-input]').focus();
+    await reopened.keyboard.press('Shift+Enter');
+    await reopened.keyboard.insertText('Shift Enter after reattach');
+    await reopened.keyboard.press('F7');
+    await reopened.locator('.xterm-rows').getByText('History draft recorded 2', { exact: false }).waitFor({ timeout: 6500 });
+    assert.equal(await readFile(draft, 'utf8'), `${editorText}\nShift Enter after reattach`, 'Reattachment restores negotiated keys without losing the draft');
+  } finally {
+    try { await desktop?.close(); }
+    finally {
+      try { if (coreStarted) await hc('server', 'stop', '--json'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  }
+});
+
+test('Pi message colors follow the app theme without restarting Pi', { timeout: 45_000, skip: !hcBinary || !piBinary }, async () => {
+  const scratch = await mkdtemp(path.join('/tmp', 'ws-theme-'));
+  const root = path.join(scratch, 'workspace');
+  const piHome = path.join(scratch, 'pi-home');
+  const history = path.join(scratch, 'theme.jsonl');
+  const wrapper = path.join(scratch, 'pi-fixture');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'COLORFGBG']) delete env[key];
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
+  const launch = () => launchDesktop(path.join(scratch, 'profile'), { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+  async function piPid() {
+    const { terminals } = await hc('ls', '--json');
+    assert.equal(terminals.length, 1);
+    const { pid, argv } = await hc('get', terminals[0].address, '--json');
+    assert.equal(argv[0], wrapper);
+    assert.ok(pid);
+    return pid;
+  }
+  const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+  const text = 'Theme fixture message';
+  let desktop;
+  let coreStarted = false;
+
+  async function expectMessageTheme(page, theme) {
+    // Check the message's own ANSI background, not xterm's default background.
+    await page.waitForFunction(({ text, theme }) => [...document.querySelectorAll('.xterm-rows span')].some((span) => {
+      if (!span.textContent.includes(text)) return false;
+      const rgb = getComputedStyle(span).backgroundColor.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+      return rgb && rgb.slice(1).every((channel) => theme === 'light' ? Number(channel) > 170 : Number(channel) < 85);
+    }), { text, theme }, { timeout: 8000 });
+  }
+
+  try {
+    await Promise.all([createFixture(root), mkdir(piHome), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    await writeFile(path.join(piHome, 'settings.json'), JSON.stringify({ theme: 'system', tuiMode: 'fullscreen' }));
+    const timestamp = new Date().toISOString();
+    await writeFile(history, [
+      { type: 'session', version: 3, id: 'theme-fixture', timestamp, cwd: await realpath(path.join(root, 'tasks/first')) },
+      { type: 'message', id: '12345678', parentId: null, timestamp, message: { role: 'user', content: text, timestamp: Date.parse(timestamp) } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(piHome)}\nexec ${quote(piBinary)} --offline --no-approve --no-extensions --no-skills --no-prompt-templates --session ${quote(history)} "$@"\n`, { mode: 0o700 });
+    const core = await hc('server', 'start', '--json');
+    coreStarted = true;
+    assert.equal(core.live, 0, 'Use only the isolated Herdr fixture');
+    desktop = await launch();
+    await desktop.evaluate(({ dialog }, fixture) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] }); }, root);
+    const page = await desktop.firstWindow();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await applicationMenuItem(desktop, 'theme-light', { click: true });
+    await page.locator('html[data-theme="light"]').waitFor({ state: 'attached' });
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    await expectMessageTheme(page, 'light');
+    const pid = await piPid();
+
+    await applicationMenuItem(desktop, 'theme-dark', { click: true });
+    await expectMessageTheme(page, 'dark');
+    await applicationMenuItem(desktop, 'theme-system', { click: true });
+    await applicationMenuItem(desktop, 'theme-system', { checked: true });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expectMessageTheme(page, 'light');
+    assert.equal(await piPid(), pid);
+
+    // Leave Pi running with dark colors and reopen the app with a light system scheme.
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expectMessageTheme(page, 'dark');
+    await desktop.close();
+    desktop = await launch();
+    const reopened = await desktop.firstWindow();
+    await reopened.emulateMedia({ colorScheme: 'light' });
+    await expectMessageTheme(reopened, 'light');
+    assert.equal(await piPid(), pid);
+  } finally {
+    try { await desktop?.close(); }
+    finally {
+      try { if (coreStarted) await hc('server', 'stop', '--json'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  }
+});
+
 test('Pi fullscreen renders and previews Kitty tool images through Herdr', { timeout: 45_000, skip: !hcBinary || !piBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-kitty-'));
   const root = path.join(scratch, 'workspace');
@@ -1474,6 +2943,8 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
   try {
     await Promise.all([createFixture(root), mkdir(piHome), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
     await writeFile(path.join(piHome, 'settings.json'), JSON.stringify({ tuiMode: 'fullscreen', terminal: { showImages: true } }));
+    const notePath = path.join(root, 'tasks/first/preview-note.md');
+    await writeFile(notePath, '# Preview history note');
     const timestamp = Date.now();
     const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
     const reply = { role: 'assistant', api: 'openai-responses', provider: 'openai', model: 'gpt-4o', usage, stopReason: 'stop', timestamp };
@@ -1497,7 +2968,7 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
     await desktop.evaluate(({ dialog }, fixture) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] }); }, root);
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6000);
-    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await openWorkspaceFromMenu(desktop);
     await page.getByRole('button', { name: /^First task/ }).click();
     await page.locator('.xterm-rows').getByText('Kitty image fixture ready', { exact: true }).waitFor();
     await waitForImage(page);
@@ -1554,6 +3025,16 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
     await input.press('Control+End');
     await inlineImage.click();
     assert.equal(await page.getByRole('tab', { name: 'Image preview', exact: true }).count(), 1, 'A new click reuses the image module');
+    const imageChoice = /Image\s+48 × 32/;
+    await right.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+    const files = right.getByLabel('Task files', { exact: true });
+    await files.getByRole('button', { name: 'preview-note.md', exact: true }).click();
+    await files.getByRole('heading', { name: 'Preview history note' }).waitFor();
+    await right.getByRole('button', { name: 'Close Image preview', exact: true }).click();
+    await files.getByRole('button', { name: 'Recent previews' }).click();
+    await page.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: imageChoice }).first().click();
+    await rendered.waitFor();
     const { terminals } = await hc('ls', '--json');
     assert.equal(terminals.length, 1);
     const { address } = terminals[0];
@@ -1567,7 +3048,18 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
     await reopened.getByRole('tab', { name: /^First task/ }).click();
     await reopened.locator('.xterm-rows').getByText('Kitty image fixture ready', { exact: true }).waitFor();
     await waitForImage(reopened);
-    assert.equal(await reopened.getByRole('tab', { name: 'Image preview', exact: true }).count(), 0, 'Image previews are not saved in the layout');
+    await reopened.getByRole('tab', { name: 'Image preview', exact: true, selected: true }).waitFor();
+    const restoredPreview = reopened.getByRole('region', { name: 'Image preview', exact: true });
+    await reopened.waitForFunction(() => document.querySelector('img[alt="Terminal image"]')?.naturalWidth === 48);
+    const restoredFiles = reopened.getByLabel('Task files', { exact: true });
+    await reopened.getByRole('tab', { name: 'Files', exact: true }).click();
+    await restoredFiles.getByRole('heading', { name: 'Preview history note' }).waitFor();
+    await restoredFiles.getByRole('button', { name: 'Recent previews' }).click();
+    await reopened.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: imageChoice }).first().click();
+    await restoredPreview.getByRole('button', { name: 'Recent previews' }).click();
+    assert.equal(await reopened.getByRole('dialog', { name: 'Recent previews' }).getByRole('button').first().textContent().then((text) => text.startsWith('Image')), true);
+    await reopened.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: /File\s+tasks\/first\/preview-note\.md/ }).click();
+    await restoredFiles.getByRole('heading', { name: 'Preview history note' }).waitFor();
     assert.equal((await hc('get', address, '--json')).pid, pid, 'Reattachment must keep the same Pi process');
   } finally {
     try { await desktop?.close(); }
@@ -1659,7 +3151,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     `);
     const timestamp = '2025-01-01T10:00:00.000Z';
     const docsHref = 'https://example.invalid/docs?mode=copy#links';
-    const originalMarkdown = `## Old answer before installation\n\n[Fixture docs](${docsHref}) · [Local file](file:///tmp/example.md)\n\n| Item | Count |\n| --- | --- |\n| Fixture | 42 |`;
+    const originalMarkdown = `## Old answer before installation\n\n[Fixture docs](${docsHref}) · [Local file](file:///tmp/example.md)\n\n[Open retired task](workspace://task/retired) · [Missing task](workspace://task/does-not-exist)\n\n| Item | Count |\n| --- | --- |\n| Fixture | 42 |`;
     const oldSession = [
       { type: 'session', version: 3, id: 'conversation-before-workspace', timestamp, cwd: await realpath(path.join(root, 'tasks/first')) },
       { type: 'message', id: 'a0b1c2d3', parentId: null, timestamp, message: { role: 'user', content: 'Show the history fixture.', timestamp: Date.parse(timestamp) } },
@@ -1681,7 +3173,7 @@ test('new terminals are independent and saved terminals survive Electron restart
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] });
     }, root);
     const page = await desktop.firstWindow();
-    await page.getByRole('button', { name: 'Open Workspace' }).click();
+    await openWorkspaceFromMenu(desktop);
     await page.getByRole('button', { name: /^First task/ }).click();
     const zones = page.getByRole('tabpanel').getByRole('region', { name: 'Zone', exact: true });
     const pi = zones.filter({ has: page.getByRole('tab', { name: 'first', exact: true }) });
@@ -1695,17 +3187,16 @@ test('new terminals are independent and saved terminals survive Electron restart
     await expectTerminalFocus(inputs.first());
     const focusedBorder = await border(pi);
     const piInput = await inputs.first().elementHandle();
-    async function openPiPreview(page, terminal, heading = 'Old answer before installation') {
-      const label = '[ Open in Workspace ]';
+    async function clickTerminalLink(page, terminal, label, expectedColumn) {
       const rows = terminal.locator('.xterm-rows');
       let link;
       try {
         // xterm may replace rows on resize; find the link and its coordinates in one read.
-        link = await (await page.waitForFunction(({ rows, label }) => {
+        link = await (await page.waitForFunction(({ rows, label, expectedColumn }) => {
           const row = [...rows.children].findLast((node) => node.textContent.replaceAll('\u00a0', ' ').includes(label));
           if (!row) return false;
           const column = row.textContent.replaceAll('\u00a0', ' ').indexOf(label);
-          if (column !== 1) throw new Error(`Expected a one-cell indent, got column ${column}: ${row.textContent}`);
+          if (expectedColumn !== undefined && column !== expectedColumn) throw new Error(`Expected column ${expectedColumn}, got ${column}: ${row.textContent}`);
           const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
           for (let text; (text = walker.nextNode());) {
             const start = text.textContent.replaceAll('\u00a0', ' ').indexOf(label);
@@ -1717,14 +3208,23 @@ test('new terminals are independent and saved terminals survive Electron restart
             if (width && height) return { x: x + width / 2, y: y + height / 2 };
           }
           return false;
-        }, { rows: await rows.elementHandle(), label }, { timeout: 4000 })).jsonValue();
-      } catch (error) { throw new Error(`Preview link is missing: ${await rows.innerText()}`, { cause: error }); }
+        }, { rows: await rows.elementHandle(), label, expectedColumn }, { timeout: 4000 })).jsonValue();
+      } catch (error) { throw new Error(`Terminal link ${label} is missing: ${await rows.innerText()}`, { cause: error }); }
       await page.mouse.move(link.x, link.y);
+      await terminal.locator('.xterm-cursor-pointer').waitFor({ timeout: 3000 });
       await page.mouse.click(link.x, link.y);
+    }
+    async function openPiPreview(page, terminal, heading = 'Old answer before installation') {
+      await clickTerminalLink(page, terminal, '[ Open in Workspace ]', 1);
       const preview = page.getByRole('article', { name: 'Pi response' });
       await preview.getByRole('heading', { name: heading }).waitFor();
       return preview;
     }
+    const retiredTab = page.getByRole('tab', { name: 'Retired child', exact: true });
+    await clickTerminalLink(page, pi, 'Open retired task');
+    await page.getByRole('tabpanel').getByRole('heading', { name: 'Briefing for retired' }).waitFor({ timeout: 5000 });
+    assert.equal(await retiredTab.getAttribute('aria-selected'), 'true');
+    await page.getByRole('tab', { name: /^First task/ }).click();
     const readHistory = async () => (await readFile(history, 'utf8')).trim().split('\n').map(JSON.parse);
     const historyPreview = await openPiPreview(page, pi);
     assert.match(await historyPreview.getByRole('table').innerText(), /Fixture\s+42/);
@@ -1746,6 +3246,16 @@ test('new terminals are independent and saved terminals survive Electron restart
     await zones.filter({ has: historyPreview }).getByRole('button', { name: 'Copy Markdown' }).click();
     await page.getByRole('status').filter({ hasText: 'Markdown copied.' }).waitFor();
     assert.equal(await page.evaluate(() => window.copiedPreviewMarkdown), originalMarkdown);
+    await historyPreview.getByRole('link', { name: 'Missing task' }).click();
+    await page.getByRole('alert').filter({ hasText: 'Task “does-not-exist” was not found in this workspace.' }).waitFor();
+    await historyPreview.getByRole('link', { name: 'Open retired task' }).click();
+    await page.getByRole('tabpanel').getByRole('heading', { name: 'Briefing for retired' }).waitFor({ timeout: 5000 });
+    assert.equal(await retiredTab.count(), 1, 'Opening a task link again must reuse its screen tab');
+    assert.equal(await retiredTab.getAttribute('aria-selected'), 'true');
+    assert.equal(await desktop.evaluate(() => globalThis.previewOpenedHref), docsHref, 'Task links must stay in the app');
+    assert.equal(page.url(), rendererUrl);
+    await page.getByRole('button', { name: 'Close tab: Retired child', exact: true }).click();
+    await page.getByRole('tab', { name: /^First task/ }).click();
     await zones.filter({ has: historyPreview }).getByRole('button', { name: 'Close Pi response' }).click();
     assert.equal(await piInput.evaluate((node) => node.isConnected), true, 'Previewing history must preserve the Pi view');
     assert.deepEqual((await readHistory()).filter((entry) => entry.type !== 'thinking_level_change'), oldSession,
@@ -1768,7 +3278,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     assert.equal(await border(shell), focusedBorder);
     assert.notEqual(await border(pi), focusedBorder);
     await page.keyboard.type('n=42; printf "shell-test-%s\\n" "$n"');
-    await page.keyboard.press('Enter');
+    await page.keyboard.press('Shift+Enter');
     const shellOutput = shell.locator('.xterm-rows').getByText('shell-test-42', { exact: true });
     await shellOutput.waitFor();
     const retainedShell = await shell.locator('[data-terminal-input]').elementHandle();
@@ -1952,8 +3462,10 @@ test('new terminals are independent and saved terminals survive Electron restart
     await restoredCard.getByText('Agent idle', { exact: true }).waitFor();
     assert.equal(await restoredCard.getByText('Turn complete', { exact: true }).count(), 0, 'Reading a turn survives restart');
     await restoredCard.getByText('Question awaiting an answer', { exact: true }).waitFor();
-    assert.equal(await reopened.getByRole('tab').count(), 2);
-    await reopened.getByRole('tab', { name: /^First task/ }).waitFor();
+    const reopenedScreens = reopened.getByRole('tablist', { name: 'Workspace screens' });
+    assert.equal(await reopenedScreens.getByRole('tab').count(), 2);
+    await reopenedScreens.getByRole('tab', { name: /^First task/ }).waitFor();
+    await reopened.getByRole('tab', { name: 'Tasks', selected: true, exact: true }).waitFor();
     assert.equal(await reopened.locator('.xterm').count(), 0);
     assert.equal((await activePi()).pid, before.pid);
     const sessionMonitor = reopened.getByRole('button', { name: 'Pi sessions', exact: true });
@@ -1966,6 +3478,23 @@ test('new terminals are independent and saved terminals survive Electron restart
     await detachedEntry.getByText(`${before.address} · ${detachedPi.status.state}`, { exact: true }).waitFor();
     if (process.platform !== 'win32') await detachedEntry.getByText(/\d+ (MiB|GiB)/).waitFor();
     await reopened.keyboard.press('Escape');
+    const dock = reopened.getByRole('button', { name: 'Open Inbox', exact: true });
+    await dock.click();
+    const inbox = reopened.getByRole('region', { name: 'Inbox', exact: true });
+    const piCase = inbox.getByRole('listitem').filter({ hasText: 'Pi needs an answer' });
+    await piCase.waitFor();
+    assert.match(await dock.getAttribute('title'), /1 case needs attention/);
+    await piCase.getByRole('button', { name: 'Open in Pi' }).click();
+    await reopenedScreens.getByRole('tab', { name: /^First task/, selected: true }).waitFor();
+    await sessionMonitor.getByText('Pi: 1 attached · 0 detached', { exact: true }).waitFor();
+    assert.equal((await activePi()).pid, before.pid, 'Opening the case attaches the existing Pi process');
+    await dock.click();
+    await piCase.waitFor();
+    const [pendingCase] = (await reopened.evaluate(root => window.workspace.getInbox(root), await realpath(root))).items;
+    assert.equal(pendingCase.disposition.kind, 'active', 'Opening Pi does not clear the question');
+    await piCase.getByRole('button', { name: 'Done', exact: true }).click();
+    await piCase.waitFor({ state: 'hidden' });
+    await reopened.getByRole('tab', { name: 'Tasks', exact: true }).click();
     await writeFile(stimulus, 'working - -');
     await restoredCard.getByText('Agent working', { exact: true }).waitFor();
     await writeFile(stimulus, 'done - -');
@@ -1976,7 +3505,19 @@ test('new terminals are independent and saved terminals survive Electron restart
     restoredCard = reopened.getByRole('button', { name: /^First task/ });
     await restoredCard.getByText('Turn complete', { exact: true }).waitFor();
     assert.equal(await restoredCard.getByText('Question awaiting an answer', { exact: true }).isVisible(), true);
+    const reloadDock = reopened.getByRole('button', { name: 'Open Inbox', exact: true });
+    await reloadDock.click();
+    const reloadInbox = reopened.getByRole('region', { name: 'Inbox', exact: true });
+    await reloadInbox.getByRole('button', { name: /^Done/ }).click();
+    await reloadInbox.getByRole('heading', { name: 'Pi needs an answer' }).waitFor();
     await writeFile(stimulus, '- close restart');
+    await reloadInbox.getByRole('heading', { name: 'Pi needs an answer' }).waitFor({ state: 'hidden' });
+    await writeFile(stimulus, '- open new');
+    await reloadInbox.getByRole('button', { name: /^Needs attention/ }).click();
+    await reloadInbox.getByRole('heading', { name: 'Pi needs an answer' }).waitFor();
+    await writeFile(stimulus, '- close new');
+    await reloadInbox.getByRole('heading', { name: 'Pi needs an answer' }).waitFor({ state: 'hidden' });
+    await reopened.getByRole('tab', { name: 'Tasks', exact: true }).click();
     await restoredCard.getByText('Question awaiting an answer', { exact: true }).waitFor({ state: 'detached' });
     await restoredCard.click();
     const restoredZones = reopened.getByRole('region', { name: 'Zone', exact: true });
@@ -2085,7 +3626,8 @@ test('new terminals are independent and saved terminals survive Electron restart
     await assert.rejects(reopened.evaluate((workspaceRoot) => window.workspace.insertPiDraft(workspaceRoot, 'second', 'Wrong task'), await realpath(root)), /Open a Pi terminal for this task first/);
     await assert.rejects(reopened.evaluate((workspaceRoot) => window.workspace.insertPiDraft(workspaceRoot, 'first', 'text\x1b[201~'), await realpath(root)), /control characters/);
     await reviewZone.getByRole('button', { name: 'Add review to Pi draft' }).click();
-    await reviewZone.getByText('Added to the Pi draft. Nothing was sent.').waitFor();
+    await reopened.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^first ·/ }).click();
+    await reviewZone.getByText(/^Review added to first/).waitFor();
     // Verify the full multiline draft below from Pi's editor snapshot, not the viewport.
     assert.equal(await readFile(history, 'utf8'), transcript, 'Draft insertion must not submit a turn');
     assert.equal((await activePi()).pid, replacement.pid, 'Inserting review notes must not replace Pi');
@@ -2093,7 +3635,8 @@ test('new terminals are independent and saved terminals survive Electron restart
     async function quoteToDraft() {
       await responseForReview.getByRole('heading', { name: 'New offline answer' }).click();
       await reviewZone.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Add selection to Pi draft' }).click();
-      await reviewZone.getByText('Selection added to the Pi draft.').waitFor();
+      await reopened.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^first ·/ }).click();
+      await reviewZone.getByText(/^Selection added to first/).waitFor();
       const input = await restoredPi.locator('.xterm-helper-textarea').elementHandle();
       await reopened.waitForFunction((input) => document.activeElement === input, input, { timeout: 5000 });
     }
@@ -2111,7 +3654,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     assert.equal(parts[0], 'Existing draft text\n\n');
     assert.equal(parts.length, 4);
     const expected = { source: JSON.parse(parts[1].slice(0, parts[1].indexOf('\n}')) + '\n}').source, quote: 'New offline answer' };
-    assert.match(expected.source, /^workspace-pi:\/\/response\/.+:1:1$/);
+    assert.match(expected.source, /^workspace:\/\/pi\/response\/.+:1:1$/);
     const json = JSON.stringify(expected, null, 2);
     assert.deepEqual(parts.slice(1), [
       `${json}\nPlease expand this explanation.\n\n`,
@@ -2125,14 +3668,23 @@ test('new terminals are independent and saved terminals survive Electron restart
       .getByText('Pi: 0 attached · 1 detached', { exact: true }).waitFor();
     assert.equal((await activePi()).pid, replacement.pid, 'Closing a Pi view only detaches it');
     await responseForReview.getByRole('heading', { name: 'New offline answer' }).click();
-    await reviewZone.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Add selection to Pi draft' }).click();
-    await reviewZone.getByText('Selection added to the Pi draft.').waitFor();
-    assert.equal(await restoredPi.count(), 0, 'Sending a quote must not reopen a closed module');
+    assert.equal(await reviewZone.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Add selection to Pi draft' }).isDisabled(), true);
+    assert.equal(await restoredPi.count(), 0, 'A detached Pi is never an implicit recipient');
     await reviewZone.getByRole('button', { name: 'Split side by side' }).click();
     await restoredZones.getByRole('button', { name: 'Open Pi terminal' }).click();
     await restoredPi.getByRole('button', { name: 'End session' }).waitFor();
     const livePi = await terminalsFor(wrapper);
     assert.equal(new Set(livePi.map(({ pid }) => pid)).size, 2, 'Opening Pi must not attach to the closed module’s process');
+
+    await desktop.close();
+    desktop = await launch();
+    const afterRestart = await desktop.firstWindow();
+    const savedResponse = afterRestart.getByRole('article', { name: 'Pi response' });
+    await savedResponse.getByRole('heading', { name: 'New offline answer' }).waitFor();
+    const responseZone = afterRestart.getByRole('region', { name: 'Zone', exact: true }).filter({ has: savedResponse });
+    await responseZone.getByRole('button', { name: 'Recent previews' }).click();
+    await afterRestart.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: /Pi response\s+Old answer before installation/ }).click();
+    await savedResponse.getByRole('heading', { name: 'Old answer before installation' }).waitFor();
   } finally {
     try { await desktop?.close(); }
     finally {

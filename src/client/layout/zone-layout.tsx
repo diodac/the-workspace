@@ -1,11 +1,12 @@
 import * as Popover from '@radix-ui/react-popover';
 import { Columns2, Maximize, Minimize, Plus, Rows2, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties, DragEvent, PointerEvent, ReactNode } from 'react';
+import type { CSSProperties, DragEvent, MouseEventHandler, PointerEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { TabMenuAction } from '../../shared/desktop-api';
 import { TabNameDialog } from '../ui/tab-name-dialog';
-import type { SplitDirection, ZoneModule, ZoneTree } from './zone-tree';
+import { ModuleReferenceContext, useModuleReferences } from './module-reference';
+import type { SplitDirection, SplitPlacement, ZoneModule, ZoneTree } from './zone-tree';
 
 type ModuleChoice<Module> = { value: Module; label: string };
 
@@ -13,7 +14,7 @@ interface ZoneLayoutProps<Module> {
   tree: ZoneTree<Module>;
   maximizedZone: string | undefined;
   onToggleMaximize(id: string): void;
-  onSplit(id: string, direction: SplitDirection): void;
+  onSplit(id: string, direction: SplitDirection, placement: SplitPlacement): void;
   onResize(id: string, ratio: number): void;
   onCloseZone(id: string): void;
   onCloseModule(zoneId: string, moduleId: string): void;
@@ -22,7 +23,8 @@ interface ZoneLayoutProps<Module> {
   onMoveModule(sourceId: string, moduleId: string, destinationId: string): void;
   moduleChoices: readonly ModuleChoice<Module>[];
   onAddModule(zoneId: string, module: Module): void;
-  moduleTitle(module: Module): string;
+  moduleTitle(module: Module, moduleId: string): string;
+  renderTabIcon?(module: ZoneModule<Module>): ReactNode;
   showTabMenu(x: number, y: number, canDetach: boolean, attachment?: string): Promise<TabMenuAction | null>;
   onRenameModule(moduleId: string, title?: string): void;
   renderTabIndicator?(module: ZoneModule<Module>): ReactNode;
@@ -99,9 +101,22 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, onAttachmentCha
   return createPortal(render(entry.value, { moduleId: entry.id, zoneId, selected, actionsHost, onAttachmentChange }), body);
 }
 
-export function ZoneIconButton({ label, children, onClick, disabled }: { label: string; children: ReactNode; onClick(): void; disabled?: boolean }) {
-  return <button type="button" aria-label={label} title={label} className="zone-icon-button" onClick={onClick} disabled={disabled}>{children}</button>;
+export function ZoneIconButton({ label, title = label, children, onClick, onContextMenu, disabled }: {
+  label: string;
+  title?: string;
+  children: ReactNode;
+  onClick: MouseEventHandler<HTMLButtonElement>;
+  onContextMenu?: MouseEventHandler<HTMLButtonElement>;
+  disabled?: boolean;
+}) {
+  return <button type="button" aria-label={label} title={title} className="zone-icon-button"
+    onClick={onClick} onContextMenu={onContextMenu} disabled={disabled}>{children}</button>;
 }
+
+const splitActions = [
+  { direction: 'side-by-side', label: 'Split side by side', reverseSide: 'on the left', Icon: Columns2 },
+  { direction: 'top-and-bottom', label: 'Split top and bottom', reverseSide: 'above', Icon: Rows2 },
+] as const;
 
 function AddModuleMenu<Module>({ choices, onAdd }: { choices: readonly ModuleChoice<Module>[]; onAdd(module: Module): void }) {
   return <Popover.Root>
@@ -165,8 +180,9 @@ const dropZone = (target: EventTarget | null) => target instanceof Element
 
 export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
   onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onRenameModule,
-  renderTabIndicator, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
+  renderTabIcon, renderTabIndicator, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
   const prefix = useId();
+  const { setHint, moduleId: referencedModule } = useModuleReferences();
   const panelId = (moduleId: string) => `${prefix}-module-${moduleId}`;
   const drag = useRef<{ zoneId: string; moduleId: string }>(undefined);
   const attachments = useRef(new Map<string, string>());
@@ -201,7 +217,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   // Keep zones mounted while maximized, and keep module mounts independent of zone placement.
   const fullBounds = { x: full, y: full };
   const placements = Array.from(place(tree, fullBounds));
-  return <div className="relative min-h-0 min-w-0 flex-1"
+  return <ModuleReferenceContext.Provider value={setHint}><div className="relative min-h-0 min-w-0 flex-1"
     onDragOver={(event) => {
       const zoneId = destination(event);
       if (zoneId) {
@@ -238,8 +254,16 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
             {maximized ? <Minimize /> : <Maximize />}
           </ZoneIconButton>
         )}
-        <ZoneIconButton label="Split side by side" disabled={maximized} onClick={() => onSplit(id, 'side-by-side')}><Columns2 /></ZoneIconButton>
-        <ZoneIconButton label="Split top and bottom" disabled={maximized} onClick={() => onSplit(id, 'top-and-bottom')}><Rows2 /></ZoneIconButton>
+        {splitActions.map(({ direction, label, reverseSide, Icon }) => (
+          <ZoneIconButton key={direction} label={label} title={`${label} (Ctrl+click to add a zone ${reverseSide})`} disabled={maximized}
+            onClick={(event) => onSplit(id, direction, event.ctrlKey ? 'before' : 'after')}
+            onContextMenu={(event) => {
+              // Chromium on macOS dispatches contextmenu instead of click for Ctrl+left-click.
+              if (maximized || !event.ctrlKey || event.button !== 0) return;
+              event.preventDefault();
+              onSplit(id, direction, 'before');
+            }}><Icon /></ZoneIconButton>
+        ))}
         {modules.length === 0 && <ZoneIconButton label="Close zone" onClick={() => onCloseZone(id)}><X /></ZoneIconButton>}
         {moduleChoices.length > 0 && <AddModuleMenu choices={moduleChoices} onAdd={(module) => onAddModule(id, module)} />}
       </>;
@@ -250,14 +274,15 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
           {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
             : <div role="tablist" aria-label="Zone modules" className="zone-tabs">
               {modules.map((module, index) => {
-                const title = module.title ?? moduleTitle(module.value);
+                const title = module.title ?? moduleTitle(module.value, module.id);
+                const icon = renderTabIcon?.(module);
                 const panel = panelId(module.id);
                 const selected = module.id === activeId;
                 const indicator = renderTabIndicator?.(module);
                 return <div key={module.id} className="zone-tab" data-active={selected}>
                   <button type="button" id={`${panel}-tab`} role="tab" aria-selected={selected} aria-controls={panel}
                     aria-label={title} aria-describedby={indicator ? `${panel}-indicator` : undefined} aria-haspopup="menu"
-                    tabIndex={selected ? 0 : -1} className="zone-tab-label" draggable title={title}
+                    tabIndex={selected ? 0 : -1} className="zone-tab-label" data-referenced={module.id === referencedModule || undefined} draggable title={title}
                     onClick={() => {
                       onActivateModule(id, module.id);
                       onEnterModule?.(module);
@@ -289,8 +314,9 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                       event.dataTransfer.setData(moduleDragType, module.id);
                     }}
                     onDragEnd={endDrag}>
+                    {icon && <span aria-hidden="true" className="inline-flex shrink-0">{icon}</span>}
                     {indicator && <span id={`${panel}-indicator`} className="inline-flex shrink-0">{indicator}</span>}
-                    <span className="truncate">{title}</span>
+                    <span className="min-w-0 truncate">{title}</span>
                   </button>
                   {renderTabActions?.(module, id)}
                   <span id={`${panel}-actions`} />
@@ -317,5 +343,5 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
     )) : [])}
     {nameEditor && <TabNameDialog title={nameEditor.title} onSave={saveName} onCancel={() => setNameEditor(undefined)}
       onReset={nameEditor.customized ? () => saveName() : undefined} />}
-  </div>;
+  </div></ModuleReferenceContext.Provider>;
 }

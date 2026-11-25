@@ -1,13 +1,18 @@
+import { installGitViewer, viewerOrigin } from './git-viewer';
 import { webUrl } from '../shared/web-url';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, safeStorage, shell } from 'electron';
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
-import { readFile, realpath } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from '../backend/server';
-import { channels, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget, parsePiResponseLink } from '../shared/desktop-api';
+import { channels, isAppTheme, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget } from '../shared/desktop-api';
+import { isPiLinkId, parsePiResponseLink } from '../shared/workspace-links';
 import { isMcpAppId } from '../shared/mcp-app';
-import type { OpenedWorkspace, TabMenuAction, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
+import { alertPresentation, type PiAlertsUpdate } from '../shared/pi-alerts';
+import type { ApplicationMenuCommand, ApplicationMenuState, OpenedWorkspace, TabMenuAction, TerminalColors, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
 import { createOpenTabsStore } from './open-tabs';
 import { samplePerformance } from './performance';
 import { createLastWorkspaceStore } from './last-workspace';
@@ -15,7 +20,9 @@ import { installPiExtensions } from './pi-extensions';
 import { startAppRestartEndpoint } from './app-restart';
 import { readWindowState, saveWindowState } from './window-state';
 import { createJiraCredentialStore } from './jira-credentials';
-import { installApplicationMenu } from './application-menu';
+import { installApplicationMenu, updateApplicationMenu } from './application-menu';
+import { createBrowserViews, readBrowserRequest } from './browser-views';
+import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
 if (hiddenTestWindow && process.platform === 'darwin') app.setActivationPolicy('prohibited');
@@ -28,6 +35,24 @@ let window: BrowserWindow | null = null;
 let activeRoot: string | undefined;
 let rendererReady = false;
 let settingsRequested = false;
+const browser = createBrowserViews({
+  resolvePi: ({ root, taskId }, attachment) => server.terminal.browserChannelForAttachment(root, taskId, attachment),
+  publish(owner, state) {
+    if (window === owner && !owner.isDestroyed()) owner.webContents.send(channels.browserChanged, state);
+  },
+  requestOpen(owner, request) {
+    if (window !== owner || owner.isDestroyed() || !rendererReady || activeRoot !== request.root) throw new Error('Workspace is not ready.');
+    owner.webContents.send(channels.browserOpenRequest, request);
+  },
+  async approveOrigin(owner, origin, signal) {
+    const { response } = await dialog.showMessageBox(owner, {
+      type: 'question', title: 'Workspace Browser', message: `Allow Pi to use ${origin}?`,
+      detail: 'Pi can read and interact with pages on this origin in this Browser card. You can stop sharing at any time.',
+      buttons: ['Cancel', 'Allow'], cancelId: 0, defaultId: 0, signal,
+    });
+    return response === 1;
+  },
+});
 
 function deliverSettingsRequest() {
   if (!settingsRequested || !rendererReady || !window || window.isDestroyed()) return;
@@ -44,18 +69,49 @@ function requestSettings() {
   }
 }
 
+function runMenuCommand(command: ApplicationMenuCommand) {
+  if (rendererReady && window && !window.isDestroyed()) window.webContents.send(channels.applicationMenuCommand, command);
+}
+
+let browserResetRequested = false;
+async function requestBrowserReset() {
+  const owner = window;
+  const root = activeRoot;
+  if (!owner || owner.isDestroyed() || browserResetRequested) return;
+  if (!root) {
+    await dialog.showMessageBox(owner, { message: 'Open a workspace before clearing browsing data.' });
+    return;
+  }
+  const generation = terminalGeneration;
+  browserResetRequested = true;
+  try {
+    const { response } = await dialog.showMessageBox(owner, {
+      type: 'warning', title: 'Workspace Browser', message: 'Clear browsing data for this workspace?',
+      detail: 'This signs you out, clears cookies and site data, and revokes Pi access. Browser tabs and their saved addresses stay in place.',
+      buttons: ['Cancel', 'Clear data'], cancelId: 0, defaultId: 0,
+    });
+    if (response !== 1 || owner.isDestroyed() || window !== owner || activeRoot !== root || terminalGeneration !== generation) return;
+    await browser.clearData(root);
+  } catch (error) {
+    console.error('Could not clear browser data:', error);
+    if (!owner.isDestroyed()) await dialog.showMessageBox(owner, { type: 'error', message: 'Could not clear browsing data.' });
+  } finally { browserResetRequested = false; }
+}
+
 function activateWorkspace(root: string) {
   if (activeRoot === root) return;
-  detachTerminalViews();
+  resetWindowViews();
   activeRoot = root;
   server.activateWorkspace(root);
 }
 let choosing = false;
 let restoring: Promise<OpenedWorkspace | null> | undefined;
 let terminalGeneration = 0;
+const historyExports = new Set<string>();
 
-function detachTerminalViews(): void {
+function resetWindowViews(): void {
   terminalGeneration++;
+  browser.closeAll();
   server.terminal.detachAll();
 }
 
@@ -67,9 +123,22 @@ function terminalSize(input: unknown): TerminalSize {
   return { cols, rows };
 }
 
+function terminalColors(input: unknown): TerminalColors {
+  const { foreground, background, cursor } = (input ?? {}) as Partial<TerminalColors>;
+  const isColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
+  if (!isColor(foreground) || !isColor(background) || !isColor(cursor)) throw new Error('Invalid terminal colors.');
+  return { foreground, background, cursor };
+}
+
 function attachmentId(input: unknown): string {
   if (typeof input !== 'string' || input.length !== 36) throw new Error('Invalid terminal attachment.');
   return input;
+}
+
+function historyRef(input: unknown) {
+  const { attachment, sessionId } = (input ?? {}) as { attachment?: unknown; sessionId?: unknown };
+  if (!isPiLinkId(sessionId)) throw new Error('Invalid Pi session ID.');
+  return { attachment: attachmentId(attachment), sessionId };
 }
 
 function requireApplicationWindow(event: IpcMainInvokeEvent): BrowserWindow {
@@ -103,15 +172,20 @@ async function openWindow(): Promise<void> {
   next.on('close', () => saveWindowState(stateFile, next));
   next.on('closed', () => {
     if (window !== next) return;
-    detachTerminalViews();
+    resetWindowViews();
     window = null;
     rendererReady = false;
+    updateApplicationMenu();
   });
   next.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
     // An embedded MCP App navigates its own frames without reloading Workspace.
     if (window !== next || !isMainFrame || isSameDocument) return;
     rendererReady = false;
-    detachTerminalViews();
+    updateApplicationMenu();
+    resetWindowViews();
+  });
+  next.webContents.on('will-frame-navigate', event => {
+    if (event.frame?.url.startsWith(viewerOrigin + '/')) event.preventDefault();
   });
   next.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   next.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -140,6 +214,7 @@ async function readTerminalProfileId(profile: string): Promise<string | undefine
 }
 
 app.whenReady().then(async () => {
+  installGitViewer();
   const profile = app.getPath('userData');
   const terminalProfileId = await readTerminalProfileId(profile);
   const piExtensions = await installPiExtensions(profile);
@@ -163,6 +238,10 @@ app.whenReady().then(async () => {
   });
   server = createServer(undefined, { profile, terminalProfileId, readJiraCredentials: jira.readCredentials,
     jiraRequest: (input, init) => net.fetch(input, init), ...piExtensions });
+  const alertEndpoint = await server.startNotifyEndpoint().catch((error: unknown) => {
+    console.error('Could not enable workspace_notify:', error);
+    return undefined;
+  });
   const lastWorkspace = createLastWorkspaceStore(join(profile, 'last-workspace.json'));
   const tabs = createOpenTabsStore();
   let tabWrites = 0;
@@ -181,6 +260,15 @@ app.whenReady().then(async () => {
     rendererReady = true;
     deliverSettingsRequest();
     return server.getBackendStatus();
+  });
+  ipcMain.handle(channels.applicationMenuState, (event, input: unknown) => {
+    requireApplicationWindow(event);
+    if (!input || typeof input !== 'object') throw new Error('Invalid application menu state.');
+    const { theme, showPerformance, canOpenWorkspace } = input as Partial<ApplicationMenuState>;
+    if (!isAppTheme(theme) || typeof showPerformance !== 'boolean' || typeof canOpenWorkspace !== 'boolean') {
+      throw new Error('Invalid application menu state.');
+    }
+    updateApplicationMenu({ theme, showPerformance, canOpenWorkspace });
   });
   ipcMain.handle(channels.restoreWorkspace, (event) => {
     const owner = requireApplicationWindow(event);
@@ -267,6 +355,16 @@ app.whenReady().then(async () => {
       window.webContents.send(channels.tasksChanged, change);
     }
   });
+  ipcMain.handle(channels.gitChanges, (event, root, task) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || activeRoot !== root || typeof task !== 'string') throw new Error('Invalid Git scope.');
+    return server.gitChanges(activeRoot, task);
+  });
+  ipcMain.handle(channels.gitPatch, (event, root, task, request) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || activeRoot !== root || typeof task !== 'string' || typeof request?.repo !== 'string' || typeof request.path !== 'string' || !['working', 'index'].includes(request.side)) throw new Error('Invalid Git patch request.');
+    return server.gitPatch(activeRoot, task, request);
+  });
   ipcMain.handle(channels.listFiles, (event, root: unknown, taskId: unknown, path: unknown) => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || (taskId !== null && typeof taskId !== 'string') || (path !== null && typeof path !== 'string')) {
@@ -335,17 +433,22 @@ app.whenReady().then(async () => {
     if (!activeRoot || root !== activeRoot || typeof taskId !== 'string') throw new Error('Invalid task or workspace selection.');
     return server.listSubagents(activeRoot, taskId);
   });
-  ipcMain.handle(channels.attachTerminal, async (event, root: unknown, context: unknown, target: unknown, size: unknown) => {
+  ipcMain.handle(channels.browserCommand, (event, scope: unknown, command: unknown) => {
+    const owner = requireApplicationWindow(event);
+    return browser.command(owner, ...readBrowserRequest(activeRoot, scope, command));
+  });
+  ipcMain.handle(channels.attachTerminal, async (event, root: unknown, context: unknown, target: unknown, size: unknown, colors: unknown) => {
     const owner = requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || !isTerminalContext(context) || !isTerminalTarget(target)) {
       throw new Error('Invalid terminal request.');
     }
     const generation = terminalGeneration;
-    const id = await server.terminal.attach({ root: activeRoot, context, target, size: terminalSize(size) });
+    const id = await server.terminal.attach({ root: activeRoot, context, target, size: terminalSize(size), colors: terminalColors(colors) });
     if (owner.isDestroyed() || generation !== terminalGeneration) {
       server.terminal.detach(id);
       throw new Error('The terminal view was closed.');
     }
+    if (context.kind === 'task') browser.attachPi(owner, activeRoot, context.id, id);
     return id;
   });
   ipcMain.handle(channels.readTerminal, (event, id: unknown) => {
@@ -361,6 +464,33 @@ app.whenReady().then(async () => {
   ipcMain.handle(channels.getPiViewState, (event, attachment: unknown) => {
     requireApplicationWindow(event);
     return server.getPiViewState(attachmentId(attachment));
+  });
+  ipcMain.handle(channels.readPiHistory, (event, ref: unknown) => {
+    requireApplicationWindow(event);
+    return server.readPiHistory(historyRef(ref));
+  });
+  ipcMain.handle(channels.appendPiHistoryDraft, (event, ref: unknown, text: unknown) => {
+    requireApplicationWindow(event);
+    if (typeof text !== 'string' || text.length > 48 * 1024) throw new Error('Invalid Pi text request.');
+    return server.appendPiHistoryDraft(historyRef(ref), text);
+  });
+  ipcMain.handle(channels.openPiHistory, async (event, attachment: unknown, sessionId: unknown) => {
+    requireApplicationWindow(event);
+    const id = attachmentId(attachment);
+    if (!isPiLinkId(sessionId)) throw new Error('Invalid Pi session ID.');
+    const generation = terminalGeneration;
+    const directory = await mkdtemp(join(tmpdir(), 'workspace-pi-history-'));
+    historyExports.add(directory);
+    try {
+      const file = await server.exportPiHistory(id, sessionId, directory);
+      if (generation !== terminalGeneration) throw new Error('The terminal view was closed.');
+      const error = await shell.openPath(file);
+      if (error) throw new Error(`Could not open the Pi history export: ${error}`);
+    } catch (error) {
+      await rm(directory, { recursive: true, force: true });
+      historyExports.delete(directory);
+      throw error;
+    }
   });
   ipcMain.handle(channels.closePiMcpApp, (event, attachment: unknown, id: unknown) => {
     requireApplicationWindow(event);
@@ -386,13 +516,21 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     server.terminal.resize(attachmentId(id), terminalSize(size));
   });
+  ipcMain.handle(channels.updateTerminalColors, (event, id: unknown, colors: unknown) => {
+    requireApplicationWindow(event);
+    server.terminal.updateColors(attachmentId(id), terminalColors(colors));
+  });
   ipcMain.handle(channels.detachTerminal, (event, id: unknown) => {
     requireApplicationWindow(event);
-    server.terminal.detach(attachmentId(id));
+    const attachment = attachmentId(id);
+    browser.detachPi(attachment);
+    server.terminal.detach(attachment);
   });
-  ipcMain.handle(channels.endTerminal, (event, id: unknown) => {
+  ipcMain.handle(channels.endTerminal, async (event, id: unknown) => {
     requireApplicationWindow(event);
-    return server.terminal.end(attachmentId(id));
+    const attachment = attachmentId(id);
+    await server.terminal.end(attachment);
+    browser.detachPi(attachment);
   });
   ipcMain.handle(channels.repositoryStatus, (event, root: unknown) => {
     requireApplicationWindow(event);
@@ -429,6 +567,73 @@ app.whenReady().then(async () => {
     return server.getAgentActivity(activeRoot);
   });
   const notifications = new Set<Notification>();
+  const alertNotifications = new Map<string, Notification>();
+  const playCriticalSound = createCriticalSoundPlayer();
+  const validateActiveRoot = (event: IpcMainInvokeEvent, root: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
+    return activeRoot;
+  };
+  ipcMain.handle(channels.inbox, (event, root: unknown) => server.getInbox(validateActiveRoot(event, root)));
+  ipcMain.handle(channels.inboxAdd, (event, root: unknown, input: unknown) => server.addInboxItem(validateActiveRoot(event, root), input));
+  ipcMain.handle(channels.inboxEdit, (event, root: unknown, input: unknown) => server.editInboxItem(validateActiveRoot(event, root), input));
+  ipcMain.handle(channels.inboxChange, (event, root: unknown, input: unknown) => server.changeInbox(validateActiveRoot(event, root), input));
+  ipcMain.handle(channels.inboxMoveToEnd, (event, root: unknown, ref: unknown) => server.moveInboxToEnd(validateActiveRoot(event, root), ref));
+  ipcMain.handle(channels.inboxOpen, (event, root: unknown, ref: unknown) => server.openInboxItem(validateActiveRoot(event, root), ref));
+  server.onInboxChanged(snapshot => {
+    if (activeRoot === snapshot.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      window.webContents.send(channels.inboxChanged, snapshot);
+    }
+  });
+  ipcMain.handle(channels.piAlerts, (event, root: unknown) => server.getPiAlerts(validateActiveRoot(event, root)));
+  ipcMain.handle(channels.piAlertsRead, (event, root: unknown) => server.markPiAlertsRead(validateActiveRoot(event, root)));
+  ipcMain.handle(channels.openPiAlert, (event, root: unknown, id: unknown) => {
+    const workspace = validateActiveRoot(event, root);
+    if (!isTerminalKey(id)) throw new Error('Invalid alert ID.');
+    return server.openPiAlert(workspace, id);
+  });
+  function sendPiAlerts(update: PiAlertsUpdate) {
+    if (activeRoot === update.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      window.webContents.send(channels.piAlertsChanged, update);
+    }
+  }
+  server.onPiAlertsChanged(({ snapshot, announce }) => {
+    if (activeRoot !== snapshot.root) return;
+    const activeIds = new Set(snapshot.alerts.map(alert => alert.id));
+    for (const [id, notification] of alertNotifications) {
+      if (id !== announce?.id && activeIds.has(id)) continue;
+      alertNotifications.delete(id);
+      notification.close();
+    }
+    const foreground = !!window?.isFocused() && !window.isMinimized();
+    const delivery = announce && alertPresentation(announce.level, foreground);
+    if (!announce || delivery === 'list') { sendPiAlerts(snapshot); return; }
+    if (delivery === 'banner' || delivery === 'banner-sound' || !Notification.isSupported()) {
+      sendPiAlerts({ ...snapshot, presentation: { id: announce.id } });
+      if (announce.level === 'critical') playCriticalSound();
+      return;
+    }
+    sendPiAlerts(snapshot);
+    const loud = delivery === 'system-sound';
+    const notification = new Notification({ title: announce.title, body: announce.message, silent: !loud,
+      ...(loud && process.platform === 'darwin' ? { sound: macCriticalSound } : {}) });
+    alertNotifications.set(announce.id, notification);
+    const remove = () => { if (alertNotifications.get(announce.id) === notification) alertNotifications.delete(announce.id); };
+    notification.once('close', remove);
+    notification.once('failed', remove);
+    notification.once('click', () => {
+      remove();
+      if (activeRoot !== snapshot.root || !server.getPiAlerts(snapshot.root).alerts.some(({ id }) => id === announce.id)) return;
+      server.requestOpenPiAlert(snapshot.root, announce.id);
+      if (!window) void openWindow().catch(reportStartupError);
+      else if (!hiddenTestWindow) {
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+      }
+    });
+    notification.show();
+  });
   server.onTurnCompleted(({ root, taskId }) => {
     if (activeRoot !== root || !Notification.isSupported()) return;
     const notification = new Notification({ title: 'Pi finished its turn', body: taskId, silent: false, ...(process.platform === 'darwin' ? { sound: 'Glass' } : {}) });
@@ -459,13 +664,19 @@ app.whenReady().then(async () => {
       return;
     }
     stopAppRestart?.();
-    detachTerminalViews();
+    alertEndpoint?.close();
+    for (const directory of historyExports) {
+      try { rmSync(directory, { recursive: true, force: true }); }
+      catch (error) { console.error('Could not remove a Pi history export:', error); }
+    }
+    historyExports.clear();
+    resetWindowViews();
     server.deactivateWorkspace();
   });
   app.on('activate', () => {
     if (!window) void openWindow().catch(reportStartupError);
   });
-  installApplicationMenu(requestSettings);
+  installApplicationMenu(requestSettings, () => void requestBrowserReset(), runMenuCommand);
   await openWindow();
 }).catch(reportStartupError);
 

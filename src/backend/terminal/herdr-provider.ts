@@ -1,5 +1,5 @@
 import { activityFromReport, watchAgent, watchTerminalEvents } from './activity';
-import { HerdrConnection } from './herdr';
+import { herdrDisplay, HerdrConnection } from './herdr';
 import type { TerminalProvider } from './provider';
 import { TerminalStream } from './stream';
 
@@ -23,13 +23,13 @@ export const herdrProvider: TerminalProvider = {
             parent: isAddress(parent) ? parent : undefined, labels: record(labels), activity: activityFromReport(terminal) }];
         });
       },
-      async launch(request) {
-        const { address } = await peer.call('terminal.run', { ...request, no_parent: true, no_notify: true });
+      async launch({ colors, ...request }) {
+        const { address } = await peer.call('terminal.run', { ...request, display: herdrDisplay(colors), no_parent: true, no_notify: true });
         if (!isAddress(address)) throw new Error('herdr-core did not return a terminal ID.');
         return address;
       },
       async setLabels(terminal, labels) { await peer.call('terminal.label', { terminal, labels }); },
-      attach: (address, size) => TerminalStream.attach(peer, address, size),
+      attach: (address, size, colors) => TerminalStream.attach(peer, address, size, colors),
       async end(terminal) { await peer.call('terminal.kill', { terminal }); },
       close: () => peer.close(),
     };

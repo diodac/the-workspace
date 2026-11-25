@@ -1,6 +1,6 @@
-import { StrictMode, useEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { DesktopApi, JiraSyncUpdate, OpenedWorkspace } from '../shared/desktop-api';
+import { isAppTheme, type ApplicationMenuCommand, type AppTheme, type DesktopApi, type JiraSyncUpdate, type OpenedWorkspace, type WorkspaceCatalog } from '../shared/desktop-api';
 import { displayError } from './workspace/display-error';
 import { StatusBar } from './workspace/status-bar';
 import { JiraSettingsDialog } from './workspace/jira-settings-dialog';
@@ -13,17 +13,13 @@ declare global {
   }
 }
 
-type Theme = 'system' | 'light' | 'dark';
 const themeKey = 'workspace-theme';
+const performanceKey = 'ui:show-performance';
 
-function isTheme(value: string | null): value is Theme {
-  return value === 'system' || value === 'light' || value === 'dark';
-}
-
-function readTheme(): Theme {
+function readTheme(): AppTheme {
   try {
     const saved = window.localStorage.getItem(themeKey);
-    return isTheme(saved) ? saved : 'system';
+    return isAppTheme(saved) ? saved : 'system';
   } catch {
     return 'system';
   }
@@ -41,7 +37,7 @@ function withUpdatedTags(catalog: OpenedWorkspace | null, { root, id, tags }: Om
 function App() {
   const [theme, setTheme] = useState(initialTheme);
   const [showMetrics, setShowMetrics] = useState(() => {
-    try { return localStorage.getItem('ui:show-performance') !== 'false'; } catch { return true; }
+    try { return localStorage.getItem(performanceKey) !== 'false'; } catch { return true; }
   });
   const [status, setStatus] = useState<'connecting' | 'ready' | 'unavailable'>('connecting');
   const [catalog, setCatalog] = useState<OpenedWorkspace | null>(null);
@@ -53,8 +49,26 @@ function App() {
   const tagRevision = useRef(0);
   const [catalogError, setCatalogError] = useState<{ root: string; message: string }>();
   const root = catalog?.root;
+  const refreshTasks = useRef<() => Promise<WorkspaceCatalog | undefined>>(undefined);
+  const refreshCatalog = useCallback(() => refreshTasks.current?.() ?? Promise.resolve(undefined), []);
 
+  const canOpenWorkspace = !restoring && !opening && status === 'ready';
+  const runMenuCommand = useEffectEvent((command: ApplicationMenuCommand) => {
+    switch (command.kind) {
+      case 'theme': changeTheme(command.theme); break;
+      case 'toggle-performance': setShowMetrics(visible => !visible); break;
+      case 'open-workspace': void chooseWorkspace(); break;
+    }
+  });
   useEffect(() => window.workspace.onOpenSettings(() => setShowSettings(true)), []);
+  useEffect(() => window.workspace.onApplicationMenuCommand((command) => runMenuCommand(command)), []);
+  useEffect(() => {
+    try { localStorage.setItem(performanceKey, String(showMetrics)); } catch { /* Keep the current window preference. */ }
+  }, [showMetrics]);
+  useEffect(() => {
+    void window.workspace.updateApplicationMenu({ theme, showPerformance: showMetrics, canOpenWorkspace })
+      .catch((error: unknown) => console.error('Could not update the application menu:', error));
+  }, [theme, showMetrics, canOpenWorkspace]);
 
   useEffect(() => window.workspace.onJiraSyncUpdate(update => {
     if (update.kind !== 'tags') return;
@@ -66,30 +80,39 @@ function App() {
   useEffect(() => {
     if (!root) return;
     let closed = false;
-    let running = false;
+    let running: Promise<WorkspaceCatalog | undefined> | undefined;
     let pending = false;
-    async function refresh() {
-      if (!root || closed) return;
-      if (running) { pending = true; return; }
-      running = true;
-      const revision = tagRevision.current;
-      try {
-        const next = await window.workspace.listTasks(root);
-        if (!closed && !pending && revision === tagRevision.current) {
+    async function readLatest(root: string) {
+      while (!closed) {
+        pending = false;
+        const revision = tagRevision.current;
+        try {
+          const next = await window.workspace.listTasks(root);
+          if (closed) return;
+          if (pending || revision !== tagRevision.current) continue;
           setCatalog(current => current?.root === next.root ? { ...current, tasks: next.tasks } : current);
           setCatalogError(undefined);
+          return next;
+        } catch (error) {
+          if (closed) return;
+          if (pending || revision !== tagRevision.current) continue;
+          const message = `Could not refresh tasks. ${displayError(error)}`;
+          setCatalogError({ root, message });
+          throw new Error(message);
         }
-      } catch (error) {
-        if (!closed && !pending) setCatalogError({ root, message: `Could not refresh tasks. ${displayError(error)}` });
-      } finally {
-        running = false;
-        if (pending || revision !== tagRevision.current) { pending = false; void refresh(); }
       }
     }
-    const unsubscribe = window.workspace.onTasksChanged(change => { if (change.root === root) void refresh(); });
+    function refresh() {
+      if (!root || closed) return Promise.resolve(undefined);
+      if (running) { pending = true; return running; }
+      return running = readLatest(root).finally(() => { running = undefined; });
+    }
+    function refreshInBackground() { void refresh().catch(() => {}); }
+    refreshTasks.current = refresh;
+    const unsubscribe = window.workspace.onTasksChanged(change => { if (change.root === root) refreshInBackground(); });
     // Catch changes between the opening snapshot and the subscription.
-    void refresh();
-    return () => { closed = true; unsubscribe(); };
+    refreshInBackground();
+    return () => { closed = true; refreshTasks.current = undefined; unsubscribe(); };
   }, [root]);
 
   useEffect(() => {
@@ -121,14 +144,14 @@ function App() {
 
   const statusText = { connecting: 'Connecting to backend…', ready: 'Backend ready', unavailable: 'Backend unavailable' };
 
-  function changeTheme(value: string) {
-    if (!isTheme(value)) return;
+  function changeTheme(value: AppTheme) {
     document.documentElement.dataset.theme = value;
     setTheme(value);
     try { window.localStorage.setItem(themeKey, value); } catch { /* Keep the current window preference. */ }
   }
 
   async function chooseWorkspace() {
+    if (!canOpenWorkspace || openingUpdates.current) return;
     setOpening(true);
     setError(null);
     openingUpdates.current = [];
@@ -148,35 +171,15 @@ function App() {
       <WorkspaceView
         key={catalog?.root}
         catalog={catalog}
+        refreshCatalog={refreshCatalog}
         onTagsChanged={(root, id, tags) => {
           tagRevision.current++;
           setCatalog(current => withUpdatedTags(current, { root, id, tags }));
         }}
-        dashboardActions={(
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              Theme
-              <select className="action" value={theme} onChange={(event) => changeTheme(event.target.value)}>
-                <option value="system">System</option>
-                <option value="light">Light</option>
-                <option value="dark">Dark</option>
-              </select>
-            </label>
-            <button type="button" className="action" disabled={restoring || opening || status !== 'ready'} onClick={() => void chooseWorkspace()}>
-              {restoring ? 'Restoring…' : opening ? 'Opening…' : 'Open Workspace'}
-            </button>
-            <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <input type="checkbox" checked={showMetrics} onChange={(event) => {
-                const checked = event.target.checked;
-                setShowMetrics(checked);
-                try { localStorage.setItem('ui:show-performance', String(checked)); } catch { /* Keep the current window preference. */ }
-              }} /> Show performance
-            </label>
-          </div>
-        )}
-        dashboardError={error ?? (catalogError?.root === root ? catalogError?.message ?? null : null)}
+        dashboardError={catalogError?.root === root ? catalogError?.message ?? null : null}
       />
-      <StatusBar root={catalog?.root} backend={statusText[status]} showMetrics={showMetrics} />
+      {error && <p role="alert" className="border-t border-border px-4 py-2 text-sm">{error}</p>}
+      <StatusBar root={catalog?.root} backend={opening ? 'Opening workspace…' : statusText[status]} showMetrics={showMetrics} />
       {showSettings && <JiraSettingsDialog onClose={() => setShowSettings(false)} />}
     </div>
   );

@@ -1,6 +1,5 @@
 import { Scan, ZoomIn, ZoomOut } from 'lucide-react';
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import type { ImageSource } from '../image-source';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
@@ -9,28 +8,22 @@ const maxZoom = 16;
 const zoomStep = 1.25;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
-export function ImageViewer({ image, label, alt }: { image: ImageSource; label: string; alt: string }) {
+export function ImageViewer({ image, label, alt, toolbarEnd }: {
+  image: { width: number; height: number; blob: Blob }; label: string; alt: string; toolbarEnd?: ReactNode;
+}) {
   const stage = useRef<HTMLDivElement>(null);
   const pointer = useRef<(Point & { id: number }) | undefined>(undefined);
   const [dragging, setDragging] = useState(false);
-  const [src, setSrc] = useState<string | null>();
+  const [src, setSrc] = useState<string>();
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState(fitView);
   const fit = Math.min(size.width / image.width, size.height / image.height) || 1;
 
   useEffect(() => {
-    let disposed = false;
-    let url: string | undefined;
-    void image.blob.then((blob) => {
-      if (disposed) return;
-      url = blob ? URL.createObjectURL(blob) : undefined;
-      setSrc(url ?? null);
-    }).catch(() => { if (!disposed) setSrc(null); });
-    return () => {
-      disposed = true;
-      if (url) URL.revokeObjectURL(url);
-    };
-  }, [image]);
+    const url = URL.createObjectURL(image.blob);
+    setSrc(url);
+    return () => URL.revokeObjectURL(url);
+  }, [image.blob]);
 
   useLayoutEffect(() => {
     const element = stage.current!;
@@ -89,7 +82,7 @@ export function ImageViewer({ image, label, alt }: { image: ImageSource; label: 
     { label: 'Zoom in', icon: ZoomIn, disabled: zoom >= maxZoom, run: () => zoomBy(zoomStep) },
   ];
   return <section aria-label={label} className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <div role="group" aria-label="Image zoom controls" className="flex shrink-0 items-center gap-1 border-b px-2 py-1">
+    <div role="group" aria-label="Image zoom controls" className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
       {controls.map(({ label, icon: Icon, disabled, run }) => (
         <button key={label} type="button" aria-label={label} title={label} disabled={!src || disabled}
           className="action grid size-6 place-items-center rounded-sm border-transparent p-0" onClick={run}>
@@ -97,6 +90,7 @@ export function ImageViewer({ image, label, alt }: { image: ImageSource; label: 
         </button>
       ))}
       <span className="px-1 text-xs tabular-nums text-muted-foreground" title="Zoom relative to fit">{Number(zoom.toFixed(2))}×</span>
+      {toolbarEnd}
     </div>
     <div ref={stage} role="group" aria-label="Pan and zoom image" tabIndex={0}
       className={`relative grid min-h-0 flex-1 touch-none select-none place-items-center overflow-hidden bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${dragging ? 'cursor-grabbing' : zoom > 1 ? 'cursor-grab' : ''}`}
@@ -130,7 +124,7 @@ export function ImageViewer({ image, label, alt }: { image: ImageSource; label: 
       {src ? <img src={src} alt={alt} draggable={false}
         className="pointer-events-none absolute top-1/2 left-1/2 max-w-none"
         style={{ width: image.width, height: image.height, transform: `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale})` }} />
-        : <p role="status" className="p-2 text-sm text-muted-foreground">{src === null ? 'Could not open this image.' : 'Loading image…'}</p>}
+        : <p role="status" className="p-2 text-sm text-muted-foreground">Loading image…</p>}
     </div>
   </section>;
 }

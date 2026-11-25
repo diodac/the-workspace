@@ -2,11 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
-import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, TerminalContext, TerminalProgram, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
+import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, TerminalColors, TerminalContext, TerminalProgram, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import type { WorkspaceReader } from '../workspace-cli';
 import type { PiProcess } from '../../shared/runtime-status';
+import type { AlertSource } from '../../shared/pi-alerts';
+import { piNotifyLabel } from './notify-endpoint';
 import { trackCompletedTurn } from './completed-turn';
-import { piChannelFromLabels, prepareLaunch, type PiExtensions } from './agent';
+import { piBrowserLabel, piChannelFromLabels, prepareLaunch, type PiExtensions } from './agent';
 import type { LiveTerminal, SessionStream, TerminalControl, TerminalProvider } from './provider';
 
 const sessionLabel = 'workspace-app-session';
@@ -15,7 +17,7 @@ const generalTabLabel = 'workspace-app-general-tab';
 const moduleLabel = 'workspace-app-terminal-key';
 const sessionName = (key: string) => `ws-${key.slice(0, 29)}`;
 
-type OpenSession = { address: string; piChannel?: string; session?: AgentSession; identityRank?: number };
+type OpenSession = { address: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number };
 
 type AppSession = LiveTerminal & { name: string; labels: Record<string, unknown> & { [sessionLabel]: string } };
 
@@ -29,7 +31,7 @@ function insideTasks(tasksDir: string, cwd: string): boolean {
 }
 
 export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiExtensions, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string) {
-  type ObservedAgent = { coreId: string; session: AgentSession; identityRank?: number; pid?: number; activity: AgentActivity; stop: () => void };
+  type ObservedAgent = { coreId: string; session: AgentSession; identityRank?: number; pid?: number; activity: AgentActivity; available: boolean; stop: () => void };
   type ObservedScreen = { context: TerminalContext; sessions: Map<string, ObservedAgent> };
   type Observation = { root: string; screens: Map<string, ObservedScreen>; stopSubagents?: () => void };
   let observation: Observation | undefined;
@@ -54,21 +56,22 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     for (const [key, agent] of sessions) {
       if (agent.coreId !== coreId || agent.activity.state === 'exited') { agent.stop(); sessions.delete(key); }
     }
-    const entry: ObservedAgent = { coreId, session, identityRank, activity: { state: 'unknown', question: false }, stop: () => {} };
+    const entry: ObservedAgent = { coreId, session, identityRank, activity: { state: 'unknown', question: false }, available: false, stop: () => {} };
     sessions.set(address, entry);
     const completedTurn = trackCompletedTurn();
-    entry.stop = provider.watchAgent(coreId, address, (activity, live) => {
+    entry.stop = provider.watchAgent(coreId, address, (activity, live, available = true) => {
       if (observation !== scope) return;
       if (context.kind === 'task' && session.kind === 'pi-session' && completedTurn(activity, live)) onCompletedTurn(root, context.id);
-      if (entry.activity.state === activity.state && entry.activity.question === activity.question
-        && entry.activity.completionId === activity.completionId) return;
+      if (entry.available === available && entry.activity.state === activity.state && entry.activity.question === activity.question
+        && entry.activity.completionId === activity.completionId && entry.activity.questionId === activity.questionId) return;
+      entry.available = available;
       entry.activity = activity;
       onActivity(root);
     }, (pid) => { entry.pid = pid; });
     onActivity(root);
   }
   const opening = new Map<string, Promise<OpenSession>>();
-  const views = new Map<string, OpenSession & { stream: SessionStream; coreId: string; root: string }>();
+  const views = new Map<string, OpenSession & { stream: SessionStream; coreId: string; root: string; context: TerminalContext }>();
   // Prefer the original profile identity; also reconnect sessions started under the current path.
   const profiles = [...new Set([savedProfileId ?? profile, profile])].map(id => ({ id, key: createHash('sha256').update(id).digest('hex') }));
   const profileKey = profiles[0].key;
@@ -241,11 +244,11 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
 
   function openSession(terminal: AppSession, program: TerminalProgram, terminalKey?: string): OpenSession {
     return program === 'pi'
-      ? { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), session: piSession(terminal.labels[sessionLabel], terminalKey) }
+      ? { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1', session: piSession(terminal.labels[sessionLabel], terminalKey) }
       : { address: terminal.address };
   }
 
-  async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, terminalKey: string): Promise<OpenSession> {
+  async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, colors: TerminalColors, terminalKey: string): Promise<OpenSession> {
     const cwd = context.kind === 'task' ? await taskDirectory(root, context.id) : await realpath(root);
     // Keep task session keys stable; workspace sessions have their own namespace.
     const contextKey = context.kind === 'task' ? context.id : { workspace: context.id };
@@ -268,10 +271,10 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       }
       return { ...openSession(existing, program, terminalKey), identityRank: keys.indexOf(existing.labels[sessionLabel]) };
     }
-    const plan = await prepareLaunch(program, taskKey ? { key: taskKey, tasksDir: join(root, 'tasks') } : undefined, profileKey, extensions);
+    const plan = await prepareLaunch(program, taskKey, profileKey, extensions);
     try {
-      const address = await peer.launch({ argv: plan.argv, cwd, size, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
-      return { address, piChannel: plan.piChannel, session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 };
+      const address = await peer.launch({ argv: plan.argv, cwd, size, colors, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
+      return { address, piChannel: plan.piChannel, supportsBrowser: plan.labels[piBrowserLabel] === '1', session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 };
     } catch (error) {
       const live = await findLive(peer, cwd, key).catch(() => undefined);
       const concurrent = live && openSession(live, program, terminalKey);
@@ -279,6 +282,14 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       if (concurrent) return { ...concurrent, identityRank: 0 };
       throw error;
     }
+  }
+
+  async function findAlertTerminal(peer: TerminalControl, source: AlertSource) {
+    if (peer.coreId !== source.coreId) return;
+    const { session } = source;
+    const labels: Record<string, string> = session.kind === 'pi-session' ? { [sessionLabel]: session.key } : { 'workspace-app-delegation': session.id };
+    return (await peer.list(labels)).find(terminal => terminal.address === source.address
+      && terminal.activity.state !== 'exited' && Object.entries(labels).every(([key, value]) => terminal.labels[key] === value));
   }
 
   function view(id: string) {
@@ -311,6 +322,35 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     },
     startObserving,
     stopObserving,
+    async identifyAlertSource(root: string, token: string): Promise<AlertSource | undefined> {
+      const scope = observation;
+      if (!scope || scope.root !== root) return;
+      const peer = await provider.connect();
+      const { coreId } = peer;
+      let address: string;
+      try {
+        const live = (await peer.list({ [piNotifyLabel]: token }))
+          .filter(terminal => terminal.labels[piNotifyLabel] === token && terminal.activity.state !== 'exited');
+        if (live.length !== 1) return;
+        address = live[0].address;
+      } finally { peer.close(); }
+      const identify = (): AlertSource | undefined => {
+        if (observation !== scope) return;
+        for (const { context, sessions } of scope.screens.values()) {
+          const source = sessions.get(address);
+          if (source?.coreId === coreId) return { context, session: source.session, coreId, address };
+        }
+      };
+      const known = identify();
+      if (known) return known;
+      await restoreActivity(scope);
+      return identify();
+    },
+    async isAlertSourceLive(source: AlertSource) {
+      const peer = await provider.connect();
+      try { return !!await findAlertTerminal(peer, source); }
+      finally { peer.close(); }
+    },
     getActivity(root: string): SessionActivity[] {
       if (observation?.root !== root) return [];
       return [...observation.screens.values()].flatMap(({ context, sessions }) => {
@@ -329,18 +369,31 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         });
       });
     },
+    getInboxActivity(root: string) {
+      if (observation?.root !== root) return [];
+      return [...observation.screens.values()].flatMap(({ context, sessions }) => [...sessions].map(([address, agent]) => ({
+        source: { context, address, coreId: agent.coreId, session: agent.session }, available: agent.available,
+        question: agent.activity.question, questionId: agent.activity.questionId,
+      })));
+    },
     async listSubagents(root: string, taskId: string): Promise<Subagent[]> {
       const peer = await provider.connect();
       try { return await findSubagents(peer, root, taskId); }
       finally { peer.close(); }
     },
-    async attach(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize): Promise<string> {
-      if (context.kind === 'workspace' && target.kind !== 'terminal') throw new Error('This terminal requires a task context.');
+    async attach(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize, colors: TerminalColors, source?: AlertSource): Promise<string> {
+      if (context.kind === 'workspace' && target.kind !== 'terminal' && target.kind !== 'alert-source' && target.kind !== 'inbox-source') throw new Error('This terminal requires a task context.');
       const scope = observation?.root === root ? observation : undefined;
       const peer = await provider.connect();
       try {
         let opened: OpenSession;
-        if (target.kind === 'subagent') {
+        if (target.kind === 'alert-source' || target.kind === 'inbox-source') {
+          if (!source || source.context.kind !== context.kind || source.context.id !== context.id) throw new Error('This Pi source is unavailable.');
+          const live = await findAlertTerminal(peer, source);
+          if (!live) throw new Error('The Pi source is no longer running.');
+          opened = isAppSession(live) && source.session.kind === 'pi-session' ? openSession(live, 'pi', source.session.terminalKey)
+            : { address: live.address, session: source.session };
+        } else if (target.kind === 'subagent') {
           const child = (await findSubagents(peer, root, context.id)).find(({ id }) => id === target.id);
           if (!child) throw new Error('This subagent terminal is no longer running.');
           opened = { address: child.address, session: { kind: 'subagent', id: child.id } };
@@ -354,16 +407,16 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
           const key = JSON.stringify([peer.coreId, root, context.kind, context.id, program, terminalKey]);
           let session = opening.get(key);
           if (!session) {
-            session = open(peer, root, context, program, size, terminalKey).finally(() => opening.delete(key));
+            session = open(peer, root, context, program, size, colors, terminalKey).finally(() => opening.delete(key));
             opening.set(key, session);
           }
           opened = await session;
         }
         const { address, session } = opened;
-        const stream = await peer.attach(address, size);
+        const stream = await peer.attach(address, size, colors);
         if (scope && session) observe(scope, context, peer.coreId, address, session, opened.identityRank);
         const id = randomUUID();
-        views.set(id, { stream, coreId: peer.coreId, root, ...opened });
+        views.set(id, { stream, coreId: peer.coreId, root, context, ...opened });
         return id;
       } catch (error) {
         peer.close();
@@ -390,6 +443,10 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const active = views.get(id);
       if (active?.root === root && active.session) return { address: active.address, coreId: active.coreId };
     },
+    browserChannelForAttachment(root: string, taskId: string, id: string) {
+      const active = views.get(id);
+      if (active?.supportsBrowser && active.root === root && active.context.kind === 'task' && active.context.id === taskId) return active.piChannel;
+    },
     piChannelForAttachment(id: string): string {
       const { piChannel } = view(id);
       if (!piChannel) throw new Error('The Pi preview extension is unavailable in this terminal.');
@@ -398,6 +455,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     read: (id: string) => view(id).stream.next(),
     write: (id: string, text: string) => view(id).stream.write(text),
     resize: (id: string, size: TerminalSize) => view(id).stream.resize(size),
+    updateColors: (id: string, colors: TerminalColors) => view(id).stream.updateColors(colors),
     detach,
     detachAll: () => { for (const id of views.keys()) detach(id); },
     async end(id: string) {

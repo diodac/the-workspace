@@ -1,20 +1,28 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
-import { Plug, X } from 'lucide-react';
-import { useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
+import { History, Plug, X } from 'lucide-react';
+import { useContext, useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { ZoneIconButton } from '../layout/zone-layout';
 import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
 import type { ImageSource } from '../image-source';
-import type { TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
+import type { PiHistoryRef } from '../../shared/pi-history';
+import type { TerminalColors, TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
+import { parseTaskLink } from '../../shared/workspace-links';
+import { TaskLinkNavigation } from '../task-link-navigation';
 import { displayError } from './display-error';
 import type { McpAppsSnapshot } from './mcp-apps';
 import '@xterm/xterm/css/xterm.css';
 
 const terminalInset = 5;
+const terminalColors = {
+  dark: { background: '#0a0a0a', foreground: '#fafafa', cursor: '#fafafa' },
+  light: { background: '#ffffff', foreground: '#0a0a0a', cursor: '#0a0a0a' },
+} satisfies Record<'dark' | 'light', TerminalColors>;
 
-export function TerminalView({ root, context, target, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps }: {
-  root: string; context: TerminalContext; target: TerminalTarget; actionsHost: HTMLElement; piScrollSensitivity: number;
+type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' }>;
+export function TerminalView({ root, context, target, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, attachFromSource }: {
+  root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number;
   onFocus?(): void;
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
   onImageActivate(image: ImageSource): void;
@@ -23,22 +31,32 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   onFocusHandled(): void;
   onAttachmentChange(attachment?: string): void;
   onMcpApps?(snapshot: McpAppsSnapshot): void;
+  onOpenHistory(ref: PiHistoryRef): void;
+  attachFromSource?: SourceTarget;
 }) {
   const { kind: contextKind, id: contextId } = context;
   const kind = target.kind;
   const key = kind === 'subagent' ? target.id : target.key;
   const program = target.kind === 'terminal' ? target.program : 'pi';
-  const linkActivated = useEffectEvent((link: { attachment: string; href: string; signal: AbortSignal }) => onLinkActivate?.(link));
+  const openTask = useContext(TaskLinkNavigation);
+  const linkActivated = useEffectEvent(async (link: { attachment: string; href: string; signal: AbortSignal }) => {
+    const taskId = parseTaskLink(link.href);
+    if (taskId) return openTask?.(taskId, link.signal);
+    return onLinkActivate?.(link);
+  });
   const imageActivated = useEffectEvent(onImageActivate);
   const focusHandled = useEffectEvent(onFocusHandled);
   const attachmentChanged = useEffectEvent(onAttachmentChange);
   const appsChanged = useEffectEvent((snapshot: McpAppsSnapshot) => onMcpApps?.(snapshot));
   const getPiScrollSensitivity = useEffectEvent(() => piScrollSensitivity);
+  // Apply to a new attachment only; focusing a live view should not reconnect its stream.
+  const getAttachSource = useEffectEvent(() => attachFromSource);
   const currentTerminal = useRef<Terminal | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [ending, setEnding] = useState(false);
+  const [historySessionId, setHistorySessionId] = useState<string | null>(null);
   const [state, setState] = useState<{ kind: 'connecting' | 'attached' | 'closed'; message?: string }>({ kind: 'connecting' });
 
   useEffect(() => {
@@ -54,9 +72,10 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
       const view = await api.getPiViewState(attachment).catch(() => undefined);
       if (!active || id !== attachment) return;
       if (view) {
-        const { apps } = view;
+        const { apps, historySessionId } = view;
         const ids = apps.map(({ id }) => id).join(',');
         if (ids !== lastApps) { lastApps = ids; appsChanged({ attachment, apps }); }
+        setHistorySessionId(historySessionId);
       }
       appsTimer = setTimeout(() => void observePi(attachment), view ? 750 : 2500);
     }
@@ -65,10 +84,19 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
       clearTimeout(appsTimer);
       if (id && lastApps) appsChanged({ attachment: id, apps: [] });
       lastApps = '';
+      setHistorySessionId(null);
     }
 
+    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+    function readColors() {
+      const choice = document.documentElement.dataset.theme;
+      return terminalColors[choice === 'dark' || (choice !== 'light' && scheme.matches) ? 'dark' : 'light'];
+    }
+    let colors = readColors();
     const terminal = new Terminal({
       allowProposedApi: true, cursorBlink: true, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace',
+      theme: colors,
+      vtExtensions: { kittyKeyboard: true },
       scrollbar: { width: terminalInset },
       // Compensate for xterm damping small trackpad deltas in mouse-reporting mode.
       scrollSensitivity: program === 'pi' ? getPiScrollSensitivity() : 1,
@@ -79,7 +107,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
           event.preventDefault();
           linkRequest?.abort();
           const { signal } = linkRequest = new AbortController();
-          void linkActivated({ attachment: id, href, signal })?.then(() => {
+          void linkActivated({ attachment: id, href, signal }).then(() => {
             if (!signal.aborted) setState({ kind: 'attached' });
           }, (error: unknown) => {
             if (!signal.aborted) setState({ kind: 'attached', message: displayError(error) });
@@ -103,14 +131,13 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     }) : undefined;
 
     function applyTheme() {
-      const choice = document.documentElement.dataset.theme;
-      const dark = choice === 'dark' || (choice !== 'light' && scheme.matches);
-      terminal.options.theme = dark
-        ? { background: '#0a0a0a', foreground: '#fafafa', cursor: '#fafafa' }
-        : { background: '#ffffff', foreground: '#0a0a0a', cursor: '#0a0a0a' };
+      const next = readColors();
+      if (next === colors) return;
+      colors = next;
+      // Herdr answers the PTY's color queries and notifies Pi of the change.
+      if (id) void api.updateTerminalColors(id, colors).catch(() => {});
+      terminal.options.theme = colors;
     }
-    const scheme = window.matchMedia('(prefers-color-scheme: dark)');
-    applyTheme();
     scheme.addEventListener('change', applyTheme);
     const themeWatcher = new MutationObserver(applyTheme);
     themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
@@ -150,11 +177,14 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
 
     async function attach() {
       try {
-        const destination: TerminalTarget = kind === 'terminal' ? { kind, key, program } : kind === 'subagent' ? { kind, id: key } : { kind, key };
-        const attachment = await api.attachTerminal(root, { kind: contextKind, id: contextId }, destination, lastSize);
+        const destination: TerminalTarget = getAttachSource() ?? (kind === 'terminal' ? { kind, key, program }
+          : kind === 'subagent' ? { kind, id: key } : { kind, key });
+        const initialColors = colors;
+        const attachment = await api.attachTerminal(root, { kind: contextKind, id: contextId }, destination, lastSize, initialColors);
         if (!active) { await api.detachTerminal(attachment); return; }
         id = attachment;
         current.current = attachment;
+        if (colors !== initialColors) void api.updateTerminalColors(attachment, colors).catch(() => {});
         const next = measure();
         if (next && (next.cols !== lastSize.cols || next.rows !== lastSize.rows)) {
           lastSize = next;
@@ -208,6 +238,11 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     return () => cancelAnimationFrame(frame);
   }, [focusWhenAttached, state.kind]);
 
+  function openHistory() {
+    const attachment = current.current;
+    if (attachment && historySessionId) onOpenHistory({ attachment, sessionId: historySessionId });
+  }
+
   async function end() {
     const attachment = current.current;
     if (!attachment || !window.confirm('End this session and close its terminal tab?')) return;
@@ -229,6 +264,8 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
       {createPortal(<>
         {state.kind === 'closed' && !ending && <ZoneIconButton label="Reconnect"
           onClick={() => { setState({ kind: 'connecting' }); setAttempt((value) => value + 1); }}><Plug /></ZoneIconButton>}
+        {state.kind === 'attached' && historySessionId && <ZoneIconButton label="Open full conversation history"
+          disabled={ending} onClick={openHistory}><History /></ZoneIconButton>}
         <ZoneIconButton label={state.kind === 'connecting' ? 'Connecting…' : 'End session'}
           disabled={state.kind !== 'attached' || ending} onClick={() => void end()}><X /></ZoneIconButton>
       </>, actionsHost)}

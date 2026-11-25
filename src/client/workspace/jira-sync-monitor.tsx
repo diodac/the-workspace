@@ -51,7 +51,7 @@ export function JiraSyncMonitor({ root }: { root: string }) {
             <div className="flex justify-between gap-3"><dt>Last check</dt><dd>{formatLocalDateTime(status.lastCheck)}</dd></div>
             <div className="flex justify-between gap-3"><dt>Last successful sync</dt><dd>{formatLocalDateTime(status.lastSuccess)}</dd></div>
           </dl>
-          {status.errors.length > 0 && <ul aria-label="Sync errors" className="max-h-[35vh] overflow-y-auto border-t border-border py-2 text-[var(--warning-indicator)]">
+          {status.errors.length > 0 && <ul aria-label="Sync errors" className="max-h-[35vh] overflow-y-auto border-t border-border py-2 text-[var(--warning-foreground)]">
             {status.errors.map((error, index) => <li key={index}>{error}</li>)}
           </ul>}
           <p className="border-t border-border pt-2 text-muted-foreground">{status.state === 'checking' ? 'Checking Jira…' : `Next check: ${formatLocalDateTime(status.nextCheck)}`}</p>

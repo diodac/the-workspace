@@ -1,0 +1,262 @@
+import * as Popover from '@radix-ui/react-popover';
+import { ArrowDownToLine, ArrowUpRight, CalendarClock, Check, ChevronDown, Clock3, ClipboardList, GitPullRequest, Inbox, Link2, ListFilter, MessageCircle, Pencil, Plus, Terminal, X } from 'lucide-react';
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import type { InboxChange, InboxDisposition, InboxFields, InboxItem, InboxProvider, InboxRef, InboxSnapshot } from '../../shared/inbox';
+import { formatLocalDateTime, localDateTimeFields, parseLocalDateTime } from '../../shared/local-date-time';
+import { inboxDeadlinePhase } from '../../shared/inbox-deadline';
+import { tagPreset } from '../../shared/tag-palette';
+import { displayError } from './display-error';
+import { SnoozeButton } from './inbox-snooze';
+
+const providers = {
+  pi: { label: 'Pi', icon: Terminal, tone: 'inbox-source-pi', action: 'Open in Pi' },
+  slack: { label: 'Slack', icon: MessageCircle, tone: 'inbox-source-slack', action: 'Open Slack' },
+  github: { label: 'GitHub', icon: GitPullRequest, tone: 'inbox-source-github', action: 'Open PR' },
+  link: { label: 'Web link', icon: Link2, tone: 'inbox-source-link', action: 'Open link' },
+  manual: { label: 'Manual', icon: ClipboardList, tone: 'inbox-source-manual', action: undefined },
+} as const;
+const buckets = [['active', 'Needs attention'], ['snoozed', 'Snoozed'], ['done', 'Done']] as const;
+const active = { kind: 'active' } as const;
+const done = { kind: 'done' } as const;
+
+type InboxContextValue = {
+  root?: string;
+  snapshot?: InboxSnapshot;
+  error?: string;
+  taskTitles: ReadonlyMap<string, { title: string }>;
+  open(ref: InboxRef): Promise<void>;
+};
+export const InboxContext = createContext<InboxContextValue | null>(null);
+
+export function useInboxSnapshot(root?: string) {
+  const [state, setState] = useState<{ snapshot?: InboxSnapshot; error?: string }>({});
+  useEffect(() => {
+    if (!root) return;
+    let alive = true;
+    const accept = (snapshot: InboxSnapshot) => {
+      if (!alive || snapshot.root !== root) return;
+      setState(current => current.snapshot?.root === root && current.snapshot.revision >= snapshot.revision ? current : { snapshot });
+    };
+    const unsubscribe = window.workspace.onInboxChanged(accept);
+    void window.workspace.getInbox(root).then(accept, error => { if (alive) setState(current => current.snapshot?.root === root ? current : { error: displayError(error) }); });
+    return () => { alive = false; unsubscribe(); };
+  }, [root]);
+  return state.snapshot && state.snapshot.root !== root ? {} : state;
+}
+
+type Filters = { source: InboxProvider | 'all'; scope: 'workspace' | 'task'; bucket: InboxDisposition['kind'] };
+function restoreFilters(key: string, taskId?: string): Filters {
+  const initial: Filters = { source: 'all', scope: taskId ? 'task' : 'workspace', bucket: 'active' };
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (saved?.source && Object.hasOwn(providers, saved.source)) initial.source = saved.source;
+    if (saved?.scope === 'workspace') initial.scope = saved.scope;
+    if (buckets.some(([id]) => id === saved?.bucket)) initial.bucket = saved.bucket;
+  } catch { /* Invalid or unavailable preferences do not hide the inbox. */ }
+  return initial;
+}
+
+function DeadlineTag({ deadlineAt }: { deadlineAt: number }) {
+  const [now, setNow] = useState(Date.now);
+  const { tone, overdue, next } = inboxDeadlinePhase(deadlineAt, now);
+  useEffect(() => {
+    if (next === undefined) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(1, Math.min(next - Date.now(), 2_147_483_647)));
+    return () => window.clearTimeout(timer);
+  }, [next, now]);
+  const palette = tagPreset(tone);
+  return <span className="inbox-deadline" data-tone={tone} style={{ color: `light-dark(${palette.lightText}, ${palette.darkText})`,
+    backgroundColor: `light-dark(${palette.lightBackground}, ${palette.darkBackground})`, borderColor: `light-dark(${palette.lightBorder}, ${palette.darkBorder})` }}>
+    <CalendarClock size={13} aria-hidden="true" />
+    <span>{overdue ? 'Overdue' : 'Due'} <time dateTime={new Date(deadlineAt).toISOString()}>{formatLocalDateTime(deadlineAt)}</time></span>
+  </span>;
+}
+
+function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink, save }: {
+  label: string; trigger: ReactNode; triggerClass: string; disabled: boolean; initial?: InboxFields; taskLink?: boolean;
+  save(fields: InboxFields, associate: boolean): Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const titleInput = useRef<HTMLInputElement>(null);
+  const due = initial?.deadlineAt === undefined ? undefined : localDateTimeFields(initial.deadlineAt);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    setBusy(true);
+    setError(undefined);
+    try {
+      const url = String(values.get('url')).trim() || undefined;
+      const deadline = String(values.get('deadline'));
+      const [date, time] = deadline.split('T');
+      const deadlineAt = deadline ? parseLocalDateTime(date, time) : undefined;
+      if (deadline && deadlineAt === undefined) throw new Error('Enter a valid deadline date and time.');
+      await save({ title: String(values.get('title')), url, deadlineAt }, values.has('associate'));
+      setOpen(false);
+    } catch (error) { setError(displayError(error)); }
+    finally { setBusy(false); }
+  }
+  return <Popover.Root open={open} onOpenChange={next => { if (!busy) { setOpen(next); setError(undefined); } }}>
+    <Popover.Trigger type="button" className={triggerClass} disabled={disabled}>{trigger}</Popover.Trigger>
+    <Popover.Portal><Popover.Content className="inbox-popover inbox-add-popover" side="bottom" align={initial ? 'start' : 'end'} sideOffset={6} aria-label={label}
+      onOpenAutoFocus={event => { event.preventDefault(); titleInput.current?.focus(); }}>
+      <form className="inbox-form" onSubmit={event => void submit(event)}>
+        <label className="inbox-field">Title<input ref={titleInput} name="title" required maxLength={160} placeholder="What needs doing?" defaultValue={initial?.title} /></label>
+        <label className="inbox-field">Link <span className="font-normal text-muted-foreground">(optional)</span><input name="url" type="url" maxLength={2048} placeholder="https://…" defaultValue={initial?.url} /></label>
+        <label className="inbox-field">Deadline <span className="font-normal text-muted-foreground">(optional)</span>
+          <input type="datetime-local" name="deadline" defaultValue={due ? `${due.date}T${due.time}` : ''} />
+        </label>
+        {taskLink && <label className="flex items-center gap-2 text-xs"><input type="checkbox" name="associate" defaultChecked /> Link to this task</label>}
+        {error && <p role="alert" className="inbox-form-error">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Popover.Close type="button" className="inbox-button" disabled={busy}>Cancel</Popover.Close>
+          <button type="submit" className="inbox-button inbox-add" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        </div>
+      </form>
+    </Popover.Content></Popover.Portal>
+  </Popover.Root>;
+}
+
+function InboxCard({ item, taskTitle, pending, onOpen, onEdit, onMoveToEnd, change }: {
+  item: InboxItem; taskTitle?: string; pending: boolean; onOpen(): void; onEdit(fields: InboxFields): Promise<void>;
+  onMoveToEnd?(): void; change(next: InboxDisposition): void;
+}) {
+  const { label, icon: Icon, tone, action } = providers[item.provider];
+  const { disposition, stale } = item;
+  const context = taskTitle || item.context || item.taskId;
+  return <li className="inbox-card" data-inbox-source={item.provider}>
+    <div className="inbox-card-body">
+      <div className={`inbox-source ${tone}`} aria-hidden="true"><Icon size={20} strokeWidth={1.8} /></div>
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground">{label}</span>
+          {context && <span className="min-w-0 truncate" title={context}>· {context}</span>}
+          {stale && <span className="inbox-stale">Source offline</span>}
+        </div>
+        <h3 className="wrap-anywhere text-[0.925rem] leading-tight font-semibold">{item.title}</h3>
+        {item.deadlineAt !== undefined && <div className="mt-1.5">
+          <DeadlineTag key={item.deadlineAt} deadlineAt={item.deadlineAt} />
+        </div>}
+        {disposition.kind === 'snoozed' && <p className="mt-1.5 text-xs text-muted-foreground">
+          Returns <time dateTime={new Date(disposition.until).toISOString()}>{formatLocalDateTime(disposition.until)}</time>
+        </p>}
+      </div>
+    </div>
+    <div className="inbox-row-actions" aria-label={`Actions for ${item.title}`} role="group">
+      {item.editable && <CaseEditor label="Edit case" trigger={<><Pencil size={14} aria-hidden="true" /> Edit</>}
+        triggerClass="inbox-button inbox-edit" disabled={pending} initial={{ title: item.title, url: item.editable.url, deadlineAt: item.deadlineAt }} save={onEdit} />}
+      {action && <button type="button" className="inbox-button inbox-open" title={action} disabled={pending} onClick={onOpen}>
+        {action}<ArrowUpRight size={14} aria-hidden="true" />
+      </button>}
+      {disposition.kind === 'active' && <>
+        <SnoozeButton title={item.title} disabled={pending} snooze={until => change({ kind: 'snoozed', until })} />
+        {onMoveToEnd && <button type="button" className="inbox-button" disabled={pending} onClick={onMoveToEnd} title="Move to the end of the queue">
+          <ArrowDownToLine size={15} aria-hidden="true" /> Move to end
+        </button>}
+      </>}
+      {disposition.kind !== 'done' && <button type="button" className="inbox-button inbox-done" disabled={pending} onClick={() => change(done)} title="Mark as done">
+        <Check size={16} aria-hidden="true" /> <span>Done</span>
+      </button>}
+      {disposition.kind !== 'active' && <button type="button" className="inbox-button" disabled={pending} onClick={() => change(active)}>{disposition.kind === 'snoozed' ? 'Wake now' : 'Reopen'}</button>}
+    </div>
+  </li>;
+}
+
+export function InboxView({ moduleId, taskId }: { moduleId: string; taskId?: string }) {
+  const inbox = useContext(InboxContext);
+  const root = inbox?.root;
+  const filterKey = `workspace-inbox-filters:v1:${JSON.stringify([root, moduleId])}`;
+  const [filters, setFilters] = useState(() => restoreFilters(filterKey, taskId));
+  const [banner, setBanner] = useState<{ text: string; undo?: InboxChange; error?: boolean }>();
+  const [pending, setPending] = useState(() => new Set<string>());
+  useEffect(() => {
+    try { localStorage.setItem(filterKey, JSON.stringify(filters)); } catch { /* Filters still work for the current view. */ }
+  }, [filterKey, filters]);
+  if (!inbox || !root) return null;
+
+  const scoped = (inbox.snapshot?.items ?? []).filter(item => (!taskId || filters.scope !== 'task' || item.taskId === taskId)
+    && (filters.source === 'all' || item.provider === filters.source));
+  const counts = { active: 0, snoozed: 0, done: 0 };
+  for (const item of scoped) counts[item.disposition.kind]++;
+  const items = scoped.filter(item => item.disposition.kind === filters.bucket);
+
+  async function open(item: InboxItem) {
+    setPending(previous => new Set(previous).add(item.id));
+    try { await inbox!.open({ id: item.id, version: item.version }); }
+    catch (error) { setBanner({ text: displayError(error), error: true }); }
+    finally { clearPending(item.id); }
+  }
+  async function moveToEnd({ id, version }: InboxRef) {
+    setPending(previous => new Set(previous).add(id));
+    try {
+      await window.workspace.moveInboxToEnd(root!, { id, version });
+      setBanner({ text: 'Moved to the end of the queue.' });
+    } catch (error) { setBanner({ text: displayError(error), error: true }); }
+    finally { clearPending(id); }
+  }
+  function clearPending(id: string) {
+    setPending(previous => { const next = new Set(previous); next.delete(id); return next; });
+  }
+  async function apply(change: InboxChange, undo = false) {
+    setPending(previous => new Set(previous).add(change.id));
+    try {
+      await window.workspace.changeInbox(root!, change);
+      const { kind } = change.disposition;
+      setBanner(undo ? { text: 'Change undone.' } : {
+        text: kind === 'done' ? 'Marked as done.' : kind === 'snoozed' ? `Snoozed until ${formatLocalDateTime(change.disposition.until)}.` : 'Back in your inbox.',
+        undo: { ...change, disposition: change.expected, expected: change.disposition },
+      });
+    } catch (error) { setBanner({ text: displayError(error), error: true }); }
+    finally { clearPending(change.id); }
+  }
+  async function add(fields: InboxFields, associate: boolean) {
+    await window.workspace.addInboxItem(root!, { ...fields, taskId: associate ? taskId : undefined });
+    setFilters(current => ({ ...current, source: 'all', bucket: 'active', scope: taskId && !associate ? 'workspace' : current.scope }));
+  }
+  async function edit({ id, version }: InboxRef, fields: InboxFields) {
+    await window.workspace.editInboxItem(root!, { id, version, ...fields });
+  }
+
+  return <section aria-label="Inbox" className="inbox-view">
+    <div className="inbox-inner">
+      <div className="inbox-controls">
+        <div className="inbox-toolbar-filters">
+          <div className="inbox-buckets" role="group" aria-label="Inbox status">
+            {buckets.map(([id, label]) => <button key={id} type="button" aria-pressed={filters.bucket === id} onClick={() => setFilters(current => ({ ...current, bucket: id }))}>
+              {label}<span className="inbox-count">{counts[id]}</span>
+            </button>)}
+          </div>
+          <label className="inbox-source-filter"><ListFilter size={14} className="inbox-filter-icon" aria-hidden="true" />
+            <select className="inbox-select" aria-label="Source filter" value={filters.source} onChange={event => {
+              const value = event.target.value;
+              setFilters(current => ({ ...current, source: Object.hasOwn(providers, value) ? value as InboxProvider : 'all' }));
+            }}><option value="all">All sources</option>{Object.entries(providers).map(([id, { label }]) => <option key={id} value={id}>{label}</option>)}</select>
+            <ChevronDown size={14} className="inbox-filter-chevron" aria-hidden="true" />
+          </label>
+          {taskId && <select className="inbox-select" aria-label="Task filter" value={filters.scope} onChange={event => {
+            const scope = event.target.value === 'task' ? 'task' : 'workspace';
+            setFilters(current => ({ ...current, scope }));
+          }}><option value="task">This task</option><option value="workspace">All workspace</option></select>}
+        </div>
+        <CaseEditor label="Add case" trigger={<><Plus size={16} aria-hidden="true" /> Add</>} triggerClass="inbox-button inbox-add ml-auto"
+          disabled={!!inbox.error || !inbox.snapshot} taskLink={!!taskId} save={add} />
+      </div>
+      {banner && <div className="inbox-feedback">
+        <span role={banner.error ? 'alert' : 'status'} className={banner.error ? 'text-destructive' : undefined}>{banner.text}</span>
+        {banner.undo && <button type="button" className="inbox-button" disabled={pending.has(banner.undo.id)} onClick={() => void apply(banner.undo!, true)}>Undo</button>}
+        <button type="button" className="inbox-button ml-auto" aria-label="Dismiss Inbox message" onClick={() => setBanner(undefined)}><X size={14} aria-hidden="true" /></button>
+      </div>}
+      {inbox.error ? <p role="alert" className="inbox-empty text-destructive">{inbox.error}</p> : !inbox.snapshot ? <p role="status" className="inbox-empty text-muted-foreground">Loading Inbox…</p>
+        : items.length ? <ul aria-label="Cases" className="inbox-list">
+          {items.map((item, index) => <InboxCard key={`${item.id}:${item.version}`} item={item} taskTitle={item.taskId ? inbox.taskTitles.get(item.taskId)?.title : undefined}
+            pending={pending.has(item.id)} onOpen={() => void open(item)} onEdit={fields => edit(item, fields)} onMoveToEnd={index < items.length - 1 ? () => void moveToEnd(item) : undefined}
+            change={disposition => void apply({ id: item.id, version: item.version, expected: item.disposition, disposition })} />)}
+        </ul> : <div className="inbox-empty">
+          <div className="inbox-empty-icon" aria-hidden="true">{filters.bucket === 'snoozed' ? <Clock3 size={22} /> : filters.bucket === 'done' ? <Check size={22} /> : <Inbox size={22} />}</div>
+          <h3 className="font-semibold">{filters.bucket === 'snoozed' ? 'Nothing snoozed' : filters.bucket === 'done' ? 'Nothing marked done' : filters.source !== 'all' || filters.scope === 'task' ? 'No matching cases' : 'You’re all caught up'}</h3>
+          <p className="max-w-xs text-sm text-muted-foreground">{filters.bucket === 'snoozed' ? 'Snoozed cases return to Needs attention when it’s time to act.' : filters.bucket === 'done' ? 'Cases you mark done appear here. Reopen any that need another look.' : 'Pi questions appear automatically. Add a case to follow up on anything else.'}</p>
+        </div>}
+    </div>
+  </section>;
+}

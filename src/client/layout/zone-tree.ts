@@ -1,4 +1,5 @@
 export type SplitDirection = 'side-by-side' | 'top-and-bottom';
+export type SplitPlacement = 'before' | 'after';
 
 export type ZoneModule<Module> = { id: string; value: Module; title?: string };
 export type Zone<Module> = { kind: 'zone'; id: string; modules: ZoneModule<Module>[]; activeId: string | undefined };
@@ -91,13 +92,15 @@ export function addModule<Module>(tree: ZoneTree<Module>, zoneId: string, module
     ? appendModule(zone, module) : { ...zone, modules: [...zone.modules, module] });
 }
 
-export function splitZone<Module>(tree: ZoneTree<Module>, id: string, direction: SplitDirection, newZoneId: string): ZoneTree<Module> {
+export function splitZone<Module>(tree: ZoneTree<Module>, id: string, direction: SplitDirection, newZoneId: string,
+  placement: SplitPlacement = 'after'): ZoneTree<Module> {
   if (tree.kind === 'zone') {
-    return tree.id === id
-      ? { kind: 'split', id: newZoneId, direction, ratio: 0.5, first: tree, second: createZone(newZoneId) }
-      : tree;
+    if (tree.id !== id) return tree;
+    const newZone = createZone<Module>(newZoneId);
+    const [first, second] = placement === 'before' ? [newZone, tree] : [tree, newZone];
+    return { kind: 'split', id: newZoneId, direction, ratio: 0.5, first, second };
   }
-  const first = splitZone(tree.first, id, direction, newZoneId);
-  const second = splitZone(tree.second, id, direction, newZoneId);
+  const first = splitZone(tree.first, id, direction, newZoneId, placement);
+  const second = splitZone(tree.second, id, direction, newZoneId, placement);
   return first === tree.first && second === tree.second ? tree : { ...tree, first, second };
 }

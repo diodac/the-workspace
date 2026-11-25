@@ -4,6 +4,11 @@ import type { JiraSyncStatus, PerformanceSample, RepositoryStatus } from './runt
 import type { WorkspaceSettings } from './workspace-settings';
 import type { OpenTabsState, OpenTab } from './screen-tabs';
 import type { McpApp } from './mcp-app';
+import type { PiHistory, PiHistoryRef } from './pi-history';
+import type { ChangedRepo, PatchRequest } from './git-changes';
+import type { PiAlertNavigation, PiAlertsSnapshot, PiAlertsUpdate } from './pi-alerts';
+import type { BrowserCommand, BrowserOpenRequest, BrowserScope, BrowserState } from './browser';
+import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxRef, InboxSnapshot } from './inbox';
 
 export type BackendStatus = { state: 'ready' };
 
@@ -21,13 +26,15 @@ export type FileDirectory = { path: string; entries: FileEntry[]; truncated: boo
 export type TextFile = { path: string; text: string };
 
 export interface WorkspaceOperations {
+  gitChanges(root: string, task: string): Promise<ChangedRepo[]>;
+  gitPatch(root: string, task: string, request: PatchRequest): Promise<string>;
   listFiles(root: string, taskId: string | null, path: string | null): Promise<FileDirectory>;
   readFile(root: string, path: string): Promise<TextFile>;
   readTask(root: string, id: string): Promise<TaskDetail>;
 }
 
 export type AgentState = 'unknown' | 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'exited';
-export type AgentActivity = { state: AgentState; question: boolean; completionId?: string };
+export type AgentActivity = { state: AgentState; question: boolean; completionId?: string; questionId?: string };
 export type AgentSession = { kind: 'pi-session'; key: string; terminalKey?: string } | { kind: 'subagent'; id: string };
 export type SessionActivity = { context: TerminalContext; address: string; session: AgentSession; activity: AgentActivity };
 export type Subagent = { id: string; name: string; address: string; parent: string; parentKey?: string; parentTerminalKey?: string; activity: AgentActivity };
@@ -44,7 +51,7 @@ export function isTerminalKey(value: unknown): value is string {
 type TerminalKeyTarget = { kind: 'terminal'; key: string };
 type PiSessionTarget = { kind: 'pi-session'; key: string };
 export type PiTarget = TerminalKeyTarget | PiSessionTarget;
-export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | { kind: 'subagent'; id: string };
+export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | { kind: 'subagent'; id: string } | { kind: 'alert-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef);
 
 export function isPiTarget(value: unknown): value is PiTarget {
   if (!value || typeof value !== 'object') return false;
@@ -54,9 +61,10 @@ export function isPiTarget(value: unknown): value is PiTarget {
 
 export function isTerminalTarget(value: unknown): value is TerminalTarget {
   if (!value || typeof value !== 'object') return false;
-  const { kind, key, program, id } = value as Record<string, unknown>;
+  const { kind, key, program, id, version } = value as Record<string, unknown>;
   return (kind === 'terminal' && isTerminalKey(key) && (program === 'pi' || program === 'shell'))
-    || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id));
+    || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id))
+    || (kind === 'alert-source' && isTerminalKey(key)) || (kind === 'inbox-source' && isPiSessionKey(id) && isPiSessionKey(version));
 }
 
 export type TerminalContext = { kind: 'task' | 'workspace'; id: string };
@@ -68,31 +76,52 @@ export function isTerminalContext(value: unknown): value is TerminalContext {
 }
 
 export type TerminalSize = { cols: number; rows: number };
+export type TerminalColors = { foreground: string; background: string; cursor: string };
 export type TerminalOutput = { bytes: Uint8Array } | { closed: string };
-export type PiResponseRef = { sessionId: string; entryId: string };
-
-export function parsePiResponseLink(href: string): PiResponseRef | undefined {
-  const match = /^workspace-pi:\/\/response\/([a-zA-Z0-9_.-]{1,128})\/([a-zA-Z0-9_.-]{1,128})$/.exec(href);
-  if (match?.[0] === href) return { sessionId: match[1], entryId: match[2] };
-}
 export interface TerminalApi {
-  attachTerminal(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize): Promise<string>;
+  attachTerminal(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize, colors: TerminalColors): Promise<string>;
   readTerminal(id: string): Promise<TerminalOutput>;
   writeTerminal(id: string, text: string): Promise<void>;
   resizeTerminal(id: string, size: TerminalSize): Promise<void>;
+  updateTerminalColors(id: string, colors: TerminalColors): Promise<void>;
   detachTerminal(id: string): Promise<void>;
   endTerminal(id: string): Promise<void>;
 }
 
 export type TabMenuAction = 'rename' | 'detach';
 
+export const appThemes = ['system', 'light', 'dark'] as const;
+export type AppTheme = typeof appThemes[number];
+export const isAppTheme = (value: unknown): value is AppTheme => appThemes.some((theme) => theme === value);
+export type ApplicationMenuCommand = { kind: 'theme'; theme: AppTheme } | { kind: 'open-workspace' } | { kind: 'toggle-performance' };
+export type ApplicationMenuState = { theme: AppTheme; showPerformance: boolean; canOpenWorkspace: boolean };
+
 export interface DesktopApi extends WorkspaceOperations, TerminalApi {
+  getInbox(root: string): Promise<InboxSnapshot>;
+  onInboxChanged(listener: (snapshot: InboxSnapshot) => void): () => void;
+  addInboxItem(root: string, draft: InboxDraft): Promise<void>;
+  editInboxItem(root: string, edit: InboxEdit): Promise<void>;
+  changeInbox(root: string, change: InboxChange): Promise<void>;
+  moveInboxToEnd(root: string, ref: InboxRef): Promise<void>;
+  openInboxItem(root: string, ref: InboxRef): Promise<InboxDestination>;
+  getPiAlerts(root: string): Promise<PiAlertsSnapshot>;
+  onPiAlertsChanged(listener: (update: PiAlertsUpdate) => void): () => void;
+  markPiAlertsRead(root: string): Promise<void>;
+  openPiAlert(root: string, id: string): Promise<PiAlertNavigation>;
+  browserCommand(scope: BrowserScope, command: BrowserCommand): Promise<void>;
+  onBrowserChanged(listener: (state: BrowserState) => void): () => void;
+  onBrowserOpenRequest(listener: (request: BrowserOpenRequest) => void): () => void;
   previewPiResponse(attachment: string, href: string): Promise<string>;
-  getPiViewState(attachment: string): Promise<{ apps: McpApp[] }>;
+  getPiViewState(attachment: string): Promise<{ apps: McpApp[]; historySessionId: string | null }>;
+  openPiHistory(attachment: string, sessionId: string): Promise<void>;
+  readPiHistory(ref: PiHistoryRef): Promise<PiHistory>;
+  appendPiHistoryDraft(ref: PiHistoryRef, text: string): Promise<void>;
   closePiMcpApp(attachment: string, id: string): Promise<void>;
   updateTag(root: string, id: string, action: 'add' | 'remove', tag: string): Promise<string[]>;
   openWebLink(href: string): Promise<void>;
   onOpenSettings(listener: () => void): () => void;
+  onApplicationMenuCommand(listener: (command: ApplicationMenuCommand) => void): () => void;
+  updateApplicationMenu(state: ApplicationMenuState): Promise<void>;
   getJiraSettings(): Promise<JiraSettings | null>;
   saveJiraSettings(credentials: JiraCredentials): Promise<JiraSettings>;
   removeJiraSettings(): Promise<void>;
@@ -122,6 +151,17 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
 }
 
 export const channels = {
+  inbox: 'inbox:get',
+  inboxChanged: 'inbox:changed',
+  inboxAdd: 'inbox:add',
+  inboxEdit: 'inbox:edit',
+  inboxChange: 'inbox:change',
+  inboxMoveToEnd: 'inbox:move-to-end',
+  inboxOpen: 'inbox:open',
+  piAlerts: 'pi:alerts',
+  piAlertsChanged: 'pi:alerts-changed',
+  piAlertsRead: 'pi:alerts-read',
+  openPiAlert: 'pi:open-alert',
   backendStatus: 'backend:status',
   chooseWorkspace: 'workspace:choose',
   restoreWorkspace: 'workspace:restore',
@@ -136,21 +176,31 @@ export const channels = {
   jiraSyncStatus: 'jira:sync-status',
   jiraRefresh: 'jira:refresh',
   openSettings: 'app:open-settings',
+  applicationMenuCommand: 'app:menu-command',
+  applicationMenuState: 'app:menu-state',
   jiraSettings: 'jira:settings',
   jiraSaveSettings: 'jira:save-settings',
   jiraRemoveSettings: 'jira:remove-settings',
+  gitChanges: 'workspace:git-changes', gitPatch: 'workspace:git-patch',
   listFiles: 'workspace:list-files',
   readFile: 'workspace:read-file',
   fileVersion: 'workspace:file-version',
+  browserCommand: 'browser:command',
+  browserChanged: 'browser:changed',
+  browserOpenRequest: 'browser:open-request',
   attachTerminal: 'terminal:attach',
   readTerminal: 'terminal:read',
   previewPiResponse: 'pi:preview-response',
   getPiViewState: 'pi:view-state',
+  openPiHistory: 'pi:open-history',
+  readPiHistory: 'pi:read-history',
+  appendPiHistoryDraft: 'pi:append-history-draft',
   closePiMcpApp: 'pi:close-mcp-app',
   insertPiDraft: 'pi:insert-draft',
   appendPiDraft: 'pi:append-draft',
   writeTerminal: 'terminal:write',
   resizeTerminal: 'terminal:resize',
+  updateTerminalColors: 'terminal:colors',
   detachTerminal: 'terminal:detach',
   endTerminal: 'terminal:end',
   repositoryStatus: 'repositories:status',

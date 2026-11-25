@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { activateModule, addModule, closeModule, closeZone, createZone, findZone, moveModule, renameModule, resizeSplit, splitZone } from './zone-tree';
-import type { SplitDirection, ZoneTree } from './zone-tree';
+import type { SplitDirection, SplitPlacement, ZoneTree } from './zone-tree';
 
 export type ZoneLayoutState<Module> = { tree: ZoneTree<Module>; maximizedZone?: string };
 
@@ -28,9 +28,9 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
     setTree, setMaximizedZone, close,
     controls: {
       onToggleMaximize: (id: string) => setLayout((current) => ({ ...current, maximizedZone: current.maximizedZone === id ? undefined : id })),
-      onSplit: (id: string, direction: SplitDirection) => {
+      onSplit: (id: string, direction: SplitDirection, placement: SplitPlacement) => {
         const newId = crypto.randomUUID();
-        setTree((current) => splitZone(current, id, direction, newId));
+        setTree((current) => splitZone(current, id, direction, newId, placement));
       },
       onResize: (id: string, ratio: number) => setTree((current) => resizeSplit(current, id, ratio)),
       onCloseZone: (id: string) => setTree((current) => closeZone(current, id) ?? createZone(id)),
@@ -39,11 +39,11 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
       onRenameModule: (moduleId: string, title?: string) => setTree((current) => renameModule(current, moduleId, title)),
       onMoveModule: (sourceId: string, moduleId: string, destinationId: string) => setTree((current) => moveModule(current, sourceId, moduleId, destinationId)),
     },
-    showPreview: (sourceModuleId: string, value: Module, automatic = false) => {
-      const previewId = crypto.randomUUID();
+    showPreview: (sourceModuleId: string, value: Module, automatic = false, newInstanceId?: string) => {
+      const previewId = newInstanceId ?? crypto.randomUUID();
       const focusedZone = automatic ? document.activeElement?.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
       setLayout((current) => {
-        const zone = findZone(current.tree, ({ modules }) => modules.some((module) => module.value === value));
+        const zone = newInstanceId ? undefined : findZone(current.tree, ({ modules }) => modules.some((module) => module.value === value));
         const preview = zone?.modules.find((module) => module.value === value);
         if (zone && preview) return automatic ? current : { ...current, maximizedZone: undefined, tree: activateModule(current.tree, zone.id, preview.id) };
         const source = findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === sourceModuleId));

@@ -45,7 +45,7 @@ function RepositoryMonitor({ root }: { root: string }) {
           {entries.map((entry) => <div key={entry.name} className="border-b border-border py-2 last:border-0">
             <p className="break-all font-medium">{entry.name}</p>
             <p className="text-muted-foreground">{entry.state}{entry.lastFetched ? ` · Fetched ${formatLocalDateTime(entry.lastFetched)}` : ''}</p>
-            {entry.detail && <p className="text-[var(--warning-indicator)]">{entry.detail}</p>}
+            {entry.detail && <p className="text-[var(--warning-foreground)]">{entry.detail}</p>}
           </div>)}
         </div>
         <p className="border-t border-border pt-2 text-muted-foreground">{status.nextCheck ? `Next check: ${formatLocalDateTime(status.nextCheck)}` : 'Automatic check every hour.'}</p>

@@ -1,5 +1,5 @@
-import { ChevronUp, File, Folder, RefreshCw } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { ChevronUp, File, Folder, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react';
+import { lazy, Suspense, useEffect, useId, useState, type ReactNode } from 'react';
 import type { FileDirectory, TextFile } from '../../shared/desktop-api';
 import { displayError } from './display-error';
 import { MarkdownPreview } from '../ui/markdown-preview';
@@ -8,19 +8,24 @@ import { ReviewSurface } from '../ui/review';
 const CodePreview = lazy(() => import('./code-preview'));
 type Load<T> = { value: T } | { error: string };
 
-export function FileBrowser({ root, taskId }: { root: string; taskId: string | null }) {
-  const [path, setPath] = useState<string | null>(null);
-  const [directory, setDirectory] = useState<Load<FileDirectory>>();
-  const [selected, setSelected] = useState<string>();
-  const [file, setFile] = useState<Load<TextFile>>();
-  const [source, setSource] = useState(false);
+export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd }: {
+  root: string; taskId: string | null; selected?: string; onSelect(path?: string): void; toolbarEnd: ReactNode;
+}) {
+  const [folder, setFolder] = useState<string | null>(null);
+  const path = selected ? selected.split('/').slice(0, -1).join('/') : folder;
+  const [directory, setDirectory] = useState<{ path: string | null; load: Load<FileDirectory> }>();
+  const [file, setFile] = useState<{ path: string; load: Load<TextFile> }>();
+  const [sourcePath, setSourcePath] = useState<string>();
+  const source = selected !== undefined && selected === sourcePath;
   const [revision, setRevision] = useState(0);
+  const [showFileList, setShowFileList] = useState(true);
+  const fileListId = useId();
 
   useEffect(() => {
     let current = true;
     void window.workspace.listFiles(root, taskId, path).then(
-      (value) => { if (current) setDirectory({ value }); },
-      (error: unknown) => { if (current) setDirectory({ error: displayError(error) }); },
+      (value) => { if (current) setDirectory({ path, load: { value } }); },
+      (error: unknown) => { if (current) setDirectory({ path, load: { error: displayError(error) } }); },
     );
     return () => { current = false; };
   }, [root, taskId, path, revision]);
@@ -41,10 +46,10 @@ export function FileBrowser({ root, taskId }: { root: string; taskId: string | n
         if (!current || previous === version) return;
         previous = version;
         const value = await window.workspace.readFile(root, path);
-        if (current) setFile({ value });
+        if (current) setFile({ path, load: { value } });
       } catch (error) {
         const message = displayError(error);
-        if (current) setFile((last) => last && 'error' in last && last.error === message ? last : { error: message });
+        if (current) setFile((last) => last?.path === path && 'error' in last.load && last.load.error === message ? last : { path, load: { error: message } });
       } finally {
         if (current && previous !== null) timer = setTimeout(() => void refresh(), 1000);
       }
@@ -55,19 +60,26 @@ export function FileBrowser({ root, taskId }: { root: string; taskId: string | n
 
   function navigate(next: string | null) {
     if (next === path) { setRevision((value) => value + 1); return; }
-    setDirectory(undefined);
-    setSelected(undefined);
-    setFile(undefined);
-    setPath(next);
+    setFolder(next);
+    setSourcePath(undefined);
+    onSelect(undefined);
   }
 
-  const listing = directory && 'value' in directory ? directory.value : undefined;
+  const directoryLoad = directory?.path === path ? directory.load : undefined;
+  const listing = directoryLoad && 'value' in directoryLoad ? directoryLoad.value : undefined;
   const breadcrumb = listing?.path ?? path;
-  const opened = file && 'value' in file ? file.value : undefined;
+  const fileLoad = file && file.path === selected ? file.load : undefined;
+  const opened = fileLoad && 'value' in fileLoad ? fileLoad.value : undefined;
   const markdown = opened && /\.(md|markdown|mdown)$/i.test(opened.path);
+  const FileListIcon = showFileList ? PanelLeftClose : PanelLeftOpen;
+  const fileListAction = showFileList ? 'Hide file list' : 'Show file list';
 
   return <div className="flex h-full min-h-0 flex-col" aria-label={taskId === null ? 'Workspace files' : 'Task files'}>
     <div className="flex min-w-0 items-center gap-1 border-b border-border p-1.5">
+      <button type="button" className="action shrink-0" aria-label={fileListAction} title={fileListAction}
+        aria-controls={fileListId} aria-expanded={showFileList} onClick={() => setShowFileList((visible) => !visible)}>
+        <FileListIcon aria-hidden="true" className="size-3.5" />
+      </button>
       {taskId !== null && <button type="button" className="action" onClick={() => navigate(null)}>Task</button>}
       <button type="button" className="action" onClick={() => navigate('')}>Workspace</button>
       <button type="button" className="action" aria-label="Parent folder" disabled={!breadcrumb} onClick={() => navigate(breadcrumb!.split('/').slice(0, -1).join('/'))}><ChevronUp className="size-3" /></button>
@@ -75,9 +87,10 @@ export function FileBrowser({ root, taskId }: { root: string; taskId: string | n
       <button type="button" className="action" aria-label="Refresh files" onClick={() => setRevision((value) => value + 1)}><RefreshCw className="size-3" /></button>
     </div>
     <div className="flex min-h-0 flex-1">
-      <div aria-label="Directory entries" className="w-[34%] min-w-16 max-w-64 overflow-auto border-r border-border p-1">
-        {!directory && <p className="p-2 text-xs">Loading files…</p>}
-        {directory && 'error' in directory && <p role="alert" className="p-2 text-xs">{directory.error}</p>}
+      <div id={fileListId} hidden={!showFileList} role="group" aria-label="Directory entries"
+        className="w-[34%] min-w-16 max-w-64 overflow-auto border-r border-border p-1">
+        {!directoryLoad && <p className="p-2 text-xs">Loading files…</p>}
+        {directoryLoad && 'error' in directoryLoad && <p role="alert" className="p-2 text-xs">{directoryLoad.error}</p>}
         {listing?.entries.length === 0 && <p className="p-2 text-xs text-muted-foreground">Empty folder</p>}
         {listing?.entries.map((entry) => {
           const Icon = entry.kind === 'directory' ? Folder : File;
@@ -85,17 +98,18 @@ export function FileBrowser({ root, taskId }: { root: string; taskId: string | n
             className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 aria-[current=true]:bg-muted"
             onClick={() => {
               if (entry.kind === 'directory') navigate(entry.path);
-              else if (entry.path !== selected) { setFile(undefined); setSource(false); setSelected(entry.path); }
+              else { if (entry.path !== selected) setSourcePath(undefined); onSelect(entry.path); }
             }}><Icon aria-hidden="true" className="size-3 shrink-0" /><span className="truncate">{entry.name}</span></button>;
         })}
         {listing?.truncated && <p className="p-2 text-xs text-muted-foreground">Showing the first 3,000 entries.</p>}
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
-        {selected && <div className="flex min-w-0 items-center gap-2 border-b border-border p-1.5 text-xs">
-          <span className="min-w-0 flex-1 truncate px-1" title={selected}>{selected.split('/').at(-1)}</span>
-          {markdown && <button type="button" className="action" onClick={() => setSource(!source)}>{source ? 'Preview' : 'Source'}</button>}
-        </div>}
-        {!opened ? <p role={file && 'error' in file ? 'alert' : undefined} className="p-4 text-sm text-muted-foreground">{file && 'error' in file ? file.error : selected ? 'Loading preview…' : 'Select a file to preview.'}</p>
+        <div className="flex min-w-0 items-center gap-2 border-b border-border p-1.5 text-xs">
+          {selected && <span className="min-w-0 flex-1 truncate px-1" title={selected}>{selected.split('/').at(-1)}</span>}
+          {markdown && <button type="button" className="action" onClick={() => setSourcePath(source ? undefined : selected)}>{source ? 'Preview' : 'Source'}</button>}
+          {toolbarEnd}
+        </div>
+        {!opened ? <p role={fileLoad && 'error' in fileLoad ? 'alert' : undefined} className="p-4 text-sm text-muted-foreground">{fileLoad && 'error' in fileLoad ? fileLoad.error : selected ? 'Loading preview…' : 'Select a file to preview.'}</p>
           : <ReviewSurface key={opened.path} source={{ label: opened.path, text: opened.text }}>
             {(onReviewTarget, markedTargets) => markdown && !source
               ? <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview text={opened.text} label="Markdown preview" onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></div>

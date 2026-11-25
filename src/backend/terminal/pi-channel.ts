@@ -1,7 +1,7 @@
 import { lstat, mkdtemp, rmdir } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
-import type { PiResponseRef } from '../../shared/desktop-api';
+import { isPiLinkId, type PiResponseRef } from '../../shared/workspace-links';
 import { readMcpApps } from '../../shared/mcp-app';
 
 // Keep the label and socket naming compatible with running sessions.
@@ -24,11 +24,13 @@ export async function discardPiChannel(directory: string): Promise<void> {
 }
 
 type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
-  | { command: 'list-mcp-apps' } | { command: 'close-mcp-app'; id: string };
+  | { command: 'list-mcp-apps' } | { command: 'close-mcp-app'; id: string }
+  | { command: 'snapshot-history'; sessionId: string; destination: string }
+  | { command: 'append-history-draft'; sessionId: string; text: string };
 
-type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown };
+type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown; saved?: unknown };
 
-async function request(path: string, input: PiRequest, maxReplyBytes: number) {
+async function request(path: string, input: PiRequest, maxReplyBytes: number, timeout = 2000) {
   const folder = await lstat(dirname(path)).catch(() => null);
   const endpoint = await lstat(path).catch(() => null);
   if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.() || !endpoint?.isSocket()) {
@@ -37,7 +39,7 @@ async function request(path: string, input: PiRequest, maxReplyBytes: number) {
   return new Promise<PiReply | null>((resolve, reject) => {
     const socket = createConnection(path);
     const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
-    socket.setTimeout(2000, () => fail('Pi did not acknowledge the request. Check the session before retrying.'));
+    socket.setTimeout(timeout, () => fail('Pi did not acknowledge the request. Check the session before retrying.'));
     socket.on('error', () => fail('Could not connect to the Workspace extension in Pi.'));
     socket.once('connect', () => { socket.write(`${JSON.stringify(input)}\n`); });
     const chunks: Buffer[] = [];
@@ -55,8 +57,16 @@ async function request(path: string, input: PiRequest, maxReplyBytes: number) {
 }
 
 export async function readPiViewState(path: string) {
+  // Older extensions support the same request without the history field.
   const reply = await request(path, { command: 'list-mcp-apps' }, 32 * 1024);
-  return { apps: readMcpApps(reply?.apps) };
+  return { apps: readMcpApps(reply?.apps), historySessionId: isPiLinkId(reply?.historySessionId) ? reply.historySessionId : null };
+}
+
+export async function snapshotPiHistory(path: string, sessionId: string, destination: string): Promise<void> {
+  const reply = await request(path, { command: 'snapshot-history', sessionId, destination }, 1024, 15_000);
+  if (reply?.saved === true) return;
+  if (reply?.error === 'history-unavailable') throw new Error('History is no longer available for this Pi conversation.');
+  throw new Error('Pi could not save the conversation history.');
 }
 
 export async function closePiMcpApp(path: string, id: string): Promise<void> {
@@ -71,16 +81,18 @@ export async function readPiResponse(path: string, ref: PiResponseRef): Promise<
   throw new Error('This response is not available in the current Pi conversation.');
 }
 
-async function deliverPiText(path: string, text: string, command: PiTextCommand): Promise<void> {
+async function deliverPiText(path: string, text: string, command: PiTextCommand | 'append-history-draft', sessionId?: string): Promise<void> {
   const normalized = text.replace(/\r\n?/g, '\n');
   if (!normalized.trim() || Buffer.byteLength(normalized) > maxTextBytes || /[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(normalized)) {
     throw new Error('Text is empty, contains control characters, or exceeds 48 KiB.');
   }
-  const reply = await request(path, { command, text: normalized }, 1024);
+  const reply = await request(path, command === 'append-history-draft' ? { command, text: normalized, sessionId: sessionId! } : { command, text: normalized }, 1024);
   if (reply?.inserted === true) return;
+  if (reply?.error === 'history-unavailable') throw new Error('This Pi conversation is no longer open in the source terminal.');
   if (reply?.error === 'draft-unavailable') throw new Error('Pi could not insert the text in its current editor.');
   throw new Error('This Pi session does not support that action. Reload its Workspace extension or start a new Pi session.');
 }
 
 export const insertPiDraft = (path: string, text: string) => deliverPiText(path, text, 'insert-draft');
 export const appendPiDraft = (path: string, text: string) => deliverPiText(path, text, 'append-draft');
+export const appendPiHistoryDraft = (path: string, sessionId: string, text: string) => deliverPiText(path, text, 'append-history-draft', sessionId);

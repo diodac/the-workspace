@@ -1,36 +1,54 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Globe, Inbox, LoaderCircle } from 'lucide-react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { ReviewProvider, ReviewSurface } from '../ui/review';
+import { GitChanges } from './git-changes';
 import { FileBrowser } from './file-browser';
 import { ImageViewer } from '../ui/image-viewer';
-import type { ImageSource } from '../image-source';
+import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
+import type { BrowserOpenRequest } from '../../shared/browser';
+import { type PiSourceNavigation, usePiSource } from './pi-source';
+import { InboxView } from './inbox';
 import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
 import { ZoneLayout } from '../layout/zone-layout';
 import { useZoneLayout } from '../layout/use-zone-layout';
 import { activateModule, addModule, findZone } from '../layout/zone-tree';
-import type { ZoneModule } from '../layout/zone-tree';
+import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
 import { displayError } from './display-error';
 import { AgentIndicators } from './agent-indicators';
 import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { TerminalView } from './terminal-view';
+import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browser-view';
 import { useScreenPiFocus } from './use-screen-pi-focus';
 import { requestPiResponse } from './pi-response-preview';
+import { isPiHistoryModule, PiHistoryView, usePiHistoryModules } from './pi-history';
 import { isMcpAppsModule, useMcpAppModules } from './mcp-apps';
 import { isLeadPiModule, isParentModule, isSubagentModule, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
 import type { TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
 import { childValue, discoverSubagentTabs, isParentOf, ParentAgentButton, parentValue, SubagentMenu } from './subagent-tabs';
 
-const moduleTitles: Record<'shell' | 'briefing' | 'files' | TaskPreviewModule, string> = {
-  shell: 'Shell', briefing: 'Briefing', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview',
+const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'inbox' | TaskPreviewModule, string> = {
+  shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser', inbox: 'Inbox', 'pi-response': 'Pi response', 'image-preview': 'Image preview',
 };
-const contains = (value: TaskModule) => (zone: { modules: { value: TaskModule }[] }) => zone.modules.some((module) => module.value === value);
-function terminalTarget(module: TaskModule, id: string): TerminalTarget {
+function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' }> {
   if (isParentModule(module)) return { kind: 'pi-session', key: module.slice(7) };
   if (isSubagentModule(module)) return { kind: 'subagent', id: module.slice(9) };
   return { kind: 'terminal', key: id, program: module === 'shell' ? 'shell' : 'pi' };
 }
 
-function matchesAgent({ id, value }: ZoneModule<TaskModule>, { session }: SessionActivity) {
+function browserPiChoices(tree: ZoneTree<TaskModule>, attachments: ReadonlyMap<string, string>, defaultTitle: string): BrowserPiChoice[] {
+  if (tree.kind === 'split') return [...browserPiChoices(tree.first, attachments, defaultTitle), ...browserPiChoices(tree.second, attachments, defaultTitle)];
+  return tree.modules.flatMap(({ id, value, title }) => {
+    const attachment = isLeadPiModule(value) && attachments.get(id);
+    return attachment ? [{ moduleId: id, attachment, label: title ?? defaultTitle }] : [];
+  });
+}
+
+function draftModules(tree: ZoneTree<TaskModule>): ZoneModule<TaskModule>[] {
+  return tree.kind === 'split' ? [...draftModules(tree.first), ...draftModules(tree.second)] : tree.modules.filter(({ value }) => isLeadPiModule(value));
+}
+
+function matchesAgent({ id, value }: ZoneModule<TaskModule>, { session }: Pick<SessionActivity, 'session'>) {
   return session.kind === 'subagent' ? value === childValue(session.id)
     : (value === 'pi' && id === session.terminalKey) || value === parentValue(session.key);
 }
@@ -65,14 +83,16 @@ function Briefing({ root, task }: { root: string; task: TaskSummary }) {
   return <ReviewableMarkdown label="Briefing" source={`Briefing for ${task.id}`} text={state.detail.markdown} />;
 }
 
-function ReviewableMarkdown({ label, source, text, copyMarkdown }: { label: string; source: string; text: string; copyMarkdown?: boolean }) {
+function ReviewableMarkdown({ label, source, text, copyMarkdown, toolbarEnd }: {
+  label: string; source: string; text: string; copyMarkdown?: boolean; toolbarEnd?: ReactNode;
+}) {
   return <ReviewSurface source={{ label: source, text }}>
-    {(onReviewTarget, markedTargets) => <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview label={label} text={text} copyMarkdown={copyMarkdown} onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></div>}
+    {(onReviewTarget, markedTargets) => <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview label={label} text={text} copyMarkdown={copyMarkdown} toolbarEnd={toolbarEnd} onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></div>}
   </ReviewSurface>;
 }
 
-export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piScrollSensitivity }: {
-  root: string; task: TaskSummary; active: boolean; agents?: readonly SessionActivity[];
+export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piScrollSensitivity, piNavigation }: {
+  root: string; task: TaskSummary; active: boolean; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
 }) {
   const canRun = !task.archived && !task.error;
@@ -99,56 +119,66 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
     void refresh();
     return () => { closed = true; unsubscribe(); };
   }, [root, task.id, active, canRun]);
+  const layoutKey = taskLayoutKey(root, task.id, task.archived);
+  const [layout, setLayout] = useState(() => restoreTaskLayout(layoutKey, canRun, canRun && !piNavigation));
+  const { tree, maximizedZone, browserUrls, filePreviews } = layout;
   const moduleChoices = [
     ...(canRun ? [{ value: 'pi', label: 'Open Pi terminal' }, { value: 'shell', label: 'Open Shell' }] as const : []),
     { value: 'briefing', label: 'Add Briefing' },
     { value: 'files', label: 'Browse files' },
+    { value: 'inbox', label: 'Show Inbox' },
+    ...(canRun ? [{ value: 'git', label: 'View Git changes' }, { value: 'browser', label: 'Open Browser' }] as const : []),
   ] as const;
-  const layoutKey = taskLayoutKey(root, task.id, task.archived);
-  const [layout, setLayout] = useState(() => restoreTaskLayout(layoutKey, canRun));
-  const { tree, seenSubagents, maximizedZone } = layout;
   useAcknowledgeVisibleCompletions(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
   const { setTree, setMaximizedZone, close, controls, showPreview } = useZoneLayout<TaskModule, TaskLayout>(setLayout);
+  const previews = useWorkspacePreviews<TaskModule, TaskLayout>(layoutKey, setLayout, showPreview);
+  const { image, response } = previews;
   const mcpApps = useMcpAppModules(tree, showPreview, close);
+  const history = usePiHistoryModules(tree, showPreview);
   useEffect(() => {
     if (canRun && subagents) setLayout((current) => {
       const next = discoverSubagentTabs(current, subagents);
       return next === current ? current : { ...current, ...next };
     });
   }, [canRun, subagents, tree]);
-  const [response, setResponse] = useState<{ href: string; markdown: string }>();
-  const [image, setImage] = useState<{ key: string; source: ImageSource }>();
-  useEffect(() => {
-    if (!findZone(tree, contains('image-preview'))) setImage(undefined);
-  }, [tree]);
   const [layoutSaveFailed, setLayoutSaveFailed] = useState(false);
-  const [lastPi, setLastPi] = useState<string>();
+  const [browserTabs, setBrowserTabs] = useState<ReadonlyMap<string, BrowserTabInfo>>(() => new Map());
+  const [piAttachments, setPiAttachments] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const browserTerminals = useMemo(() => browserPiChoices(tree, piAttachments, task.id), [tree, piAttachments, task.id]);
+  const openBrowserForPi = useEffectEvent((request: BrowserOpenRequest) => {
+    if (!canRun || !active || request.root !== root || request.taskId !== task.id) return;
+    const source = [...piAttachments].find(([, attachment]) => request.attachments.includes(attachment));
+    if (source) showPreview(source[0], 'browser', false, request.id);
+  });
+  useEffect(() => window.workspace.onBrowserOpenRequest((request) => openBrowserForPi(request)), []);
   const [terminalFocus, setTerminalFocus] = useState<{ moduleId: string; source: 'draft' | 'activation' }>();
   useScreenPiFocus(active, tree, maximizedZone, (value) => isLeadPiModule(value) || isSubagentModule(value), (moduleId) => {
     setTerminalFocus((current) => current?.source === 'draft' ? current : moduleId ? { moduleId, source: 'activation' } : undefined);
   });
-  const lastPiZone = lastPi && findZone(tree, (zone) => zone.modules.some(({ id, value }) => id === lastPi && isLeadPiModule(value)));
-  const piZone = lastPiZone || findZone(tree, (zone) => zone.modules.some(({ value, id }) => isLeadPiModule(value) && id === zone.activeId))
-    || findZone(tree, (zone) => zone.modules.some(({ value }) => isLeadPiModule(value)));
-  const piModule = piZone?.modules.find(({ id, value }) => id === (lastPiZone ? lastPi : piZone.activeId) && isLeadPiModule(value))
-    ?? piZone?.modules.find(({ value }) => isLeadPiModule(value));
-  const piModuleId = piModule?.id;
-  const parentSessionKey = isParentModule(piModule?.value) ? piModule.value.slice(7) : undefined;
-  const piTarget = useMemo<PiTarget | undefined>(() => parentSessionKey ? { kind: 'pi-session', key: parentSessionKey }
-    : piModuleId ? { kind: 'terminal', key: piModuleId } : undefined, [parentSessionKey, piModuleId]);
-  const insertReview = useCallback((text: string) => window.workspace.insertPiDraft(root, task.id, text, piTarget), [root, task.id, piTarget]);
-  const appendSelection = useCallback(async (text: string) => {
-    await window.workspace.appendPiDraft(root, task.id, text, piTarget);
-    if (piModuleId) setTerminalFocus({ moduleId: piModuleId, source: 'draft' });
-  }, [root, task.id, piModuleId, piTarget]);
+  usePiSource<TaskModule, TaskLayout>(active, piNavigation, layout, setLayout, ({ source, live }) => {
+    if (!live || !canRun) return { matches: entry => entry.value === 'briefing', create: () => ({ id: crypto.randomUUID(), value: 'briefing' }) };
+    const { session } = source;
+    return { matches: entry => matchesAgent(entry, source), create: () => session.kind === 'subagent'
+      ? { id: session.id, value: childValue(session.id) }
+      : session.terminalKey ? { id: session.terminalKey, value: 'pi' } : { id: crypto.randomUUID(), value: parentValue(session.key) } };
+  }, moduleId => setTerminalFocus({ moduleId, source: 'draft' }));
+  const recipients = useMemo(() => draftModules(tree).map(({ id, value, title }) => {
+    const target: PiTarget = isParentModule(value) ? { kind: 'pi-session', key: value.slice(7) } : { kind: 'terminal', key: id };
+    return { moduleId: id, label: `${title ?? task.id} · ${id.slice(0, 8)}`,
+      insert: (text: string) => window.workspace.insertPiDraft(root, task.id, text, target),
+      appendSelection: async (text: string) => {
+        await window.workspace.appendPiDraft(root, task.id, text, target);
+        setTerminalFocus({ moduleId: id, source: 'draft' });
+      } };
+  }), [tree, root, task.id]);
 
   useLayoutEffect(() => {
     if (task.error) return;
     try {
-      saveTaskLayout(layoutKey, { tree, maximizedZone, seenSubagents });
+      saveTaskLayout(layoutKey, layout);
       setLayoutSaveFailed(false);
     } catch { setLayoutSaveFailed(true); }
-  }, [layoutKey, tree, maximizedZone, seenSubagents, task.error]);
+  }, [layoutKey, layout, task.error]);
 
   useEffect(() => {
     if (!terminalFocus) return;
@@ -164,14 +194,10 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
     setTree((layout) => activateModule(layout, zone.id, moduleId));
   }, [terminalFocus, active, maximizedZone, tree, setTree, setMaximizedZone]);
 
-  function openResponse(moduleId: string, href: string, markdown: string) {
-    setResponse({ href, markdown });
-    showPreview(moduleId, 'pi-response');
-  }
-
-  function openImage(moduleId: string, source: ImageSource) {
-    setImage({ key: crypto.randomUUID(), source });
-    showPreview(moduleId, 'image-preview');
+  function renderHistory(moduleId: string, view: ReturnType<typeof history.views.get>) {
+    return view && <PiHistoryView key={view.ref.sessionId} view={view} taskReview
+      onImage={(source) => previews.openImage(moduleId, source)}
+      focusSource={(moduleId) => setTerminalFocus({ moduleId, source: 'draft' })} />;
   }
 
   function add(id: string, value: TaskModule) {
@@ -204,15 +230,19 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
     const children = subagents?.filter((child) => isParentOf(module, child));
     return children?.length ? <SubagentMenu children={children.map((child) => ({
       ...child, activity: agents?.find(({ session, address }) => session.kind === 'subagent' && address === child.address)?.activity ?? child.activity,
-    }))} onSelect={({ id }) => {
+    }))} moduleIdFor={({ id }) => {
+      const value = childValue(id);
+      return findZone(tree, ({ modules }) => modules.some((entry) => entry.value === value))?.modules.find((entry) => entry.value === value)?.id;
+    }} onSelect={({ id }) => {
       const value = childValue(id);
       goToAgent(zoneId, value, (entry) => entry.value === value);
     }} /> : null;
   }
 
   return (
-    <ReviewProvider insert={insertReview} appendSelection={appendSelection}><div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <ReviewProvider recipients={recipients}><div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {layoutSaveFailed && <p role="status" className="px-2 text-xs text-muted-foreground">Could not save this task layout.</p>}
+      {previews.error && <p role="status" className="px-2 text-xs text-muted-foreground">{previews.error}</p>}
       {mcpApps.closeError && <p role="alert" className="px-2 text-xs">{mcpApps.closeError}</p>}
       <ZoneLayout<TaskModule>
         tree={tree}
@@ -225,28 +255,60 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
         onEnterModule={({ id, value }) => setTerminalFocus(isLeadPiModule(value) || isSubagentModule(value) || value === 'shell'
           ? { moduleId: id, source: 'activation' } : undefined)}
         showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
-        moduleTitle={(module) => module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
-          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? 'MCP Apps' : moduleTitles[module]}
+        moduleTitle={(module, id) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
+          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History' : moduleTitles[module]}
+        renderTabIcon={({ value, id }) => value === 'browser' ? browserTabs.get(id)?.loading
+          ? <LoaderCircle size={14} className="motion-safe:animate-spin" /> : <Globe size={14} /> : value === 'inbox' ? <Inbox size={14} className="inbox-tab-icon" /> : null}
         renderTabIndicator={renderAgentIndicator}
         renderTabActions={renderAgentActions}
         moduleHandlesClose={(module) => isLeadPiModule(module) || isSubagentModule(module) || module === 'shell'}
         renderModule={(module, { moduleId, zoneId, selected, actionsHost, onAttachmentChange }) => module === 'briefing'
           ? <Briefing root={root} task={task} />
-          : module === 'files' ? <FileBrowser root={root} taskId={task.id} />
+          : module === 'inbox' ? <InboxView moduleId={moduleId} taskId={task.id} />
+          : module === 'git' ? <GitChanges root={root} task={task.id} />
+          : module === 'files' ? <FileBrowser root={root} taskId={task.id} selected={filePreviews[moduleId]}
+            onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />
+          : module === 'browser' ? <BrowserView root={root} taskId={task.id} id={moduleId}
+            visible={canRun && active && selected && (!maximizedZone || maximizedZone === zoneId)}
+            piTerminals={browserTerminals} initialUrl={browserUrls[moduleId]} onTabInfo={(info) => setBrowserTabs((current) => {
+              const previous = current.get(moduleId);
+              if (previous?.title === info?.title && previous?.loading === info?.loading) return current;
+              const next = new Map(current);
+              if (info) next.set(moduleId, info);
+              else next.delete(moduleId);
+              return next;
+            })} onNavigate={(url) => setLayout((current) => {
+              if (current.browserUrls[moduleId] === url || !findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === moduleId))) return current;
+              return { ...current, browserUrls: { ...current.browserUrls, [moduleId]: url } };
+            })} />
           : module === 'pi-response'
-            ? response && <ReviewableMarkdown key={response.href} label="Pi response" source={response.href} text={response.markdown} copyMarkdown />
+            ? response ? <ReviewableMarkdown key={response.href} label="Pi response" source={response.href} text={response.markdown} copyMarkdown
+              toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />
           : module === 'image-preview'
-            ? image && <ImageViewer key={image.key} image={image.source} label={moduleTitles['image-preview']} alt="Terminal image" />
-            : isMcpAppsModule(module) ? mcpApps.render(module) : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
-          onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={onAttachmentChange}
+            ? image ? <ImageViewer key={image.id} image={image} label={moduleTitles['image-preview']} alt="Terminal image"
+              toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />
+            : isMcpAppsModule(module) ? mcpApps.render(module)
+            : isPiHistoryModule(module) ? renderHistory(moduleId, history.views.get(module)) : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
+          attachFromSource={piNavigation?.live && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
+          onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={(attachment) => {
+            onAttachmentChange(attachment);
+            if (!isLeadPiModule(module)) return;
+            setPiAttachments((current) => {
+              if (current.get(moduleId) === attachment) return current;
+              const next = new Map(current);
+              if (attachment) next.set(moduleId, attachment);
+              else next.delete(moduleId);
+              return next;
+            });
+          }}
           onLinkActivate={module === 'shell' ? undefined : async ({ attachment, href, signal }) => {
             const response = await requestPiResponse(window.workspace, attachment, href);
             // Resolve the current zone in case the terminal moved while Pi was replying.
-            if (response && !signal.aborted) openResponse(moduleId, response.href, response.markdown);
+            if (response && !signal.aborted) previews.openResponse(moduleId, response);
           }}
-          onImageActivate={(source) => openImage(moduleId, source)}
+          onImageActivate={(source) => previews.openImage(moduleId, source)}
+          onOpenHistory={(ref) => history.open(moduleId, ref)}
           onMcpApps={(snapshot) => mcpApps.update(moduleId, snapshot)}
-          onFocus={isLeadPiModule(module) ? () => setLastPi(moduleId) : undefined}
           focusWhenAttached={active && selected && moduleId === terminalFocus?.moduleId && (!maximizedZone || maximizedZone === zoneId)}
           onFocusHandled={() => setTerminalFocus((current) => current?.moduleId === moduleId ? undefined : current)} />}
         renderEmpty={(id) => (

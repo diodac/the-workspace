@@ -1,5 +1,5 @@
-import type { TerminalOutput, TerminalSize } from '../../shared/desktop-api';
-import { frame, HerdrConnection } from './herdr';
+import type { TerminalColors, TerminalOutput, TerminalSize } from '../../shared/desktop-api';
+import { frame, herdrDisplay, HerdrConnection } from './herdr';
 
 export class TerminalStream {
   #channel?: number;
@@ -30,9 +30,9 @@ export class TerminalStream {
     };
   }
 
-  static async attach(connection: HerdrConnection, terminal: string, size: TerminalSize): Promise<TerminalStream> {
+  static async attach(connection: HerdrConnection, terminal: string, size: TerminalSize, colors: TerminalColors): Promise<TerminalStream> {
     const stream = new TerminalStream(connection);
-    const result = await connection.call('terminal.attach', { terminal, ...size });
+    const result = await connection.call('terminal.attach', { terminal, ...size, display: herdrDisplay(colors) });
     if (typeof result.channel !== 'number' || !Number.isInteger(result.channel) || result.channel < 1 || result.channel > 0xffffffff) {
       throw new Error('Invalid terminal channel from herdr-core.');
     }
@@ -61,6 +61,10 @@ export class TerminalStream {
     payload.writeUInt16LE(cols, 0);
     payload.writeUInt16LE(rows, 2);
     this.#send(frame.resize, payload);
+  }
+
+  updateColors(colors: TerminalColors): void {
+    this.#send(frame.facts, Buffer.from(JSON.stringify(herdrDisplay(colors))));
   }
 
   close(): void {

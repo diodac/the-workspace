@@ -43,7 +43,7 @@ function imports(source: string, file: string): string[] {
 const hostExceptions = new Set([
   'electron/main.ts -> backend/server',
   'electron/app-restart.ts -> backend/terminal/pi-app-restart', // Protocol shared with the installed Pi extension.
-  ...['pi-question-status', 'pi-app-restart', 'pi-response-preview', 'pi-delegation'].map((file) => `electron/pi-extensions.ts -> backend/terminal/${file}.ts?asset`),
+  ...['pi-question-status', 'pi-app-restart', 'pi-response-preview', 'pi-delegation', 'pi-browser', 'pi-notify'].map((file) => `electron/pi-extensions.ts -> backend/terminal/${file}.ts?asset`),
 ]);
 
 function problem(file: string, specifier: string): string | undefined {

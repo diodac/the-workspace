@@ -12,6 +12,14 @@ test('pending questions are independent of the root agent work state', () => {
   }
 });
 
+test('workspace question records carry an occurrence ID without exposing question text', () => {
+  const id = 'wq-123456781234123412341234';
+  assert.deepEqual(activityFromReport({ status: { state: 'working' }, records: { [id]: question } }),
+    { state: 'working', question: true, questionId: id });
+  assert.deepEqual(activityFromReport({ status: { state: 'working' }, records: { [id]: { state: 'clear' } } }),
+    { state: 'working', question: false });
+});
+
 test('plain idle, permission blocking and an exited process are distinct', () => {
   assert.deepEqual(activityFromReport({ status: { state: 'idle' } }), { state: 'idle', question: false });
   assert.deepEqual(activityFromReport({ status: { state: 'blocked', kind: 'permission' } }), { state: 'blocked', question: false });

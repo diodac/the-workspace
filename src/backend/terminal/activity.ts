@@ -11,22 +11,24 @@ export function activityFromReport(report: Record<string, unknown>): AgentActivi
   const state: AgentState = report.state === 'finished' ? 'exited'
     : report.state === 'lost' ? 'unknown'
     : status.state === 'working' || status.state === 'done' || status.state === 'blocked' || status.state === 'idle' || status.state === 'error' ? status.state : 'unknown';
-  const question = state !== 'exited' && report.state !== 'lost' && [status, ...Object.values(record(report.records)).map(record)]
-    .some(({ state, kind }) => state === 'blocked' && kind === 'question');
-  return { state, question };
+  const isQuestion = ({ state, kind }: Record<string, unknown>) => state === 'blocked' && kind === 'question';
+  const records = Object.entries(record(report.records));
+  const question = state !== 'exited' && report.state !== 'lost' && (isQuestion(status) || records.some(([, value]) => isQuestion(record(value))));
+  const questionId = question && records.find(([id, value]) => /^wq-[a-f0-9]{24}$/.test(id) && isQuestion(record(value)))?.[0];
+  return questionId ? { state, question, questionId } : { state, question };
 }
 
-export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean) => void, setPid: (pid: number | undefined) => void): () => void {
+export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean, available?: boolean) => void, setPid: (pid: number | undefined) => void): () => void {
   let created: number | undefined;
   let turn: number | undefined;
   let current: AgentActivity = { state: 'unknown', question: false };
   const counter = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
-  function report(activity: AgentActivity, live: boolean) {
+  function report(activity: AgentActivity, live: boolean, available = true) {
     current = activity;
     const completionId = activity.state === 'done' && created !== undefined && turn !== undefined
       ? `${address}:${created}:${turn}` : undefined;
-    publish({ ...activity, completionId }, live);
+    publish({ ...activity, completionId }, live, available);
     if (activity.state === 'exited') stop();
   }
   function snapshot(value: Record<string, unknown>) {
@@ -34,7 +36,7 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
     setPid(value.state !== 'finished' && value.state !== 'lost' && typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0 ? pid : undefined);
     created = counter(value.created_ms);
     turn = counter(value.turn);
-    report(activityFromReport(value), false);
+    report(activityFromReport(value), false, value.state !== 'lost');
   }
   const stop = watchTerminalEvents({ terminal: address }, {
     snapshot: (terminals) => snapshot(terminals.find((entry) => entry.address === address) ?? { state: 'finished' }),
@@ -44,14 +46,14 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
         const activity = activityFromReport(data);
         // Herdr sends the new turn number separately, after leaving 'working'.
         if (current.state === 'working' && activity.state !== 'working') turn = undefined;
-        report(activity, true);
+        report(activity, true, data.state !== 'lost');
       } else if (type === 'turn') {
         turn = counter(data.turn);
         if (current.state === 'done') report(current, false);
       } else if (type === 'restarted' || type === 'created') snapshot(data);
       else if (type === 'finished' || type === 'removed' || type === 'lost') snapshot({ state: type === 'lost' ? 'lost' : 'finished' });
     },
-    disconnected: () => { setPid(undefined); publish({ state: 'unknown', question: false }, false); },
+    disconnected: () => { setPid(undefined); publish({ state: 'unknown', question: false }, false, false); },
   }, coreId);
   return stop;
 }

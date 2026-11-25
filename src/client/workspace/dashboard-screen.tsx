@@ -1,0 +1,150 @@
+import { Inbox, Search } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { isTerminalKey, type SessionActivity, type TaskSummary } from '../../shared/desktop-api';
+import { screenTabKey } from '../../shared/screen-tabs';
+import { useZoneLayout, type ZoneLayoutState } from '../layout/use-zone-layout';
+import { ZoneLayout } from '../layout/zone-layout';
+import { decodeZoneTree } from '../layout/zone-layout-storage';
+import { activateModule, addModule, createZone, findZone } from '../layout/zone-tree';
+import { DashboardCard } from './dashboard-card';
+import { InboxView } from './inbox';
+
+const choices = [{ value: 'tasks', label: 'Show Tasks' }, { value: 'inbox', label: 'Show Inbox' }] as const;
+type DashboardModule = typeof choices[number]['value'];
+type DashboardLayout = ZoneLayoutState<DashboardModule>;
+const isDashboardModule = (value: unknown): value is DashboardModule => choices.some((choice) => choice.value === value);
+const layoutKey = (root: string) => `workspace-dashboard-layout:v1:${root}`;
+const pinsKey = (root: string) => `workspace-pins:${root}`;
+
+function restoreLayout(key: string): DashboardLayout {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw && raw.length <= 256 * 1024) {
+      const { tree: saved, maximizedZone } = JSON.parse(raw);
+      const tree = decodeZoneTree(saved, isTerminalKey, isDashboardModule);
+      if (tree) return { tree, maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
+    }
+  } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
+  return { tree: createZone(crypto.randomUUID(), { id: crypto.randomUUID(), value: 'tasks' }) };
+}
+
+function readPins(root: string): string[] {
+  try {
+    const pins: unknown = JSON.parse(localStorage.getItem(pinsKey(root)) ?? '[]');
+    return Array.isArray(pins) ? pins.filter((id): id is string => typeof id === 'string') : [];
+  } catch { return []; }
+}
+
+type TaskCatalogProps = {
+  root: string;
+  tasks: readonly TaskSummary[];
+  rules: ComponentProps<typeof DashboardCard>['rules'];
+  activity: ReadonlyMap<string, readonly SessionActivity[]>;
+  openTask(id: string): void;
+};
+
+function TasksModule({ root, tasks, rules, activity, openTask, pinned, togglePin }: TaskCatalogProps & {
+  pinned: ReadonlySet<string>;
+  togglePin(id: string): void;
+}) {
+  const [query, setQuery] = useState('');
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matches = tasks.filter((task) => {
+    const text = [task.title, task.id, ...task.tags].join(' ').toLowerCase();
+    return terms.every((term) => text.includes(term));
+  }).sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)));
+
+  return <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5">
+    <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{root}</p>
+    {tasks.length > 0 && <div className="mt-4 flex flex-wrap items-center gap-3">
+      <label className="flex w-full max-w-sm items-center gap-2 rounded-md border border-border px-2.5 focus-within:border-ring">
+        <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <input type="search" aria-label="Find tasks" data-task-search placeholder="Find by name, ID or tag" value={query}
+          className="w-full min-w-0 py-1.5 text-sm outline-none"
+          onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
+            if (event.key === 'Escape') { event.preventDefault(); setQuery(''); }
+            if (event.key === 'Enter' && matches.length === 1) { event.preventDefault(); openTask(matches[0].id); }
+          }} />
+      </label>
+      {terms.length > 0 && <span role="status" className="text-xs text-muted-foreground">{matches.length} of {tasks.length} tasks</span>}
+    </div>}
+    {matches.length === 0 ? <p className="mt-5 text-sm text-muted-foreground">{terms.length ? 'No matching tasks.' : 'No active tasks.'}</p> : (
+      <ul aria-label="Workspace tasks" className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(min(21rem,100%),1fr))] gap-4">
+        {matches.map(task => <DashboardCard key={task.id} task={task} rules={rules} agents={activity.get(screenTabKey({ kind: 'task', id: task.id }))}
+          pinned={pinned.has(task.id)} open={() => openTask(task.id)} togglePin={() => togglePin(task.id)} />)}
+      </ul>
+    )}
+  </div>;
+}
+
+export function DashboardScreen({ active, inboxRequest, ...catalog }: TaskCatalogProps & { active: boolean; inboxRequest: number }) {
+  const { root, tasks } = catalog;
+  const host = useRef<HTMLDivElement>(null);
+  const key = layoutKey(root);
+  const [layout, setLayout] = useState(() => restoreLayout(key));
+  const [saveFailed, setSaveFailed] = useState(false);
+  const { controls, setTree } = useZoneLayout<DashboardModule, DashboardLayout>(setLayout);
+  const [pins, setPins] = useState(() => readPins(root));
+  const pinned = useMemo(() => new Set(pins), [pins]);
+  const activeTasks = useMemo(() => tasks.filter(task => !task.archived), [tasks]);
+  const lastInboxRequest = useRef(0);
+  useLayoutEffect(() => {
+    if (!active || lastInboxRequest.current === inboxRequest) return;
+    lastInboxRequest.current = inboxRequest;
+    const newId = crypto.randomUUID();
+    setLayout(current => {
+      const existing = findZone(current.tree, zone => zone.modules.some(module => module.value === 'inbox'));
+      const zone = existing ?? findZone(current.tree, ({ id }) => id === current.maximizedZone) ?? findZone(current.tree, () => true);
+      if (!zone) return current;
+      const module = existing?.modules.find(({ value }) => value === 'inbox');
+      return { tree: module ? activateModule(current.tree, zone.id, module.id) : addModule(current.tree, zone.id, { id: newId, value: 'inbox' }),
+        maximizedZone: current.maximizedZone === zone.id ? zone.id : undefined };
+    });
+  }, [active, inboxRequest]);
+
+  useLayoutEffect(() => {
+    try {
+      localStorage.setItem(key, JSON.stringify(layout));
+      setSaveFailed(false);
+    } catch { setSaveFailed(true); }
+  }, [key, layout]);
+
+  useEffect(() => {
+    try { localStorage.setItem(pinsKey(root), JSON.stringify(pins)); } catch { /* Pins remain usable in this window. */ }
+  }, [root, pins]);
+
+  useEffect(() => {
+    if (!active) return;
+    function focusSearch(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.key.toLowerCase() !== 'f' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      const searches = Array.from(host.current?.querySelectorAll<HTMLInputElement>('[data-task-search]') ?? [])
+        .filter((input) => !input.closest('[hidden], [inert]'));
+      const focusedZone = document.activeElement?.closest('[data-zone-id]');
+      const search = (focusedZone && searches.find((input) => focusedZone.contains(input))) || searches[0];
+      if (!search) return;
+      event.preventDefault();
+      search.focus();
+      search.select();
+    }
+    window.addEventListener('keydown', focusSearch);
+    return () => window.removeEventListener('keydown', focusSearch);
+  }, [active]);
+
+  function add(zoneId: string, value: DashboardModule) {
+    const id = crypto.randomUUID();
+    setTree((tree) => addModule(tree, zoneId, { id, value }));
+  }
+
+  return <div ref={host} className="flex min-h-0 flex-1 flex-col">
+    {saveFailed && <p role="status" className="px-2 text-xs text-muted-foreground">Could not save this screen layout.</p>}
+    <ZoneLayout tree={layout.tree} maximizedZone={layout.maximizedZone} {...controls} moduleChoices={choices} onAddModule={add}
+      showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
+      moduleTitle={module => module === 'inbox' ? 'Inbox' : 'Tasks'}
+      renderTabIcon={({ value }) => value === 'inbox' ? <Inbox size={14} className="inbox-tab-icon" /> : null}
+      renderEmpty={(id) => <div className="flex flex-wrap gap-2 p-4">
+        {choices.map(({ value, label }) => <button key={value} type="button" className="action" onClick={() => add(id, value)}>{label}</button>)}
+      </div>}
+      renderModule={(module, { moduleId }) => module === 'inbox' ? <InboxView moduleId={moduleId} /> : <TasksModule {...catalog} tasks={activeTasks} pinned={pinned}
+        togglePin={(id) => setPins(current => current.includes(id) ? current.filter(pin => pin !== id) : [...current, id])} />} />
+  </div>;
+}

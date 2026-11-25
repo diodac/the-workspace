@@ -1,4 +1,4 @@
-import { parsePiResponseLink } from '../../shared/desktop-api';
+import { parsePiResponseLink } from '../../shared/workspace-links';
 import type { DesktopApi } from '../../shared/desktop-api';
 
 export async function requestPiResponse(api: Pick<DesktopApi, 'previewPiResponse'>, attachment: string, href: string) {

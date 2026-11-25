@@ -2,6 +2,7 @@ import * as Popover from '@radix-ui/react-popover';
 import { CornerUpLeft, GitBranch } from 'lucide-react';
 import { useRef } from 'react';
 import type { Subagent } from '../../shared/desktop-api';
+import { ModuleReference } from '../layout/module-reference';
 import { ZoneIconButton } from '../layout/zone-layout';
 import { addModule, findZone } from '../layout/zone-tree';
 import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
@@ -32,7 +33,7 @@ export function discoverSubagentTabs(layout: { tree: ZoneTree<TaskModule>; seenS
     ? layout : { tree, seenSubagents: [...seen] };
 }
 
-export function SubagentMenu({ children, onSelect }: { children: Subagent[]; onSelect(child: Subagent): void }) {
+export function SubagentMenu({ children, moduleIdFor, onSelect }: { children: Subagent[]; moduleIdFor(child: Subagent): string | undefined; onSelect(child: Subagent): void }) {
   const navigated = useRef(false);
   return <Popover.Root onOpenChange={(open) => { if (open) navigated.current = false; }}>
     <Popover.Trigger aria-label="Subagents" title="Subagents" className="zone-icon-button">
@@ -41,12 +42,14 @@ export function SubagentMenu({ children, onSelect }: { children: Subagent[]; onS
     <Popover.Portal>
       <Popover.Content aria-label="Subagents" align="start" sideOffset={4} collisionPadding={8} className="zone-module-picker"
         onCloseAutoFocus={(event) => { if (navigated.current) event.preventDefault(); }}>
-        {children.map((child) => <Popover.Close key={child.id} className="zone-module-option" onClick={() => {
-          navigated.current = true;
-          onSelect(child);
-        }}>
-          {child.name} <span className="text-xs text-muted-foreground">· {child.activity.state === 'unknown' ? 'starting' : child.activity.state}</span>
-        </Popover.Close>)}
+        {children.map((child) => <ModuleReference key={child.id} moduleId={moduleIdFor(child)}>
+          {(events) => <Popover.Close {...events} className="zone-module-option" onClick={() => {
+            navigated.current = true;
+            onSelect(child);
+          }}>
+            {child.name} <span className="text-xs text-muted-foreground">· {child.activity.state === 'unknown' ? 'starting' : child.activity.state}</span>
+          </Popover.Close>}
+        </ModuleReference>)}
       </Popover.Content>
     </Popover.Portal>
   </Popover.Root>;

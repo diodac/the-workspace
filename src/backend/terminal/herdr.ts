@@ -1,8 +1,10 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { TerminalColors } from '../../shared/desktop-api';
 import { findExecutable } from './executable';
 
-export const frame = { data: 0, credit: 1, close: 2, resize: 3, focus: 4 } as const;
+export const frame = { data: 0, credit: 1, close: 2, resize: 3, focus: 4, facts: 5 } as const;
+export const herdrDisplay = ({ foreground, background, cursor }: TerminalColors) => ({ fg: foreground, bg: background, cursor });
 const maxFrame = 16 * 1024 * 1024;
 type Pending = { resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout };
 

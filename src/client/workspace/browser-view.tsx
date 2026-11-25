@@ -1,0 +1,121 @@
+import * as Popover from '@radix-ui/react-popover';
+import { ChevronDown } from 'lucide-react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { BrowserCommand, BrowserScope, BrowserState } from '../../shared/browser';
+import { ModuleReference } from '../layout/module-reference';
+import { useNativeSurface } from '../ui/use-native-surface';
+import { displayError } from './display-error';
+
+export type BrowserPiChoice = { moduleId: string; attachment: string; label: string };
+export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
+
+export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl, onNavigate, onTabInfo }: BrowserScope & {
+  visible: boolean; piTerminals: readonly BrowserPiChoice[]; initialUrl?: string; onNavigate(url: string): void; onTabInfo(info?: BrowserTabInfo): void;
+}) {
+  const scope = useMemo(() => ({ root, taskId, id }), [root, taskId, id]);
+  const [state, setState] = useState<BrowserState>();
+  const [address, setAddress] = useState(initialUrl ?? '');
+  const pendingUrl = useRef(initialUrl);
+  const reportNavigation = useEffectEvent(onNavigate);
+  const reportTabInfo = useEffectEvent(onTabInfo);
+  const [error, setError] = useState<string>();
+  const [sharing, setSharing] = useState(false);
+  const canShare = Boolean(state?.url && !state.loading && piTerminals.length && !sharing);
+  const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
+  const sharingDescription = `${sharingWith ? `Shared with ${sharingWith.label}` : 'Shared with Pi'} · access continues in the background.`;
+  const addressField = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    let mounted = true;
+    let lastUrl = '';
+    let lastTitle = '';
+    let wasLoading = false;
+    const unsubscribe = window.workspace.onBrowserChanged((next) => {
+      if (next.id !== scope.id) return;
+      setState(next);
+      if (next.title !== lastTitle || next.loading !== wasLoading) {
+        lastTitle = next.title;
+        wasLoading = next.loading;
+        reportTabInfo({ title: lastTitle, loading: wasLoading });
+      }
+      if (next.url !== lastUrl) {
+        lastUrl = next.url;
+        if (next.url) reportNavigation(next.url);
+        if (next.url && document.activeElement !== addressField.current) setAddress(next.url);
+      }
+    });
+    void window.workspace.browserCommand(scope, { action: 'mount' }).catch((error: unknown) => {
+      if (mounted) setError(displayError(error));
+    });
+    return () => {
+      mounted = false;
+      unsubscribe();
+      reportTabInfo();
+      void window.workspace.browserCommand(scope, { action: 'unmount' }).catch(() => {});
+    };
+  }, [scope]);
+  const surface = useNativeSurface(visible, (bounds) => {
+    void window.workspace.browserCommand(scope, { action: 'place', bounds }).catch(() => {});
+  });
+
+  useEffect(() => {
+    if (!visible || !pendingUrl.current) return;
+    const url = pendingUrl.current;
+    pendingUrl.current = undefined;
+    let active = true;
+    void window.workspace.browserCommand(scope, { action: 'navigate', url }).catch((error: unknown) => {
+      if (active) setError(displayError(error));
+    });
+    return () => { active = false; };
+  }, [scope, visible]);
+
+  async function run(command: BrowserCommand) {
+    setError(undefined);
+    try { await window.workspace.browserCommand(scope, command); }
+    catch (error) { setError(displayError(error)); }
+  }
+
+  function share(attachment: string) {
+    setSharing(true);
+    void run({ action: 'share', attachment }).finally(() => setSharing(false));
+  }
+
+  const message = error ?? state?.error;
+  return <section aria-label="Workspace Browser" className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <form className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border p-2" onSubmit={(event) => {
+      event.preventDefault();
+      addressField.current?.blur();
+      void run({ action: 'navigate', url: address });
+    }}>
+      <input ref={addressField} aria-label="Browser address" className="min-w-24 flex-1 rounded border border-border bg-background px-2 py-1 text-sm"
+        spellCheck={false} autoComplete="off" placeholder="http://localhost:3000" value={address} maxLength={2048}
+        onChange={(event) => setAddress(event.target.value)} />
+      <button className="action" type="submit" disabled={!address.trim() || state?.loading}>Go</button>
+      <button className="action" type="button" disabled={!state?.url || state.loading} onClick={() => void run({ action: 'reload' })}>Reload</button>
+      {state?.sharedAttachment
+        ? <ModuleReference moduleId={sharingWith?.moduleId}>
+          {(events) => <button {...events} className="action" type="button" title={sharingDescription} aria-description={sharingDescription}
+            onClick={() => void run({ action: 'stop' })}>Stop sharing</button>}
+        </ModuleReference>
+        : piTerminals.length > 1 ? <Popover.Root>
+          <Popover.Trigger type="button" className="action inline-flex shrink-0 items-center gap-1 whitespace-nowrap" disabled={!canShare}>
+            Share with Pi <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
+              className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
+              {piTerminals.map(({ moduleId, attachment, label }) => <ModuleReference key={moduleId} moduleId={moduleId}>
+                {(events) => <Popover.Close {...events} type="button" className="zone-module-option break-words"
+                  onClick={() => share(attachment)}>{label}</Popover.Close>}
+              </ModuleReference>)}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root> : <button className="action whitespace-nowrap" type="button" disabled={!canShare}
+          onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</button>}
+    </form>
+    {message && <p role="alert" className="px-2 py-1 text-xs text-destructive">{message}</p>}
+    <div ref={surface} className="min-h-0 min-w-0 flex-1" data-browser-surface>
+      {!state?.url && <p className="p-3 text-sm text-muted-foreground">{state?.loading ? 'Loading…' : 'Enter a web address to preview a page here.'}</p>}
+    </div>
+  </section>;
+}

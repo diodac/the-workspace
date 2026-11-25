@@ -86,7 +86,7 @@ test('delegation permits only launch options compatible with an interactive chil
   }
 });
 
-test('spawn inherits the lead directory or resolves an existing directory inside the workspace task tree', async () => {
+test('spawn inherits the lead directory or resolves any existing local directory', async () => {
   const scratch = await mkdtemp('/tmp/ws-cwd-test-');
   try {
     const tasksDir = join(scratch, 'tasks');
@@ -98,25 +98,25 @@ test('spawn inherits the lead directory or resolves an existing directory inside
     await writeFile(join(lead, 'briefing.md'), 'Not a directory');
     await symlink(child, join(lead, 'child-link'));
     await symlink(external, join(lead, 'outside-link'));
-    assert.equal(await resolveChildCwd(lead, undefined, undefined), lead, 'Existing Pi sessions can still use the default');
-    const expected = await realpath(child);
+    assert.equal(await resolveChildCwd(lead), lead);
+    const expectedChild = await realpath(child);
     for (const requested of ['tasks/child', child, 'child-link']) {
-      assert.equal(await resolveChildCwd(lead, requested, tasksDir), expected);
+      assert.equal(await resolveChildCwd(lead, requested), expectedChild);
     }
-    for (const requested of ['outside-link', '../../tasks-neighbor', '..', external]) {
-      await assert.rejects(resolveChildCwd(lead, requested, tasksDir), /must be under/);
+    const expectedExternal = await realpath(external);
+    for (const requested of ['outside-link', '../../tasks-neighbor', external]) {
+      assert.equal(await resolveChildCwd(lead, requested), expectedExternal);
     }
-    await assert.rejects(resolveChildCwd(lead, 'missing', tasksDir), /does not exist/);
-    await assert.rejects(resolveChildCwd(lead, 'briefing.md', tasksDir), /not a directory/);
-    await assert.rejects(resolveChildCwd(lead, '', tasksDir), /valid working directory/);
-    await assert.rejects(resolveChildCwd(lead, 'tasks/child', undefined), /new Workspace Pi terminal/);
+    await assert.rejects(resolveChildCwd(lead, 'missing'), /does not exist/);
+    await assert.rejects(resolveChildCwd(lead, 'briefing.md'), /not a directory/);
+    await assert.rejects(resolveChildCwd(lead, ''), /valid working directory/);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
 });
 
 test('loading the extension outside an app-started Pi does not register a delegation tool', () => {
-  const keys = ['WORKSPACE_DELEGATION_ID', 'WORKSPACE_DELEGATION_REPLY', 'WORKSPACE_DELEGATION_TASK', 'WORKSPACE_DELEGATION_TASKS_DIR', 'WORKSPACE_DELEGATION_PROFILE', 'WORKSPACE_DELEGATION_PI'];
+  const keys = ['WORKSPACE_DELEGATION_ID', 'WORKSPACE_DELEGATION_REPLY', 'WORKSPACE_DELEGATION_TASK', 'WORKSPACE_DELEGATION_PROFILE', 'WORKSPACE_DELEGATION_PI'];
   const saved = keys.map((key) => process.env[key]);
   try {
     keys.forEach((key) => delete process.env[key]);

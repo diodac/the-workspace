@@ -1,32 +1,38 @@
 import * as Tabs from '@radix-ui/react-tabs';
-import { LayoutDashboard, Plus, Search } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
-import type { OpenedWorkspace, SessionActivity, TaskSummary } from '../../shared/desktop-api';
+import { Inbox, LayoutDashboard, Plus } from 'lucide-react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
+import type { OpenedWorkspace, SessionActivity, WorkspaceCatalog } from '../../shared/desktop-api';
+import { TaskLinkNavigation } from '../task-link-navigation';
 import { useSeenActivity } from './seen-activity';
 import { AgentIndicators, useAgentActivity } from './agent-indicators';
 import { JiraToolbar, TagEditor } from './task-metadata';
 import { TaskScreen } from './task-screen';
-import { DashboardCard } from './dashboard-card';
+import { DashboardScreen } from './dashboard-screen';
 import { useWorkspaceSettings } from './use-workspace-settings';
 import { ScreenTabs } from '../layout/screen-tabs';
 import { screenTabKey } from '../../shared/screen-tabs';
 import type { OpenTab } from '../../shared/screen-tabs';
 import { GeneralScreen, forgetGeneralLayout } from './general-screen';
 import { TabNameDialog } from '../ui/tab-name-dialog';
+import { TitlebarShortcut } from '../ui/titlebar-shortcut';
+import { usePiAlerts } from './pi-alerts';
+import type { PiSourceNavigation } from './pi-source';
+import type { InboxRef } from '../../shared/inbox';
+import { InboxContext, useInboxSnapshot } from './inbox';
 
-const dashboard = 'dashboard';
-type NameEditor = { kind: 'create' } | Extract<OpenTab, { kind: 'general' }>;
-
-const pinsKey = (root: string) => `workspace-pins:${root}`;
-
-function readPins(root: string | undefined): string[] {
-  if (!root) return [];
-  try {
-    const pins: unknown = JSON.parse(localStorage.getItem(pinsKey(root)) ?? '[]');
-    return Array.isArray(pins) ? pins.filter((id): id is string => typeof id === 'string') : [];
-  } catch { return []; }
+function InboxWithDocuments() {
+  return <svg data-inbox-documents width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M5.5 5 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-2-4" />
+    <path d="M10.5 2.5h6a1.5 1.5 0 0 1 1.5 1.5v6M7.5 12V6a1 1 0 0 1 1-1h5l2 2v5" />
+    <path d="M22 12h-6l-2 3h-4l-2-3H2" />
+  </svg>;
 }
+
+const dashboardId = 'dashboard';
+const dashboardTab = { kind: 'dashboard', id: dashboardId } as const;
+type NameEditor = { kind: 'create' } | Extract<OpenTab, { kind: 'general' }>;
 
 function ScreenActivityIndicators({ agents }: { agents?: readonly SessionActivity[] }) {
   if (!agents?.length) return null;
@@ -35,22 +41,21 @@ function ScreenActivityIndicators({ agents }: { agents?: readonly SessionActivit
   return <AgentIndicators activities={live.length ? live : activities} hideRedundantIdle />;
 }
 
-export function WorkspaceView({ catalog, dashboardActions, dashboardError, onTagsChanged }: {
+export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshCatalog }: {
   catalog: OpenedWorkspace | null;
+  refreshCatalog(): Promise<WorkspaceCatalog | undefined>;
   onTagsChanged(root: string, id: string, tags: string[]): void;
-  dashboardActions: ReactNode;
   dashboardError: string | null;
 }) {
   const tasks = useMemo(() => new Map(catalog?.tasks.map((task) => [task.id, task])), [catalog?.tasks]);
   const [opened, setOpened] = useState<OpenTab[]>(() => (catalog?.openTabs ?? []).filter((tab) => tab.kind === 'general' || tasks.has(tab.id)));
-  const dashboardTasks = useMemo(() => catalog?.tasks.filter(task => !task.archived) ?? [], [catalog?.tasks]);
   const [selected, setSelected] = useState(() => {
     const key = catalog?.selectedTab;
-    return key && opened.some((tab) => screenTabKey(tab) === key) ? key : dashboard;
+    return key && opened.some((tab) => screenTabKey(tab) === key) ? key : dashboardId;
   });
-  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set(selected === dashboard ? [] : [selected]));
-  const selectedTab = opened.find((tab) => screenTabKey(tab) === selected);
-  const selectedKey = selectedTab ? selected : null;
+  const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([selected]));
+  const screens = [dashboardTab, ...opened].map((tab) => ({ tab, key: tab.kind === 'dashboard' ? tab.id : screenTabKey(tab) }));
+  const selectedKey = selected === dashboardId ? null : selected;
   const lastWrite = useRef({ opened, selectedKey });
   const [tabsWarning, setTabsWarning] = useState(catalog?.tabsWarning);
   const [nameEditor, setNameEditor] = useState<NameEditor>();
@@ -65,46 +70,96 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError, onTag
     });
     return () => { current = false; };
   }, [catalog?.root, opened, selectedKey]);
-  const [pins, setPins] = useState(() => readPins(catalog?.root));
-  const pinned = new Set(pins);
-  useEffect(() => {
-    if (!catalog?.root) return;
-    try { localStorage.setItem(pinsKey(catalog.root), JSON.stringify(pins)); } catch { /* Pins remain usable in this window. */ }
-  }, [catalog?.root, pins]);
-  const [query, setQuery] = useState('');
-  const search = useRef<HTMLInputElement>(null);
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = dashboardTasks.filter((task) => {
-    const text = [task.title, task.id, ...task.tags].join(' ').toLowerCase();
-    return terms.every((term) => text.includes(term));
-  });
-  useEffect(() => {
-    if (selected !== dashboard || !dashboardTasks.length) return;
-    function focusSearch(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.key.toLowerCase() !== 'f' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-      event.preventDefault();
-      search.current?.select();
-      search.current?.focus();
-    }
-    window.addEventListener('keydown', focusSearch);
-    return () => window.removeEventListener('keydown', focusSearch);
-  }, [selected, dashboardTasks.length]);
   const reported = useAgentActivity(catalog?.root);
   const { activity, acknowledge } = useSeenActivity(catalog?.root, reported);
   const settings = useWorkspaceSettings(catalog?.root);
 
-  function selectTab(tab: string) {
+  const navigation = useRef(0);
+  const [piDestination, setPiDestination] = useState<PiSourceNavigation>();
+  const [inboxRequest, setInboxRequest] = useState(0);
+  // Keep the navigation context stable when the catalog changes, so Markdown views keep their state.
+  const currentTasks = useRef(tasks);
+  useLayoutEffect(() => { currentTasks.current = tasks; }, [tasks]);
+  const selectTab = useCallback((tab: string) => {
+    navigation.current++;
     setSelected(tab);
-    if (tab !== dashboard) setVisited((current) => current.has(tab) ? current : new Set([...current, tab]));
-  }
+    setVisited((current) => current.has(tab) ? current : new Set([...current, tab]));
+  }, []);
 
-  function openTab(tab: OpenTab) {
+  const openTab = useCallback((tab: OpenTab) => {
     const key = screenTabKey(tab);
     setOpened((current) => current.some((entry) => screenTabKey(entry) === key) ? current : [...current, tab]);
     selectTab(key);
+  }, [selectTab]);
+
+  function openTask(id: string) { openTab({ kind: 'task', id }); }
+
+  const root = catalog?.root;
+  const inboxState = useInboxSnapshot(root);
+  const needsAttention = inboxState.snapshot?.items.filter(item => item.disposition.kind === 'active').length ?? 0;
+  const openLinkedTask = useCallback(async (id: string, signal?: AbortSignal) => {
+    const request = ++navigation.current;
+    const cancelled = () => signal?.aborted || request !== navigation.current;
+    if (!root || cancelled()) return;
+    if (!currentTasks.current.has(id)) {
+      const refreshed = await refreshCatalog();
+      if (cancelled() || !refreshed || refreshed.root !== root) return;
+      if (!refreshed.tasks.some((task) => task.id === id)) throw new Error(`Task “${id}” was not found in this workspace.`);
+    }
+    openTab({ kind: 'task', id });
+  }, [openTab, refreshCatalog, root]);
+
+  const alerts = usePiAlerts(root, async (id) => {
+    if (!root) return;
+    const request = ++navigation.current;
+    const result = await window.workspace.openPiAlert(root, id);
+    if (request !== navigation.current) return;
+    const { context } = result.alert.source;
+    if (context.kind === 'workspace') {
+      if (!result.live) return 'The Pi session that sent this alert is no longer available.';
+      const tab = opened.find(entry => entry.kind === 'general' && entry.id === context.id);
+      setPiDestination({ source: result.alert.source, target: { kind: 'alert-source', key: id }, live: true });
+      openTab(tab ?? { kind: 'general', id: context.id, title: 'Recovered Pi' });
+      return;
+    }
+    const task = currentTasks.current.get(context.id) ?? (await refreshCatalog())?.tasks.find(task => task.id === context.id);
+    if (request !== navigation.current) return;
+    if (!task) return `The task “${context.id}” is no longer available.`;
+    const live = result.live && !task.archived && !task.error;
+    setPiDestination({ source: result.alert.source, target: { kind: 'alert-source', key: id }, live });
+    openTask(task.id);
+    if (!live) return 'The Pi session that sent this alert is no longer available. Opened its task instead.';
+  });
+  const piFor = (kind: 'task' | 'workspace', id: string) => {
+    const context = piDestination?.source.context;
+    return context?.kind === kind && context.id === id ? piDestination : undefined;
+  };
+
+  async function openCase(ref: InboxRef) {
+    if (!root) return;
+    const request = ++navigation.current;
+    const result = await window.workspace.openInboxItem(root, ref);
+    if (request !== navigation.current) return;
+    if (result.kind === 'web') return window.workspace.openWebLink(result.url);
+    const { source } = result;
+    const { context } = source;
+    if (context.kind === 'workspace') {
+      const tab = opened.find(entry => entry.kind === 'general' && entry.id === context.id);
+      setPiDestination({ source, target: { kind: 'inbox-source', ...ref }, live: true });
+      openTab(tab ?? { kind: 'general', id: context.id, title: 'Recovered Pi' });
+      return;
+    }
+    const task = currentTasks.current.get(context.id) ?? (await refreshCatalog())?.tasks.find(task => task.id === context.id);
+    if (request !== navigation.current) return;
+    if (!task || task.archived || task.error) throw new Error('The task for this Pi session is no longer available.');
+    setPiDestination({ source, target: { kind: 'inbox-source', ...ref }, live: true });
+    openTask(task.id);
   }
 
-  function openTask(task: TaskSummary) { openTab({ kind: 'task', id: task.id }); }
+  function openInbox() {
+    setInboxRequest(current => current + 1);
+    selectTab(dashboardId);
+  }
 
   function moveTab(key: string, target: string, after: boolean) {
     if (key === target) return;
@@ -120,8 +175,10 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError, onTag
 
   function closeTab(key: string) {
     const tab = opened.find((entry) => screenTabKey(entry) === key);
-    if (tab?.kind === 'general' && catalog?.root) forgetGeneralLayout(catalog.root, tab.id);
-    if (selected === key) setSelected(dashboard);
+    if (!tab) return;
+    if (piFor(tab.kind === 'general' ? 'workspace' : 'task', tab.id)) setPiDestination(undefined);
+    if (tab.kind === 'general' && catalog?.root) forgetGeneralLayout(catalog.root, tab.id);
+    if (selected === key) selectTab(dashboardId);
     setOpened((current) => current.filter((tab) => screenTabKey(tab) !== key));
     setVisited((current) => new Set([...current].filter((tab) => tab !== key)));
   }
@@ -139,12 +196,18 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError, onTag
     setNameEditor(undefined);
   }
 
-  return (
-    <main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
-      <ScreenTabs home={{ key: dashboard, label: 'The Workspace', tooltip: 'Dashboard', icon: <LayoutDashboard aria-hidden="true" className="size-4" /> }}
-        selected={selected} select={selectTab} close={closeTab} move={moveTab}
-        tabs={opened.map((tab) => {
-          const key = screenTabKey(tab);
+  const inboxCountLabel = needsAttention === 1 ? '1 case needs attention' : `${needsAttention} cases need attention`;
+  return <TaskLinkNavigation value={root ? openLinkedTask : null}>
+    <InboxContext value={{ root, ...inboxState, taskTitles: tasks, open: openCase }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
+      <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab} toolbar={<div className="mb-1 ml-auto flex shrink-0 items-center gap-1">
+        {root && <TitlebarShortcut count={needsAttention} aria-label="Open Inbox" aria-description={inboxCountLabel} title={needsAttention ? `Open Inbox · ${inboxCountLabel}` : 'Open Inbox'} onClick={openInbox}>
+          {needsAttention > 0 ? <InboxWithDocuments /> : <Inbox size={16} strokeWidth={1.8} aria-hidden="true" />}
+        </TitlebarShortcut>}
+        {alerts.bell}
+      </div>} afterHeader={alerts.content}
+        tabs={screens.map(({ tab, key }) => {
+          if (tab.kind === 'dashboard') return { key, title: 'The Workspace', tooltip: 'Dashboard', pinned: true,
+            icon: <LayoutDashboard aria-hidden="true" className="size-4" /> };
           const indicator = <ScreenActivityIndicators agents={activity.get(key)} />;
           return tab.kind === 'general'
             ? { key, indicator, title: tab.title, onContextMenu: (x, y) => void showGeneralTabMenu(tab, x, y) }
@@ -152,68 +215,41 @@ export function WorkspaceView({ catalog, dashboardActions, dashboardError, onTag
         })}
         actions={catalog && <button type="button" className="screen-tab inline-flex items-center px-3" title="New general tab" aria-label="New general tab"
           onClick={() => setNameEditor({ kind: 'create' })}><Plus aria-hidden="true" className="size-4" /></button>}>
-        <Tabs.Content value={dashboard} className="min-h-0 flex-1 overflow-y-auto px-5 py-6 sm:px-7">
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div className="min-w-0">
-              {catalog && <p className="mb-1 font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{catalog.root}</p>}
-              <h1 className="dashboard-heading">{catalog ? 'Tasks' : 'Open an existing workspace'}</h1>
-            </div>
-            {dashboardActions}
-          </div>
-          {settings.fileError && <p role="status" className="mt-3 text-xs text-muted-foreground">Could not load workspace settings: {settings.fileError}</p>}
-          {settings.tagError && <p role="status" className="mt-3 text-xs text-muted-foreground">Could not load tag styles: {settings.tagError}</p>}
-          {settings.appErrors?.map((error) => <p key={error} role="status" className="mt-3 text-xs text-muted-foreground">{error}</p>)}
-          {tabsWarning && <p role="status" className="mt-3 text-xs text-muted-foreground">{tabsWarning}</p>}
-          {dashboardError && <p role="alert" className="mt-3 text-sm">{dashboardError}</p>}
-          {!catalog ? (
-            <p className="mt-2 text-sm text-muted-foreground">Select a trusted The Workspace folder to browse its tasks.</p>
-          ) : (
-            <>
-              {dashboardTasks.length > 0 && <div className="mt-5 flex flex-wrap items-center gap-3">
-                <label className="flex w-full max-w-sm items-center gap-2 rounded-md border border-border px-2.5 focus-within:border-ring">
-                  <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-                  <input type="search" aria-label="Find tasks" placeholder="Find by name, ID or tag" ref={search} value={query}
-                    className="w-full min-w-0 py-1.5 text-sm outline-none"
-                    onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => {
-                      if (event.key === 'Escape') { event.preventDefault(); setQuery(''); }
-                      if (event.key === 'Enter' && matches.length === 1) { event.preventDefault(); openTask(matches[0]); }
-                    }} />
-                </label>
-                {terms.length > 0 && <span role="status" className="text-xs text-muted-foreground">{matches.length} of {dashboardTasks.length} tasks</span>}
-              </div>}
-              {matches.length === 0 ? <p className="mt-5 text-sm text-muted-foreground">{terms.length ? 'No matching tasks.' : 'No active tasks.'}</p> : (
-                <ul aria-label="Workspace tasks" className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(min(21rem,100%),1fr))] gap-4">
-                  {matches.sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id))).map(task => <DashboardCard
-                    key={task.id} task={task} rules={settings.tagRules} agents={activity.get(screenTabKey({ kind: 'task', id: task.id }))}
-                    pinned={pinned.has(task.id)} open={() => openTask(task)}
-                    togglePin={() => setPins(current => current.includes(task.id) ? current.filter(id => id !== task.id) : [...current, task.id])} />)}
-                </ul>
-              )}
-            </>
-          )}
-        </Tabs.Content>
-        {catalog && opened.map((tab) => {
-          const key = screenTabKey(tab);
+        {screens.map(({ tab, key }) => {
           const active = selected === key;
           const task = tab.kind === 'task' ? tasks.get(tab.id) : undefined;
           return <Tabs.Content key={key} value={key} forceMount className="flex min-h-0 flex-1 flex-col gap-2 p-2 data-[state=inactive]:hidden">
-            {task && <div className="flex items-center gap-1 px-1">
-              <TagEditor task={task} rules={settings.tagRules} update={async (action, tag) => {
-                const tags = await window.workspace.updateTag(catalog.root, task.id, action, tag);
-                onTagsChanged(catalog.root, task.id, tags);
-              }} />
-              <JiraToolbar links={task.jiraLinks ?? []} />
-            </div>}
-            {visited.has(key) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active}
-              agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
-              : tab.kind === 'general' ? <GeneralScreen root={catalog.root} id={tab.id} active={active}
+            {tab.kind === 'dashboard' ? <>
+              {settings.fileError && <p role="status" className="px-2 text-xs text-muted-foreground">Could not load workspace settings: {settings.fileError}</p>}
+              {settings.tagError && <p role="status" className="px-2 text-xs text-muted-foreground">Could not load tag styles: {settings.tagError}</p>}
+              {settings.appErrors?.map((error) => <p key={error} role="status" className="px-2 text-xs text-muted-foreground">{error}</p>)}
+              {tabsWarning && <p role="status" className="px-2 text-xs text-muted-foreground">{tabsWarning}</p>}
+              {dashboardError && <p role="alert" className="px-2 text-sm">{dashboardError}</p>}
+              {!catalog && <div className="p-4">
+                <h1 className="dashboard-heading">Open an existing workspace</h1>
+                <p className="mt-2 text-sm text-muted-foreground">Choose <strong>File → Open Workspace…</strong> and select a trusted The Workspace folder.</p>
+              </div>}
+              {catalog && visited.has(key) && <DashboardScreen root={catalog.root} tasks={catalog.tasks} rules={settings.tagRules}
+                activity={activity} openTask={openTask} active={active} inboxRequest={inboxRequest} />}
+            </> : catalog && <>
+              {task && <div className="flex items-center gap-1 px-1">
+                <TagEditor task={task} rules={settings.tagRules} update={async (action, tag) => {
+                  const tags = await window.workspace.updateTag(catalog.root, task.id, action, tag);
+                  onTagsChanged(catalog.root, task.id, tags);
+                }} />
+                <JiraToolbar links={task.jiraLinks ?? []} />
+              </div>}
+              {visited.has(key) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
                 agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
-                : <p role="status" className="p-4 text-sm text-muted-foreground">This task no longer exists in the workspace.</p>)}
+                : tab.kind === 'general' ? <GeneralScreen root={catalog.root} id={tab.id} active={active} piNavigation={piFor('workspace', tab.id)}
+                  agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
+                  : <p role="status" className="p-4 text-sm text-muted-foreground">This task no longer exists in the workspace.</p>)}
+            </>}
           </Tabs.Content>;
         })}
       </ScreenTabs>
       {nameEditor && <TabNameDialog title={nameEditor.kind === 'general' ? nameEditor.title : undefined}
         onSave={saveName} onCancel={() => setNameEditor(undefined)} />}
-    </main>
-  );
+    </main></InboxContext>
+  </TaskLinkNavigation>;
 }
