@@ -6,6 +6,8 @@ import { useZoneLayout, type ZoneLayoutState } from '../layout/use-zone-layout';
 import { ZoneLayout } from '../layout/zone-layout';
 import { decodeZoneTree } from '../layout/zone-layout-storage';
 import { activateModule, addModule, createZone, findZone } from '../layout/zone-tree';
+import { Button } from '../ui/shadcn/button';
+import { Empty, EmptyContent, EmptyDescription } from '../ui/shadcn/empty';
 import { DashboardCard } from './dashboard-card';
 import { InboxView } from './inbox';
 
@@ -68,7 +70,9 @@ function TasksModule({ root, tasks, rules, activity, openTask, pinned, togglePin
       </label>
       {terms.length > 0 && <span role="status" className="text-xs text-muted-foreground">{matches.length} of {tasks.length} tasks</span>}
     </div>}
-    {matches.length === 0 ? <p className="mt-5 text-sm text-muted-foreground">{terms.length ? 'No matching tasks.' : 'No active tasks.'}</p> : (
+    {matches.length === 0 ? <Empty className="mt-5 items-start gap-0 rounded-none p-0 text-left text-wrap">
+      <EmptyDescription className="leading-5">{terms.length ? 'No matching tasks.' : 'No active tasks.'}</EmptyDescription>
+    </Empty> : (
       <ul aria-label="Workspace tasks" className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(min(21rem,100%),1fr))] gap-4">
         {matches.map(task => <DashboardCard key={task.id} task={task} rules={rules} agents={activity.get(screenTabKey({ kind: 'task', id: task.id }))}
           pinned={pinned.has(task.id)} open={() => openTask(task.id)} togglePin={() => togglePin(task.id)} />)}
@@ -141,9 +145,12 @@ export function DashboardScreen({ active, inboxRequest, ...catalog }: TaskCatalo
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
       moduleTitle={module => module === 'inbox' ? 'Inbox' : 'Tasks'}
       renderTabIcon={({ value }) => value === 'inbox' ? <Inbox size={14} className="inbox-tab-icon" /> : null}
-      renderEmpty={(id) => <div className="flex flex-wrap gap-2 p-4">
-        {choices.map(({ value, label }) => <button key={value} type="button" className="action" onClick={() => add(id, value)}>{label}</button>)}
-      </div>}
+      renderEmpty={(id) => <Empty className="items-start justify-start gap-0 p-4">
+        <EmptyContent className="max-w-full flex-row flex-wrap gap-2">
+          {choices.map(({ value, label }) => <Button key={value} type="button" variant="compact-outline" size="status"
+            className="h-auto rounded-md px-2.5 py-1 text-muted-foreground hover:text-accent-foreground" onClick={() => add(id, value)}>{label}</Button>)}
+        </EmptyContent>
+      </Empty>}
       renderModule={(module, { moduleId }) => module === 'inbox' ? <InboxView moduleId={moduleId} /> : <TasksModule {...catalog} tasks={activeTasks} pinned={pinned}
         togglePin={(id) => setPins(current => current.includes(id) ? current.filter(pin => pin !== id) : [...current, id])} />} />
   </div>;
