@@ -1,4 +1,3 @@
-import * as Popover from '@radix-ui/react-popover';
 import { CornerUpLeft, GitBranch } from 'lucide-react';
 import { useRef } from 'react';
 import type { Subagent } from '../../shared/desktop-api';
@@ -6,6 +5,7 @@ import { ModuleReference } from '../layout/module-reference';
 import { ZoneIconButton } from '../layout/zone-layout';
 import { addModule, findZone } from '../layout/zone-tree';
 import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
+import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '../ui/shadcn/popover';
 import type { TaskModule } from './task-layout';
 
 export const childValue = (id: string) => `subagent:${id}` as const;
@@ -35,24 +35,22 @@ export function discoverSubagentTabs(layout: { tree: ZoneTree<TaskModule>; seenS
 
 export function SubagentMenu({ children, moduleIdFor, onSelect }: { children: Subagent[]; moduleIdFor(child: Subagent): string | undefined; onSelect(child: Subagent): void }) {
   const navigated = useRef(false);
-  return <Popover.Root onOpenChange={(open) => { if (open) navigated.current = false; }}>
-    <Popover.Trigger aria-label="Subagents" title="Subagents" className="zone-icon-button">
+  return <Popover onOpenChange={(open) => { if (open) navigated.current = false; }}>
+    <PopoverTrigger aria-label="Subagents" title="Subagents" className="zone-icon-button">
       <GitBranch aria-hidden />
-    </Popover.Trigger>
-    <Popover.Portal>
-      <Popover.Content aria-label="Subagents" align="start" sideOffset={4} collisionPadding={8} className="zone-module-picker"
-        onCloseAutoFocus={(event) => { if (navigated.current) event.preventDefault(); }}>
-        {children.map((child) => <ModuleReference key={child.id} moduleId={moduleIdFor(child)}>
-          {(events) => <Popover.Close {...events} className="zone-module-option" onClick={() => {
-            navigated.current = true;
-            onSelect(child);
-          }}>
-            {child.name} <span className="text-xs text-muted-foreground">· {child.activity.state === 'unknown' ? 'starting' : child.activity.state}</span>
-          </Popover.Close>}
-        </ModuleReference>)}
-      </Popover.Content>
-    </Popover.Portal>
-  </Popover.Root>;
+    </PopoverTrigger>
+    <PopoverContent unstyled aria-label="Subagents" align="start" sideOffset={4} collisionPadding={8} className="zone-module-picker"
+      onCloseAutoFocus={(event) => { if (navigated.current) event.preventDefault(); }}>
+      {children.map((child) => <ModuleReference key={child.id} moduleId={moduleIdFor(child)}>
+        {(events) => <PopoverClose {...events} className="zone-module-option" onClick={() => {
+          navigated.current = true;
+          onSelect(child);
+        }}>
+          {child.name} <span className="text-xs text-muted-foreground">· {child.activity.state === 'unknown' ? 'starting' : child.activity.state}</span>
+        </PopoverClose>}
+      </ModuleReference>)}
+    </PopoverContent>
+  </Popover>;
 }
 
 export function ParentAgentButton({ onClick }: { onClick(): void }) {

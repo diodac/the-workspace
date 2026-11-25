@@ -1,9 +1,9 @@
-import * as Popover from '@radix-ui/react-popover';
 import { Bell, Flame, Info, TriangleAlert, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { formatLocalDateTime } from '../../shared/local-date-time';
 import { alertLevels, type AlertLevel, type PiAlertNavigation, type PiAlertsUpdate } from '../../shared/pi-alerts';
 import { tagColor, tagPreset } from '../../shared/tag-palette';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/shadcn/popover';
 import { TitlebarShortcut } from '../ui/titlebar-shortcut';
 import { displayError } from './display-error';
 
@@ -80,17 +80,17 @@ export function usePiAlerts(root: string | undefined, navigate: (id: string) => 
   const unread = alerts.filter(alert => alert.unread);
   const highest = alertLevels.findLast(level => unread.some(alert => alert.level === level));
   const visible = alerts.filter(alert => banners.has(alert.id));
-  const bell = root && <Popover.Root open={panel} onOpenChange={open => {
+  const bell = root && <Popover open={panel} onOpenChange={open => {
     if (open) navigating.current = false;
     setPanel(open);
   }}>
-    <Popover.Trigger asChild>
+    <PopoverTrigger asChild>
       <TitlebarShortcut count={unread.length} className="app-alert-bell"
         aria-label={unread.length ? `Agent alerts (${unread.length} unread)` : 'Agent alerts'} data-severity={highest}>
         <Bell size={16} className="app-alert-bell-icon" aria-hidden="true" fill={highest ? 'currentColor' : 'none'} />
       </TitlebarShortcut>
-    </Popover.Trigger>
-    <Popover.Portal><Popover.Content aria-label="Agent alerts" align="end" sideOffset={5} collisionPadding={8} className="status-popover w-[500px]"
+    </PopoverTrigger>
+    <PopoverContent unstyled aria-label="Agent alerts" align="end" sideOffset={5} collisionPadding={8} className="status-popover w-[500px]"
       onCloseAutoFocus={event => { if (navigating.current) event.preventDefault(); }}>
       <section aria-label="Agent alerts" className="space-y-2">
         <header className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">Agent alerts</h2>
@@ -117,8 +117,8 @@ export function usePiAlerts(root: string | undefined, navigate: (id: string) => 
           </li>;
         })}</ul> : <p className="py-2 text-xs text-muted-foreground">No alerts yet.</p>}
       </section>
-    </Popover.Content></Popover.Portal>
-  </Popover.Root>;
+    </PopoverContent>
+  </Popover>;
   const content = <>
     {visible.length > 0 && <section aria-label="Active alerts" className="max-h-[30vh] shrink-0 overflow-auto">
       {visible.map(alert => <div key={alert.id} data-alert-banner={alert.level} style={severityStyle(alert.level)} className="flex items-center gap-3 border-b px-4 py-2 text-sm">

@@ -1,0 +1,206 @@
+const assert = require('node:assert/strict');
+const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const electron = require('electron');
+const { _electron } = require('playwright');
+
+const appDir = path.resolve(__dirname, '../..');
+const screenshots = process.env.WORKSPACE_TEST_PI_POPOVER_SCREENSHOTS;
+const terminalKey = '00000000-0000-4000-8000-000000000001';
+const childId = '00000000-0000-4000-8000-000000000002';
+
+async function clickAppMenu(desktop, id) {
+  await desktop.evaluate(async ({ BrowserWindow, Menu }, id) => {
+    const deadline = Date.now() + 5000;
+    do {
+      const item = Menu.getApplicationMenu().getMenuItemById(id);
+      if (item?.enabled) {
+        item.click({}, BrowserWindow.getAllWindows()[0], {});
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < deadline);
+    throw new Error(`Application menu item ${id} did not become enabled.`);
+  }, id);
+}
+
+async function openFixture(t) {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-pi-popovers-')));
+  const root = path.join(scratch, 'workspace');
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  });
+  const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
+  const taskDir = path.join(root, 'tasks', 'rollout');
+  await Promise.all([scripts, taskDir, path.join(root, 'tools')].map(dir => mkdir(dir, { recursive: true })));
+  await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
+  await writeFile(path.join(scripts, 'task.mjs'), `
+    const task = ${JSON.stringify({ id: 'rollout', title: 'Rollout review', path: taskDir, tags: [], archived: false, error: null })};
+    if (process.argv[2] === 'list') console.log(JSON.stringify({ tasks: [task] }));
+    else if (process.argv[2] === 'show') console.log(JSON.stringify({ ...task, markdown: '# Rollout review' }));
+    else throw new Error('Unexpected task command');
+  `);
+  desktop = await _electron.launch({
+    executablePath: electron,
+    args: [appDir, `--user-data-dir=${path.join(scratch, 'profile')}`, '--workspace-hidden-test-window'],
+    env: { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') },
+  });
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(5000);
+  // Drive the real renderer and xterm with fixture replies instead of starting any Pi or Herdr sessions.
+  await desktop.evaluate(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId }) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    const webContents = BrowserWindow.getAllWindows()[0].webContents;
+    const parentKey = 'a'.repeat(64);
+    const child = { id: childId, name: 'Fixture reviewer', address: 't2', parent: 't1', parentKey,
+      parentTerminalKey: terminalKey, activity: { state: 'working', question: false } };
+    const source = { context: { kind: 'task', id: 'rollout' }, session: { kind: 'subagent', id: childId },
+      address: 't2', coreId: 'b'.repeat(32) };
+    const alert = (id, level, title, message, count = 1) => ({ id, level, title, message, count, source,
+      updatedAt: new Date(2030, 0, 2, 10, 30).valueOf(), unread: true });
+    const snapshot = { root, revision: 1, alerts: [
+      alert('critical', 'critical', 'Rollout stalled', 'Only three of the five replicas are ready.', 2),
+      alert('warning', 'warning', 'Check deployment capacity', 'Review the pending replica placement.'),
+      alert('info', 'info', 'Review started', 'The rollout is under review.'),
+    ] };
+    const publish = (update = {}) => webContents.send('pi:alerts-changed', { ...snapshot, revision: ++snapshot.revision, ...update });
+    globalThis.presentFixtureAlert = id => publish({ presentation: { id } });
+    const mock = (channel, reply) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, reply);
+    };
+    mock('agent:subagents', () => [child]);
+    mock('pi:alerts', () => snapshot);
+    mock('pi:alerts-read', () => {
+      snapshot.alerts.forEach(item => { item.unread = false; });
+      publish();
+    });
+    mock('pi:open-alert', (_event, _root, id) => {
+      const item = snapshot.alerts.find(alert => alert.id === id);
+      item.unread = false;
+      publish();
+      return { alert: item, live: true };
+    });
+    const output = new Map();
+    mock('terminal:attach', (_event, _root, _context, target) => {
+      const id = `${target.kind}:${target.key ?? target.id}`;
+      output.set(id, `\x1b[1m${target.kind === 'terminal' ? 'Rollout review' : 'Fixture reviewer'}\x1b[0m\r\nLocal terminal fixture\r\n`);
+      return id;
+    });
+    mock('terminal:read', (_event, id) => {
+      if (!output.has(id)) return new Promise(() => {});
+      const bytes = new TextEncoder().encode(output.get(id));
+      output.delete(id);
+      return { bytes };
+    });
+    mock('pi:view-state', () => ({ apps: [] }));
+    for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
+  }, { root, terminalKey, childId });
+  await clickAppMenu(desktop, 'open-workspace');
+  const task = page.getByRole('button', { name: /^Rollout review/ });
+  await task.waitFor();
+  await page.evaluate(({ root, terminalKey }) => {
+    const key = `workspace-task-layout:v1:${JSON.stringify([root, 'rollout', false])}`;
+    localStorage.setItem(key, JSON.stringify({ tree: { kind: 'zone', id: crypto.randomUUID(),
+      modules: [{ id: terminalKey, value: 'pi' }], activeId: terminalKey } }));
+  }, { root, terminalKey });
+  await task.click();
+  return { desktop, page };
+}
+
+async function assertFocus(locator) {
+  await locator.and(locator.page().locator(':focus')).waitFor({ state: 'attached' });
+}
+
+async function capture(panel, name, width, height) {
+  const box = await panel.boundingBox();
+  assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
+    `${name} must fit in ${width}x${height}: ${JSON.stringify(box)}`);
+  if (screenshots) await panel.page().screenshot({ path: path.join(screenshots, `${name}.png`), animations: 'disabled', scale: 'css' });
+}
+
+test('Pi popovers keep keyboard focus, module highlighting, alert actions and source navigation', { timeout: 45_000 }, async t => {
+  const { desktop, page } = await openFixture(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const parentInput = page.getByRole('tabpanel', { name: 'rollout', exact: true }).locator('[data-terminal-input]');
+  const childInput = page.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true }).locator('[data-terminal-input]');
+  const childTab = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
+  const referenced = childTab.and(page.locator('[data-referenced]'));
+  const trigger = page.getByRole('button', { name: 'Subagents', exact: true });
+  const subagents = page.getByRole('dialog', { name: 'Subagents', exact: true });
+  const choice = subagents.getByRole('button', { name: /Fixture reviewer.*working/ });
+  const bell = page.getByRole('button', { name: /^Agent alerts/ });
+  const alerts = page.getByRole('dialog', { name: 'Agent alerts', exact: true });
+  const markAll = alerts.getByRole('button', { name: 'Mark all as read', exact: true });
+  const row = alerts.getByRole('button', { name: /Rollout stalled/ });
+  const banners = page.getByRole('region', { name: 'Active alerts', exact: true });
+  const window = await desktop.browserWindow(page);
+
+  await assertFocus(parentInput);
+  await page.getByRole('button', { name: 'Agent alerts (3 unread)', exact: true }).waitFor();
+  await desktop.evaluate(() => globalThis.presentFixtureAlert('warning'));
+  await banners.getByText('warning: Check deployment capacity').waitFor();
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+  for (const [width, height] of [[1100, 750], [480, 560]]) {
+    await window.evaluate((view, [width, height]) => view.setContentSize(width, height), [width, height]);
+    await page.waitForFunction(([width, height]) => innerWidth === width && innerHeight === height, [width, height]);
+    for (const theme of ['light', 'dark']) {
+      await clickAppMenu(desktop, `theme-${theme}`);
+      await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+      const suffix = `${theme}-${width}x${height}`;
+      await bell.press('Enter');
+      await assertFocus(markAll);
+      await page.keyboard.press('Tab');
+      await assertFocus(row);
+      await capture(alerts, `alerts-${suffix}`, width, height);
+      await page.keyboard.press('Escape');
+      await alerts.waitFor({ state: 'hidden' });
+      await assertFocus(bell);
+      await trigger.press('Enter');
+      await assertFocus(choice);
+      await referenced.waitFor();
+      assert.equal(await childTab.getAttribute('aria-selected'), 'false');
+      await capture(subagents, `subagents-${suffix}`, width, height);
+      await page.keyboard.press('Escape');
+      await subagents.waitFor({ state: 'hidden' });
+      await assertFocus(trigger);
+      await referenced.waitFor({ state: 'detached' });
+    }
+  }
+  await trigger.press('Enter');
+  await assertFocus(choice);
+  await page.keyboard.press('Enter');
+  await subagents.waitFor({ state: 'hidden' });
+  await assertFocus(childInput);
+  await page.getByRole('button', { name: 'Go to parent agent', exact: true }).click();
+  await assertFocus(parentInput);
+
+  await bell.press('Enter');
+  await assertFocus(markAll);
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Agent alerts', exact: true }).waitFor();
+  assert.equal(await markAll.isDisabled(), true);
+  assert.equal(await row.getAttribute('data-unread'), 'false');
+  await page.keyboard.press('Escape');
+  await alerts.waitFor({ state: 'hidden' });
+  await assertFocus(bell);
+  await banners.getByRole('button', { name: 'Dismiss alert banner' }).click();
+  await banners.waitFor({ state: 'hidden' });
+
+  const dashboard = page.getByRole('tab', { name: 'The Workspace', exact: true });
+  await dashboard.click();
+  await bell.press('Enter');
+  await assertFocus(row);
+  await page.keyboard.press('Enter');
+  await alerts.waitFor({ state: 'hidden' });
+  await assertFocus(childInput);
+  await dashboard.click();
+  await desktop.evaluate(() => globalThis.presentFixtureAlert('critical'));
+  await banners.getByRole('button', { name: 'Go to source' }).click();
+  await banners.waitFor({ state: 'hidden' });
+  await assertFocus(childInput);
+});
