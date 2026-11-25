@@ -164,7 +164,20 @@ Install `hc` (herdr-core) and `pi` for terminal features. The app uses `hc conne
 - `src/backend`: Electron-independent backend and in-process message bus.
 - `src/shared`: contract used by both sides.
 
-Run `npm test` for backend tests and `npm run test:electron` for the production build and desktop smoke tests. The smoke tests use hidden windows and capture native notifications instead of showing or playing them. Set `WORKSPACE_TEST_HC_BIN` and `WORKSPACE_TEST_PI_BIN` to the installed executables to also run the isolated Herdr and offline Pi integration tests. Set `WORKSPACE_TEST_MCP_ADAPTER` to the local adapter fork's checkout with dependencies installed to include the MCP Apps smoke test. Run both commands through the same Node wrapper.
+### Tests
+
+Use the Node wrapper from this checkout:
+
+```sh
+npm test
+npm run test:electron
+```
+
+`test:electron` builds once and runs `src/electron/*.test.cjs` sequentially in separate Node processes. Node expands the quoted glob, not the shell. Fixtures use disposable workspaces and Electron profiles, hidden windows, and intercept any test notifications. The existing build and fixtures still need Bash, `cp`, Git, and an Electron-capable desktop session (on Linux, provide a display such as Xvfb). The glob works without POSIX shell expansion; this does not imply native Windows support for the fixtures.
+
+After a build, use `node --test src/electron/<suite>.test.cjs` through the wrapper for a single suite, or add `--test-name-pattern` to focus on one case. Set `WORKSPACE_TEST_HC_BIN` and `WORKSPACE_TEST_PI_BIN` to the installed executables for the opt-in isolated Herdr and offline Pi integrations. The Browser picker and live screen-tab fixtures only need `WORKSPACE_TEST_HC_BIN`; the live MCP Apps smoke test additionally needs `WORKSPACE_TEST_MCP_ADAPTER` set to a local adapter fork checkout with dependencies installed. Protected Jira credential coverage is macOS-only.
+
+PNGs are opt-in via suite-specific variables (`rg 'process.env.WORKSPACE_TEST_.*SCREENSHOT' src/electron`). For example, set `WORKSPACE_TEST_GIT_LAYOUT_SCREENSHOTS=out/git-layout` for Git diff layouts or `WORKSPACE_TEST_BUTTON_SCREENSHOTS=out/button-pilot` for the Inbox button pilot. Both capture two themes at two widths.
 
 ### Compact desktop buttons
 
@@ -176,6 +189,6 @@ Use [`Button`](src/client/ui/shadcn/button.tsx) (shadcn/ui Radix Nova) for actio
 - `variant="compact-ghost"`: muted text with no visible border, for low-emphasis triggers such as status monitors.
 - Inbox-only color variants: `inbox-primary` for the solid blue Add and Save, `inbox-open` for the softer blue Open action, and `inbox-done` for the neutral Done action with a green hover. These do not change the neutral Nova `default` or `secondary` variants.
 
-Pair a popover trigger with `<PopoverTrigger asChild><Button … /></PopoverTrigger>` to keep its ref, keyboard behavior and ARIA on one native button. Let `size` define dimensions and `variant` define color and interactive states; use `className` only for placement or an exceptional icon size. Form fields, filters and menu choices are not part of this pilot.
+Pair a popover trigger with `<PopoverTrigger asChild><Button … /></PopoverTrigger>` to keep its ref, keyboard behavior and ARIA on one native button. Let `size` define dimensions and `variant` define color and interactive states; use `className` for local toolbar geometry rather than changing shared variants.
 
-After building, run `node --test src/electron/button-pilot.test.cjs` through the Node wrapper. Set `WORKSPACE_TEST_BUTTON_SCREENSHOTS` to an output directory to also capture the pilot in both themes at 1100×750 and 720×600.
+Migration boundaries: keep native menus and native select behavior (`NativeSelect` for Git checkout, Jira and Inbox). The Git **Split / Stacked** switch is a controlled single-selection `ToggleGroup`; arrows move focus and Enter or Space selects, with no empty state. The sandboxed Git renderer is independent of the app's shadcn controls. Zone tabs and their drag and overflow behavior are not part of this pass.
