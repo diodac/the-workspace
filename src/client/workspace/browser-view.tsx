@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserCommand, BrowserScope, BrowserState } from '../../shared/browser';
@@ -8,6 +8,26 @@ import { displayError } from './display-error';
 
 export type BrowserPiChoice = { moduleId: string; attachment: string; label: string };
 export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
+
+function BrowserSharePicker({ terminals, disabled, onShare }: {
+  terminals: readonly BrowserPiChoice[]; disabled: boolean; onShare(attachment: string): void;
+}) {
+  const [open, setOpen] = useState(false);
+  return <Popover open={open} onOpenChange={setOpen}>
+    <PopoverTrigger type="button" className="action inline-flex shrink-0 items-center gap-1 whitespace-nowrap" disabled={disabled}>
+      Share with Pi <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
+    </PopoverTrigger>
+    <PopoverContent unstyled aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
+      className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
+      {terminals.map(({ moduleId, attachment, label }) => <ModuleReference key={moduleId} moduleId={moduleId}>
+        {(events) => <button {...events} type="button" className="zone-module-option break-words" onClick={() => {
+          onShare(attachment);
+          setOpen(false);
+        }}>{label}</button>}
+      </ModuleReference>)}
+    </PopoverContent>
+  </Popover>;
+}
 
 export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl, onNavigate, onTabInfo }: BrowserScope & {
   visible: boolean; piTerminals: readonly BrowserPiChoice[]; initialUrl?: string; onNavigate(url: string): void; onTabInfo(info?: BrowserTabInfo): void;
@@ -97,20 +117,8 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
           {(events) => <button {...events} className="action" type="button" title={sharingDescription} aria-description={sharingDescription}
             onClick={() => void run({ action: 'stop' })}>Stop sharing</button>}
         </ModuleReference>
-        : piTerminals.length > 1 ? <Popover.Root>
-          <Popover.Trigger type="button" className="action inline-flex shrink-0 items-center gap-1 whitespace-nowrap" disabled={!canShare}>
-            Share with Pi <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Content aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
-              className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
-              {piTerminals.map(({ moduleId, attachment, label }) => <ModuleReference key={moduleId} moduleId={moduleId}>
-                {(events) => <Popover.Close {...events} type="button" className="zone-module-option break-words"
-                  onClick={() => share(attachment)}>{label}</Popover.Close>}
-              </ModuleReference>)}
-            </Popover.Content>
-          </Popover.Portal>
-        </Popover.Root> : <button className="action whitespace-nowrap" type="button" disabled={!canShare}
+        : piTerminals.length > 1 ? <BrowserSharePicker terminals={piTerminals} disabled={!canShare} onShare={share} />
+        : <button className="action whitespace-nowrap" type="button" disabled={!canShare}
           onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</button>}
     </form>
     {message && <p role="alert" className="px-2 py-1 text-xs text-destructive">{message}</p>}
