@@ -1,3 +1,4 @@
+import { Button } from '@/ui/shadcn/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Columns2, Maximize, Minimize, Plus, Rows2, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
@@ -78,7 +79,8 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, onAttachmentCha
   const [body] = useState(() => Object.assign(document.createElement('div'), { className: 'zone-module-body' }));
   const [actionsHost] = useState(() => Object.assign(document.createElement('span'), { className: 'zone-tab-actions' }));
 
-  // The portal containers stay the same when a module moves, preserving its React and DOM state.
+  // Moving a module keeps its React mount and portal containers. Reparenting an iframe's
+  // ancestor with appendChild still reloads the iframe document.
   useLayoutEffect(() => {
     function mount(host: HTMLElement, slotId: string) {
       const slot = document.getElementById(slotId)!;
@@ -109,8 +111,9 @@ export function ZoneIconButton({ label, title = label, children, onClick, onCont
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   disabled?: boolean;
 }) {
-  return <button type="button" aria-label={label} title={title} className="zone-icon-button"
-    onClick={onClick} onContextMenu={onContextMenu} disabled={disabled}>{children}</button>;
+  return <Button type="button" variant="compact-ghost" size="icon-xs" aria-label={label} title={title}
+    className="rounded-sm border-0 focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid focus-visible:-outline-offset-2 focus-visible:outline-ring active:not-aria-[haspopup]:translate-y-0 [&_svg:not([class*='size-'])]:size-3.5"
+    onClick={onClick} onContextMenu={onContextMenu} disabled={disabled}>{children}</Button>;
 }
 
 const splitActions = [
@@ -269,6 +272,8 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
         data-zone-id={id} data-module-drop={target === id || undefined}
         className={`${hidden ? 'invisible ' : ''}absolute flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border focus-within:border-ring focus-within:ring-1 focus-within:ring-ring`}>
         <header className="zone-header">
+          {/* Zone tabs select on roving keys, enter on click, and leave selection alone when a drag starts.
+              Radix Tabs select on mouse-down and only couple roving to selection via focus in automatic mode. */}
           {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
             : <div role="tablist" aria-label="Zone modules" className="zone-tabs">
               {modules.map((module, index) => {
