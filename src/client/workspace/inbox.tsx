@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowDownToLine, ArrowUpRight, CalendarClock, Check, ChevronDown, Clock3, ClipboardList, GitPullRequest, Inbox, Link2, ListFilter, MessageCircle, Pencil, Plus, Terminal, X } from 'lucide-react';
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { InboxChange, InboxDisposition, InboxFields, InboxItem, InboxProvider, InboxRef, InboxSnapshot } from '../../shared/inbox';
@@ -97,9 +97,14 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
     } catch (error) { setError(displayError(error)); }
     finally { setBusy(false); }
   }
-  return <Popover.Root open={open} onOpenChange={next => { if (!busy) { setOpen(next); setError(undefined); } }}>
-    <Popover.Trigger type="button" className={triggerClass} disabled={disabled}>{trigger}</Popover.Trigger>
-    <Popover.Portal><Popover.Content className="inbox-popover inbox-add-popover" side="bottom" align={initial ? 'start' : 'end'} sideOffset={6} aria-label={label}
+  function toggle(next: boolean) {
+    if (busy) return;
+    setOpen(next);
+    setError(undefined);
+  }
+  return <Popover open={open} onOpenChange={toggle}>
+    <PopoverTrigger type="button" className={triggerClass} disabled={disabled}>{trigger}</PopoverTrigger>
+    <PopoverContent unstyled className="inbox-popover inbox-add-popover" side="bottom" align={initial ? 'start' : 'end'} sideOffset={6} aria-label={label}
       onOpenAutoFocus={event => { event.preventDefault(); titleInput.current?.focus(); }}>
       <form className="inbox-form" onSubmit={event => void submit(event)}>
         <label className="inbox-field">Title<input ref={titleInput} name="title" required maxLength={160} placeholder="What needs doing?" defaultValue={initial?.title} /></label>
@@ -110,12 +115,12 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
         {taskLink && <label className="flex items-center gap-2 text-xs"><input type="checkbox" name="associate" defaultChecked /> Link to this task</label>}
         {error && <p role="alert" className="inbox-form-error">{error}</p>}
         <div className="flex justify-end gap-2">
-          <Popover.Close type="button" className="inbox-button" disabled={busy}>Cancel</Popover.Close>
+          <button type="button" className="inbox-button" disabled={busy} onClick={() => toggle(false)}>Cancel</button>
           <button type="submit" className="inbox-button inbox-add" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
         </div>
       </form>
-    </Popover.Content></Popover.Portal>
-  </Popover.Root>;
+    </PopoverContent>
+  </Popover>;
 }
 
 function InboxCard({ item, taskTitle, pending, onOpen, onEdit, onMoveToEnd, change }: {

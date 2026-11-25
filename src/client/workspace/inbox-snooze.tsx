@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowLeft, ChevronDown, Clock3 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { inboxSnoozeError, inboxSnoozeOptions, isInboxSnoozeTime, localSnoozeFields, maxInboxSnooze, parseLocalSnooze } from '../../shared/inbox-snooze';
@@ -28,11 +28,11 @@ export function SnoozeButton({ title, disabled, snooze }: { title: string; disab
   const now = Date.now();
   const defaults = localSnoozeFields(inboxSnoozeOptions[3].until(now));
 
-  return <Popover.Root open={open} onOpenChange={toggle}>
-    <Popover.Trigger className="inbox-button" disabled={disabled} aria-label={`Snooze: ${title}`} title="Snooze">
+  return <Popover open={open} onOpenChange={toggle}>
+    <PopoverTrigger className="inbox-button" disabled={disabled} aria-label={`Snooze: ${title}`} title="Snooze">
       <Clock3 size={15} aria-hidden="true" /><span>Snooze</span><ChevronDown size={12} aria-hidden="true" />
-    </Popover.Trigger>
-    <Popover.Portal><Popover.Content className={`inbox-popover${custom ? ' inbox-snooze-custom' : ''}`} align="end" sideOffset={6} aria-label="Snooze until"
+    </PopoverTrigger>
+    <PopoverContent unstyled className={`inbox-popover${custom ? ' inbox-snooze-custom' : ''}`} align="end" sideOffset={6} aria-label="Snooze until"
       onOpenAutoFocus={event => { event.preventDefault(); firstOption.current?.focus(); }}>
       {custom ? <form className="inbox-form" onSubmit={submit} onChange={() => setError(undefined)}>
         <div className="flex items-center justify-between gap-2">
@@ -51,6 +51,6 @@ export function SnoozeButton({ title, disabled, snooze }: { title: string; disab
         {inboxSnoozeOptions.map(({ label, until }, index) => <button key={label} ref={index === 0 ? firstOption : undefined} type="button" className="inbox-menu-choice" onClick={() => choose(until(Date.now()))}>{label}</button>)}
         <div className="mt-1 border-t border-border pt-1"><button type="button" className="inbox-menu-choice" onClick={() => setCustom(true)}>Custom…</button></div>
       </>}
-    </Popover.Content></Popover.Portal>
-  </Popover.Root>;
+    </PopoverContent>
+  </Popover>;
 }
