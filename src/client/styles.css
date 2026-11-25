@@ -20,6 +20,20 @@
 @theme inline {
   --color-popover: var(--color-card);
   --color-popover-foreground: var(--color-card-foreground);
+  /* Button uses the same neutral colors as the legacy semantic tokens. */
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-input: var(--input);
+}
+
+/* Match the app's explicit theme override before falling back to the system. */
+@custom-variant dark {
+  &:where(html[data-theme='dark'], html[data-theme='dark'] *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:not(:where(html[data-theme='light'], html[data-theme='light'] *)) { @slot; }
+  }
 }
 
 html { color-scheme: light dark; }

@@ -45,15 +45,6 @@
     .inbox-edit { @apply pointer-events-none opacity-0; }
     .inbox-card:is(:hover, :focus-within) .inbox-edit, .inbox-edit[data-state='open'] { @apply pointer-events-auto opacity-100; }
   }
-  .inbox-add {
-    background: light-dark(#214e97, #b9d4ff);
-    border-color: transparent;
-    color: light-dark(white, #132a4d);
-  }
-  .inbox-add:hover { background: light-dark(#193f80, #d4e5ff); }
-  .inbox-open { background: light-dark(#edf4ff, #20334d); border-color: light-dark(#d7e5fa, #344b6c); color: light-dark(#204981, #c9dfff); }
-  .inbox-open:hover { background: light-dark(#e1edff, #2b4565); }
-  .inbox-done:hover { background: light-dark(#e8f6ef, #20392e); color: light-dark(#18593b, #b7eed1); }
   .inbox-empty { @apply mt-3 flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-4 py-8 text-center; }
   .inbox-empty-icon { @apply mb-1 grid size-11 place-items-center rounded-full bg-muted text-muted-foreground; }
   .inbox-popover.inbox-add-popover { @apply min-w-0 p-3.5; width: min(27.3rem, var(--radix-popover-content-available-width)); }

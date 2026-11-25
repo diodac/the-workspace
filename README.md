@@ -165,3 +165,17 @@ Install `hc` (herdr-core) and `pi` for terminal features. The app uses `hc conne
 - `src/shared`: contract used by both sides.
 
 Run `npm test` for backend tests and `npm run test:electron` for the production build and desktop smoke tests. The smoke tests use hidden windows and capture native notifications instead of showing or playing them. Set `WORKSPACE_TEST_HC_BIN` and `WORKSPACE_TEST_PI_BIN` to the installed executables to also run the isolated Herdr and offline Pi integration tests. Set `WORKSPACE_TEST_MCP_ADAPTER` to the local adapter fork's checkout with dependencies installed to include the MCP Apps smoke test. Run both commands through the same Node wrapper.
+
+### Compact desktop buttons
+
+Use [`Button`](src/client/ui/shadcn/button.tsx) (shadcn/ui Radix Nova) for actions, with an explicit native `type`. The Nova variants and sizes are still available. For dense desktop controls:
+
+- `size="compact"`: 32 px tall with 12 px semibold text and 14 px icons; use for Inbox toolbar, form and card actions.
+- `size="status"`: 24 px tall with 12 px regular text and 14 px icons; use in the status bar and its compact popovers.
+- `variant="compact-outline"`: transparent with a neutral border, for secondary actions such as Cancel, Edit, Done and Refresh now.
+- `variant="compact-ghost"`: muted text with no visible border, for low-emphasis triggers such as status monitors.
+- Nova `default` provides the solid neutral emphasis for Add and Save. Nova `secondary` is the softer fill used for Open.
+
+Pair a popover trigger with `<PopoverTrigger asChild><Button … /></PopoverTrigger>` to keep its ref, keyboard behavior and ARIA on one native button. Let `size` define dimensions and `variant` define color and interactive states; use `className` only for placement or an exceptional icon size. Form fields, filters and menu choices are not part of this pilot.
+
+After building, run `node --test src/electron/button-pilot.test.cjs` through the Node wrapper. Set `WORKSPACE_TEST_BUTTON_SCREENSHOTS` to an output directory to also capture the pilot in both themes at 1100×750 and 720×600.

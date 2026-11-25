@@ -1,3 +1,4 @@
+import { Button } from '@/ui/shadcn/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Activity, RefreshCw, Terminal, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -25,19 +26,21 @@ function RepositoryMonitor({ root }: { root: string }) {
   const summary = status.running ? 'syncing…' : attention ? null : 'up to date';
   const entries = [...status.entries].sort((a, b) => Number(needsAttention(b.state)) - Number(needsAttention(a.state)));
   return <Popover>
-    <PopoverTrigger className="status-button" aria-label="Repositories" title="Repositories"
-      aria-description={[summary, attention ? 'Some repositories need attention.' : null].filter(Boolean).join('. ')}>
-      <BrandMark brand="git" />
-      {summary && <span>{summary}</span>}
-      {attention && <TriangleAlert aria-hidden="true" className="size-3.5 text-[var(--warning-indicator)]" />}
+    <PopoverTrigger asChild>
+      <Button type="button" variant="compact-ghost" size="status" aria-label="Repositories" title="Repositories"
+        aria-description={[summary, attention ? 'Some repositories need attention.' : null].filter(Boolean).join('. ')}>
+        <BrandMark brand="git" />
+        {summary && <span>{summary}</span>}
+        {attention && <TriangleAlert aria-hidden="true" className="text-[var(--warning-indicator)]" />}
+      </Button>
     </PopoverTrigger>
     <PopoverContent unstyled side="top" sideOffset={5} align="start" aria-label="Repository synchronization" className="status-popover">
       <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
         <h2 className="font-semibold">Repositories</h2>
-        <button type="button" className="action inline-flex items-center gap-1.5" disabled={status.running}
+        <Button type="button" variant="compact-outline" size="status" disabled={status.running}
           onClick={() => void window.workspace.refreshRepositories(root).catch(() => {})}>
-          <RefreshCw aria-hidden="true" className="size-3" />Refresh now
-        </button>
+          <RefreshCw aria-hidden="true" />Refresh now
+        </Button>
       </div>
       <div className="max-h-[50vh] overflow-y-auto">
         {!entries.length && <p className="py-2 text-muted-foreground">{status.running ? 'Finding repositories…' : 'No reference repositories.'}</p>}
@@ -77,9 +80,11 @@ function History({ points, metric, label }: { points: Point[]; metric: Exclude<k
 function PiSessionMonitor({ sessions, unavailable }: { sessions?: PiSessionSample[]; unavailable: boolean }) {
   const detached = sessions?.filter(({ attached }) => !attached).sort((a, b) => (b.memory ?? -1) - (a.memory ?? -1));
   return <Popover>
-    <PopoverTrigger className="status-button" aria-label="Pi sessions">
-      <Terminal aria-hidden="true" className="size-3.5" />
-      <span>Pi: {unavailable || !sessions || !detached ? '—' : `${sessions.length - detached.length} attached · ${detached.length} detached`}</span>
+    <PopoverTrigger asChild>
+      <Button type="button" variant="compact-ghost" size="status" aria-label="Pi sessions">
+        <Terminal aria-hidden="true" />
+        <span>Pi: {unavailable || !sessions || !detached ? '—' : `${sessions.length - detached.length} attached · ${detached.length} detached`}</span>
+      </Button>
     </PopoverTrigger>
     <PopoverContent unstyled side="top" sideOffset={5} align="end" aria-label="Pi session details" className="status-popover space-y-2">
       <h2 className="font-semibold">Detached Pi sessions</h2>
@@ -156,8 +161,11 @@ function RuntimeMonitors({ showPi, showMetrics }: { showPi: boolean; showMetrics
 function PerformanceMonitor({ sample, points, unavailable }: { sample?: PerformanceSample; points: Point[]; unavailable: boolean }) {
   const current = points.at(-1);
   return <Popover>
-    <PopoverTrigger className="status-button" aria-label="Performance monitor"><Activity aria-hidden="true" className="size-3.5" />
-      <span className="tabular-nums">FPS {frames(current?.fps)} · CPU {percent(current?.cpu)} · RAM App {memory(current?.appMemory)} | Pi {memory(current?.piMemory)}</span>
+    <PopoverTrigger asChild>
+      <Button type="button" variant="compact-ghost" size="status" className="min-w-0 shrink" aria-label="Performance monitor">
+        <Activity aria-hidden="true" />
+        <span className="truncate tabular-nums">FPS {frames(current?.fps)} · CPU {percent(current?.cpu)} · RAM App {memory(current?.appMemory)} | Pi {memory(current?.piMemory)}</span>
+      </Button>
     </PopoverTrigger>
     <PopoverContent unstyled side="top" sideOffset={5} align="end" aria-label="Performance details" className="status-popover space-y-2">
       <h2 className="font-semibold">Performance</h2>
