@@ -26,7 +26,7 @@ async function clickAppMenu(desktop, id) {
   }, id);
 }
 
-async function openFixture(t) {
+async function openFixture(t, { delayTerminalAttach = false } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-pi-popovers-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -52,7 +52,7 @@ async function openFixture(t) {
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   // Drive the real renderer and xterm with fixture replies instead of starting any Pi or Herdr sessions.
-  await desktop.evaluate(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId }) => {
+  await desktop.evaluate(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId, delayTerminalAttach }) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     const webContents = BrowserWindow.getAllWindows()[0].webContents;
     const parentKey = 'a'.repeat(64);
@@ -86,9 +86,11 @@ async function openFixture(t) {
       return { alert: item, live: true };
     });
     const output = new Map();
-    mock('terminal:attach', (_event, _root, _context, target) => {
+    const attachGate = delayTerminalAttach ? new Promise(resolve => { globalThis.finishTerminalAttach = resolve; }) : undefined;
+    mock('terminal:attach', async (_event, _root, _context, target) => {
       const id = `${target.kind}:${target.key ?? target.id}`;
       output.set(id, `\x1b[1m${target.kind === 'terminal' ? 'Rollout review' : 'Fixture reviewer'}\x1b[0m\r\nLocal terminal fixture\r\n`);
+      if (target.kind === 'terminal') await attachGate;
       return id;
     });
     mock('terminal:read', (_event, id) => {
@@ -99,7 +101,7 @@ async function openFixture(t) {
     });
     mock('pi:view-state', () => ({ apps: [] }));
     for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
-  }, { root, terminalKey, childId });
+  }, { root, terminalKey, childId, delayTerminalAttach });
   await clickAppMenu(desktop, 'open-workspace');
   const task = page.getByRole('button', { name: /^Rollout review/ });
   await task.waitFor();
@@ -122,6 +124,21 @@ async function capture(panel, name, width, height) {
     `${name} must fit in ${width}x${height}: ${JSON.stringify(box)}`);
   if (screenshots) await panel.page().screenshot({ path: path.join(screenshots, `${name}.png`), animations: 'disabled', scale: 'css' });
 }
+
+test('a late Pi attachment does not take focus from an already open popover', { timeout: 15_000 }, async t => {
+  const { desktop, page } = await openFixture(t, { delayTerminalAttach: true });
+  const actions = page.getByRole('tab', { name: 'rollout', exact: true }).locator('..');
+  await actions.getByRole('button', { name: 'Connecting…', exact: true }).waitFor();
+  await page.getByRole('button', { name: /^Agent alerts/ }).click();
+  const alerts = page.getByRole('dialog', { name: 'Agent alerts', exact: true });
+  const firstAction = alerts.getByRole('button', { name: 'Mark all as read', exact: true });
+  await assertFocus(firstAction);
+  await desktop.evaluate(() => globalThis.finishTerminalAttach());
+  await actions.getByRole('button', { name: 'End session', exact: true }).waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await firstAction.and(page.locator(':focus')).count(), 1,
+    'Connecting Pi must not close the popover or steal its keyboard focus');
+});
 
 test('Pi popovers keep keyboard focus, module highlighting, alert actions and source navigation', { timeout: 45_000 }, async t => {
   const { desktop, page } = await openFixture(t);

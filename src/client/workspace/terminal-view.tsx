@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { History, Plug, X } from 'lucide-react';
-import { useContext, useEffect, useEffectEvent, useRef, useState, type CSSProperties } from 'react';
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { ZoneIconButton } from '../layout/zone-layout';
 import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
@@ -27,7 +27,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
   onImageActivate(image: ImageSource): void;
   onClose(): void;
-  focusWhenAttached: boolean;
+  focusWhenAttached?: object;
   onFocusHandled(): void;
   onAttachmentChange(attachment?: string): void;
   onMcpApps?(snapshot: McpAppsSnapshot): void;
@@ -52,6 +52,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   // Apply to a new attachment only; focusing a live view should not reconnect its stream.
   const getAttachSource = useEffectEvent(() => attachFromSource);
   const currentTerminal = useRef<Terminal | null>(null);
+  const focusSuperseded = useRef(false);
   const host = useRef<HTMLDivElement>(null);
   const current = useRef<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -229,10 +230,23 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     if (program === 'pi' && currentTerminal.current) currentTerminal.current.options.scrollSensitivity = piScrollSensitivity;
   }, [program, piScrollSensitivity]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!focusWhenAttached) return;
+    focusSuperseded.current = false;
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    // A late attachment must not interrupt a newer user action. Programmatic focus
+    // changes (e.g. a module picker's restoration) do not supersede the request.
+    const supersede = () => { focusSuperseded.current = true; };
+    document.addEventListener('pointerdown', supersede, options);
+    document.addEventListener('keydown', supersede, options);
+    return () => controller.abort();
+  }, [focusWhenAttached]);
+
+  useLayoutEffect(() => {
     if (!focusWhenAttached || state.kind !== 'attached') return;
     const frame = requestAnimationFrame(() => {
-      currentTerminal.current?.textarea?.focus({ preventScroll: true });
+      if (!focusSuperseded.current) currentTerminal.current?.textarea?.focus({ preventScroll: true });
       focusHandled();
     });
     return () => cancelAnimationFrame(frame);

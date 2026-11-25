@@ -66,7 +66,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
   const key = storageKey(root, id);
   const [layout, setLayout] = useState(() => restoreLayout(key, !piNavigation));
   const [saveFailed, setSaveFailed] = useState(false);
-  const [focusModule, setFocusModule] = useState<string>();
+  const [terminalFocus, setTerminalFocus] = useState<{ moduleId: string }>();
+  const setFocusModule = (moduleId?: string) => setTerminalFocus(moduleId ? { moduleId } : undefined);
   useScreenPiFocus(active, layout.tree, layout.maximizedZone, (value) => value === 'pi', setFocusModule);
   usePiSource<GeneralModule, GeneralLayout>(active, piNavigation, layout, setLayout, ({ source, live }) => {
     const { session } = source;
@@ -139,8 +140,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
         return <TerminalView root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
           attachFromSource={piNavigation?.live && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
           actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={onAttachmentChange}
-          focusWhenAttached={active && selected && focusModule === moduleId && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
-          onFocusHandled={() => setFocusModule((current) => current === moduleId ? undefined : current)}
+          focusWhenAttached={active && selected && terminalFocus?.moduleId === moduleId && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? terminalFocus : undefined}
+          onFocusHandled={() => setTerminalFocus((current) => current === terminalFocus ? undefined : current)}
           onLinkActivate={module === 'pi' ? async ({ attachment, href, signal }) => {
             const response = await requestPiResponse(window.workspace, attachment, href);
             if (response && !signal.aborted) previews.openResponse(moduleId, response);

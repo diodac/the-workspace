@@ -309,8 +309,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
           onImageActivate={(source) => previews.openImage(moduleId, source)}
           onOpenHistory={(ref) => history.open(moduleId, ref)}
           onMcpApps={(snapshot) => mcpApps.update(moduleId, snapshot)}
-          focusWhenAttached={active && selected && moduleId === terminalFocus?.moduleId && (!maximizedZone || maximizedZone === zoneId)}
-          onFocusHandled={() => setTerminalFocus((current) => current?.moduleId === moduleId ? undefined : current)} />}
+          focusWhenAttached={active && selected && moduleId === terminalFocus?.moduleId && (!maximizedZone || maximizedZone === zoneId) ? terminalFocus : undefined}
+          onFocusHandled={() => setTerminalFocus((current) => current === terminalFocus ? undefined : current)} />}
         renderEmpty={(id) => (
           <div className="flex flex-wrap gap-2 p-4">
             {moduleChoices.map(({ value, label }) => (
