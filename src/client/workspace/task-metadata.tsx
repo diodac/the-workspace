@@ -1,4 +1,4 @@
-import * as Popover from '@radix-ui/react-popover';
+import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ChevronDown, ExternalLink, Link2, Plus, Tags, X } from 'lucide-react';
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import type { TaskSummary } from '../../shared/desktop-api';
@@ -9,15 +9,15 @@ import { TaskTags } from './task-tags';
 function ToolPopover({ label, title, trigger, children, iconOnly = false, align = 'start' }: {
   iconOnly?: boolean; label: string; title: string; trigger: ReactNode; children: ReactNode; align?: 'start' | 'end';
 }) {
-  return <Popover.Root>
-    <Popover.Trigger aria-label={label} title={label} className={`${iconOnly ? 'size-7 justify-center' : 'h-7 gap-1 px-2.5'} inline-flex shrink-0 items-center rounded-md text-[0.8rem] font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground [&_svg]:size-3.5`}>
+  return <Popover>
+    <PopoverTrigger aria-label={label} title={label} className={`${iconOnly ? 'size-7 justify-center' : 'h-7 gap-1 px-2.5'} inline-flex shrink-0 items-center rounded-md text-[0.8rem] font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-ring aria-expanded:bg-muted aria-expanded:text-foreground [&_svg]:size-3.5`}>
       {trigger}{!iconOnly && <ChevronDown aria-hidden className="size-4 text-muted-foreground" />}
-    </Popover.Trigger>
-    <Popover.Portal><Popover.Content align={align} sideOffset={6} collisionPadding={12} aria-label={title}
+    </PopoverTrigger>
+    <PopoverContent unstyled align={align} sideOffset={6} collisionPadding={12} aria-label={title}
       className="z-50 max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-24px)] space-y-3 overflow-auto rounded-xl border border-border bg-card p-4 text-sm text-card-foreground shadow-lg">
       <h2 className="text-base font-semibold">{title}</h2>{children}
-    </Popover.Content></Popover.Portal>
-  </Popover.Root>;
+    </PopoverContent>
+  </Popover>;
 }
 
 export function JiraToolbar({ links }: { links: JiraLink[] }) {
