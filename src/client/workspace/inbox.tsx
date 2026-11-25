@@ -1,7 +1,11 @@
 import { Button } from '@/ui/shadcn/button';
+import { Checkbox } from '@/ui/shadcn/checkbox';
+import { Input } from '@/ui/shadcn/input';
+import { Label } from '@/ui/shadcn/label';
+import { NativeSelect, NativeSelectOption } from '@/ui/shadcn/native-select';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
-import { ArrowDownToLine, ArrowUpRight, CalendarClock, Check, ChevronDown, Clock3, ClipboardList, GitPullRequest, Inbox, Link2, ListFilter, MessageCircle, Pencil, Plus, Terminal, X } from 'lucide-react';
-import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ArrowDownToLine, ArrowUpRight, CalendarClock, Check, Clock3, ClipboardList, GitPullRequest, Inbox, Link2, ListFilter, MessageCircle, Pencil, Plus, Terminal, X } from 'lucide-react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { InboxChange, InboxDisposition, InboxFields, InboxItem, InboxProvider, InboxRef, InboxSnapshot } from '../../shared/inbox';
 import { formatLocalDateTime, localDateTimeFields, parseLocalDateTime } from '../../shared/local-date-time';
 import { inboxDeadlinePhase } from '../../shared/inbox-deadline';
@@ -19,6 +23,7 @@ const providers = {
 const buckets = [['active', 'Needs attention'], ['snoozed', 'Snoozed'], ['done', 'Done']] as const;
 const active = { kind: 'active' } as const;
 const done = { kind: 'done' } as const;
+const filterClass = 'min-w-0 max-w-full [&>select]:cursor-pointer [&>select]:rounded-md [&>select]:border-border [&>select]:bg-background [&>select]:text-xs [&>select]:font-medium dark:[&>select]:bg-background dark:[&>select:hover]:bg-background';
 
 type InboxContextValue = {
   root?: string;
@@ -81,6 +86,9 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const titleInput = useRef<HTMLInputElement>(null);
+  const associateId = useId();
+  const inputClass = 'mt-1.5 block h-9 rounded-md border-border bg-background text-sm font-normal dark:bg-background';
+  const labelClass = 'block text-xs leading-4 font-semibold';
   const due = initial?.deadlineAt === undefined ? undefined : localDateTimeFields(initial.deadlineAt);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -110,12 +118,16 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
     <PopoverContent unstyled className="inbox-popover inbox-add-popover" side="bottom" align={initial ? 'start' : 'end'} sideOffset={6} aria-label={label}
       onOpenAutoFocus={event => { event.preventDefault(); titleInput.current?.focus(); }}>
       <form className="inbox-form" onSubmit={event => void submit(event)}>
-        <label className="inbox-field">Title<input ref={titleInput} name="title" required maxLength={160} placeholder="What needs doing?" defaultValue={initial?.title} /></label>
-        <label className="inbox-field">Link <span className="font-normal text-muted-foreground">(optional)</span><input name="url" type="url" maxLength={2048} placeholder="https://…" defaultValue={initial?.url} /></label>
-        <label className="inbox-field">Deadline <span className="font-normal text-muted-foreground">(optional)</span>
-          <input type="datetime-local" name="deadline" defaultValue={due ? `${due.date}T${due.time}` : ''} />
-        </label>
-        {taskLink && <label className="flex items-center gap-2 text-xs"><input type="checkbox" name="associate" defaultChecked /> Link to this task</label>}
+        <Label className={labelClass}>Title<Input className={inputClass} ref={titleInput} name="title" required maxLength={160} placeholder="What needs doing?" defaultValue={initial?.title} /></Label>
+        <Label className={labelClass}>Link <span className="font-normal text-muted-foreground">(optional)</span><Input className={inputClass} name="url" type="url" maxLength={2048} placeholder="https://…" defaultValue={initial?.url} /></Label>
+        <Label className={labelClass}>Deadline <span className="font-normal text-muted-foreground">(optional)</span>
+          <Input className={inputClass} type="datetime-local" name="deadline" defaultValue={due ? `${due.date}T${due.time}` : ''} />
+        </Label>
+        {taskLink && <div className="flex items-center gap-2">
+          <Checkbox id={associateId} name="associate" defaultChecked
+            className="size-[13px] rounded-[3px] border-muted-foreground [--primary:light-dark(#0075ff,#99c8ff)] [--primary-foreground:light-dark(white,#132a4d)] [&_[data-slot=checkbox-indicator]>svg]:size-3" />
+          <Label htmlFor={associateId} className="text-xs leading-4 font-normal">Link to this task</Label>
+        </div>}
         {error && <p role="alert" className="inbox-form-error">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="compact-outline" size="compact" disabled={busy} onClick={() => toggle(false)}>Cancel</Button>
@@ -159,14 +171,14 @@ function InboxCard({ item, taskTitle, pending, onOpen, onEdit, onMoveToEnd, chan
       </Button>}
       {disposition.kind === 'active' && <>
         <SnoozeButton title={item.title} disabled={pending} snooze={until => change({ kind: 'snoozed', until })} />
-        {onMoveToEnd && <button type="button" className="inbox-button" disabled={pending} onClick={onMoveToEnd} title="Move to the end of the queue">
-          <ArrowDownToLine size={15} aria-hidden="true" /> Move to end
-        </button>}
+        {onMoveToEnd && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending} onClick={onMoveToEnd} title="Move to the end of the queue">
+          <ArrowDownToLine aria-hidden="true" /> Move to end
+        </Button>}
       </>}
       {disposition.kind !== 'done' && <Button type="button" variant="inbox-done" size="compact" disabled={pending} onClick={() => change(done)} title="Mark as done">
         <Check aria-hidden="true" /> <span>Done</span>
       </Button>}
-      {disposition.kind !== 'active' && <button type="button" className="inbox-button" disabled={pending} onClick={() => change(active)}>{disposition.kind === 'snoozed' ? 'Wake now' : 'Reopen'}</button>}
+      {disposition.kind !== 'active' && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending} onClick={() => change(active)}>{disposition.kind === 'snoozed' ? 'Wake now' : 'Reopen'}</Button>}
     </div>
   </li>;
 }
@@ -230,30 +242,37 @@ export function InboxView({ moduleId, taskId }: { moduleId: string; taskId?: str
     <div className="inbox-inner">
       <div className="inbox-controls">
         <div className="inbox-toolbar-filters">
+          {/* Keep the pressed-state status controls until they can migrate together to a Toggle Group. */}
           <div className="inbox-buckets" role="group" aria-label="Inbox status">
             {buckets.map(([id, label]) => <button key={id} type="button" aria-pressed={filters.bucket === id} onClick={() => setFilters(current => ({ ...current, bucket: id }))}>
               {label}<span className="inbox-count">{counts[id]}</span>
             </button>)}
           </div>
-          <label className="inbox-source-filter"><ListFilter size={14} className="inbox-filter-icon" aria-hidden="true" />
-            <select className="inbox-select" aria-label="Source filter" value={filters.source} onChange={event => {
+          <div className="relative max-w-full min-w-0">
+            <NativeSelect className={`${filterClass} [&>select]:pl-7 [&>svg]:right-2 [&>svg]:size-3.5`} aria-label="Source filter" value={filters.source} onChange={event => {
               const value = event.target.value;
               setFilters(current => ({ ...current, source: Object.hasOwn(providers, value) ? value as InboxProvider : 'all' }));
-            }}><option value="all">All sources</option>{Object.entries(providers).map(([id, { label }]) => <option key={id} value={id}>{label}</option>)}</select>
-            <ChevronDown size={14} className="inbox-filter-chevron" aria-hidden="true" />
-          </label>
-          {taskId && <select className="inbox-select" aria-label="Task filter" value={filters.scope} onChange={event => {
+            }}>
+              <NativeSelectOption value="all">All sources</NativeSelectOption>
+              {Object.entries(providers).map(([id, { label }]) => <NativeSelectOption key={id} value={id}>{label}</NativeSelectOption>)}
+            </NativeSelect>
+            <ListFilter size={14} className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+          </div>
+          {taskId && <NativeSelect className={`${filterClass} [&>select]:pr-5 [&>select]:pl-2 [&>svg]:right-1 [&>svg]:size-3.5`} aria-label="Task filter" value={filters.scope} onChange={event => {
             const scope = event.target.value === 'task' ? 'task' : 'workspace';
             setFilters(current => ({ ...current, scope }));
-          }}><option value="task">This task</option><option value="workspace">All workspace</option></select>}
+          }}>
+            <NativeSelectOption value="task">This task</NativeSelectOption>
+            <NativeSelectOption value="workspace">All workspace</NativeSelectOption>
+          </NativeSelect>}
         </div>
         <CaseEditor label="Add case" trigger={<><Plus aria-hidden="true" /> Add</>} triggerClass="ml-auto"
           disabled={!!inbox.error || !inbox.snapshot} taskLink={!!taskId} save={add} />
       </div>
       {banner && <div className="inbox-feedback">
         <span role={banner.error ? 'alert' : 'status'} className={banner.error ? 'text-destructive' : undefined}>{banner.text}</span>
-        {banner.undo && <button type="button" className="inbox-button" disabled={pending.has(banner.undo.id)} onClick={() => void apply(banner.undo!, true)}>Undo</button>}
-        <button type="button" className="inbox-button ml-auto" aria-label="Dismiss Inbox message" onClick={() => setBanner(undefined)}><X size={14} aria-hidden="true" /></button>
+        {banner.undo && <Button type="button" variant="compact-outline" size="compact" className="hover:bg-muted" disabled={pending.has(banner.undo.id)} onClick={() => void apply(banner.undo!, true)}>Undo</Button>}
+        <Button type="button" variant="compact-outline" size="compact" className="ml-auto hover:bg-muted" aria-label="Dismiss Inbox message" onClick={() => setBanner(undefined)}><X aria-hidden="true" /></Button>
       </div>}
       {inbox.error ? <p role="alert" className="inbox-empty text-destructive">{inbox.error}</p> : !inbox.snapshot ? <p role="status" className="inbox-empty text-muted-foreground">Loading Inbox…</p>
         : items.length ? <ul aria-label="Cases" className="inbox-list">

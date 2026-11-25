@@ -1054,11 +1054,12 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     await page.getByRole('button', { name: 'Open Inbox', exact: true }).click();
     assert.equal(await inbox.getByRole('combobox', { name: 'Source filter' }).inputValue(), 'all');
     const filters = await inbox.getByRole('group', { name: 'Inbox status' }).boundingBox();
-    const sourceFilter = await inbox.locator('.inbox-source-filter').boundingBox();
+    const source = inbox.getByRole('combobox', { name: 'Source filter' });
+    const sourceFilter = await source.boundingBox();
     const filterGap = sourceFilter.x - filters.x - filters.width;
     assert.ok(filterGap >= 0 && filterGap < 16, `Source filter is ${filterGap}px from status filters`);
     assert.ok((await add.boundingBox()).x > sourceFilter.x + sourceFilter.width);
-    const chevron = await inbox.locator('.inbox-filter-chevron').boundingBox();
+    const chevron = await source.locator('..').locator('[data-slot="native-select-icon"]').boundingBox();
     assert.ok(sourceFilter.x + sourceFilter.width - chevron.x - chevron.width >= 7, 'The chevron is inset from the right border');
     await page.getByRole('tab', { name: 'Inbox', exact: true }).locator('.inbox-tab-icon').waitFor();
     assert.equal(await inbox.getByRole('heading', { name: 'Inbox', exact: true }).count(), 0);

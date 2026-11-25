@@ -1,3 +1,4 @@
+import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ChevronDown, ExternalLink, Link2, Plus, Tags, X } from 'lucide-react';
 import { useState, type ComponentProps, type ReactNode } from 'react';
@@ -52,7 +53,7 @@ export function TagEditor({ task, rules, update }: { task: TaskSummary; rules: C
       </span>)}
     </div>
     <form className="flex gap-2 border-t border-border pt-3" onSubmit={event => { event.preventDefault(); if (draft.trim() && !busy) void save('add', draft.trim()); }}>
-      <input aria-label="New tag" placeholder="New tag or type:value" className="h-8 min-w-0 flex-1 rounded-md border border-border px-3" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
+      <Input aria-label="New tag" placeholder="New tag or type:value" className="flex-1 rounded-md border-border px-3 text-sm dark:bg-transparent" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
       <button aria-label="Add" className="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-background disabled:opacity-50" disabled={!draft.trim() || busy}><Plus className="size-4" />Add</button>
     </form>
     {error && <span role="alert">{error}</span>}

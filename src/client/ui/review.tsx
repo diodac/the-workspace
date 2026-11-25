@@ -1,4 +1,5 @@
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
+import { Textarea } from '@/ui/shadcn/textarea';
 import { ChevronDown, MessageSquare, Trash2 } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ModuleReference } from '../layout/module-reference';
@@ -151,7 +152,7 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {composer && <form className="mb-3 grid gap-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
             <blockquote className="max-h-20 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] border-l-2 border-border pl-2 text-muted-foreground">{composer.target.quote}</blockquote>
-            <textarea autoFocus aria-label="Review comment" className="min-h-16 min-w-0 rounded border border-border bg-background p-1" maxLength={4000} value={comment} onChange={(event) => setComment(event.target.value)}
+            <Textarea autoFocus aria-label="Review comment" className="field-sizing-fixed min-w-0 rounded border-border bg-background p-1 text-xs md:text-xs dark:bg-background" maxLength={4000} value={comment} onChange={(event) => setComment(event.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
                 if (event.key === 'Escape') {

@@ -1,4 +1,6 @@
 import { Button } from '@/ui/shadcn/button';
+import { Input } from '@/ui/shadcn/input';
+import { Label } from '@/ui/shadcn/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowLeft, ChevronDown, Clock3 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
@@ -26,6 +28,9 @@ export function SnoozeButton({ title, disabled, snooze }: { title: string; disab
     if (until === undefined || !isInboxSnoozeTime(until, Date.now())) { setError(inboxSnoozeError); return; }
     choose(until);
   }
+  const inputClass = 'mt-1.5 block h-9 rounded-md border-border bg-background text-sm font-normal dark:bg-background';
+  const labelClass = 'block text-xs leading-4 font-semibold';
+  const choiceClass = 'h-auto w-full justify-start rounded border-0 px-2 py-1.5 text-left font-normal dark:hover:bg-muted';
   const now = Date.now();
   const defaults = localSnoozeFields(inboxSnoozeOptions[3].until(now));
 
@@ -44,15 +49,15 @@ export function SnoozeButton({ title, disabled, snooze }: { title: string; disab
             <ArrowLeft aria-hidden="true" /> Back
           </Button>
         </div>
-        <label className="inbox-field">Date<input ref={dateInput} type="date" name="date" required defaultValue={defaults.date}
-          min={localSnoozeFields(now).date} max={localSnoozeFields(now + maxInboxSnooze).date} /></label>
-        <label className="inbox-field">Time<input type="time" name="time" required defaultValue={defaults.time} /></label>
+        <Label className={labelClass}>Date<Input className={inputClass} ref={dateInput} type="date" name="date" required defaultValue={defaults.date}
+          min={localSnoozeFields(now).date} max={localSnoozeFields(now + maxInboxSnooze).date} /></Label>
+        <Label className={labelClass}>Time<Input className={inputClass} type="time" name="time" required defaultValue={defaults.time} /></Label>
         {error && <p role="alert" className="inbox-form-error">{error}</p>}
         <div className="flex justify-end"><Button type="submit" size="compact">Snooze</Button></div>
       </form> : <>
         <p className="px-2 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">Remind me</p>
-        {inboxSnoozeOptions.map(({ label, until }, index) => <button key={label} ref={index === 0 ? firstOption : undefined} type="button" className="inbox-menu-choice" onClick={() => choose(until(Date.now()))}>{label}</button>)}
-        <div className="mt-1 border-t border-border pt-1"><button type="button" className="inbox-menu-choice" onClick={() => setCustom(true)}>Custom…</button></div>
+        {inboxSnoozeOptions.map(({ label, until }, index) => <Button key={label} ref={index === 0 ? firstOption : undefined} type="button" variant="ghost" size="compact" className={choiceClass} onClick={() => choose(until(Date.now()))}>{label}</Button>)}
+        <div className="mt-1 border-t border-border pt-1"><Button type="button" variant="ghost" size="compact" className={choiceClass} onClick={() => setCustom(true)}>Custom…</Button></div>
       </>}
     </PopoverContent>
   </Popover>;
