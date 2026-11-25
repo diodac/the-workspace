@@ -1,3 +1,4 @@
+import { Button } from '@/ui/shadcn/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { RefreshCw, TriangleAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -30,18 +31,21 @@ export function JiraSyncMonitor({ root }: { root: string }) {
   const unavailable = status.state === 'not-configured';
   const label = summary(status);
   return <Popover>
-    <PopoverTrigger className="status-button" aria-label="Jira synchronization" title="Jira synchronization" aria-description={label}>
-      <BrandMark brand="jira" />
-      <span aria-live="polite" className="empty:sr-only">{label}</span>
-      {status.state === 'error' && <TriangleAlert aria-hidden="true" className="size-3.5 text-[var(--warning-indicator)]" />}
+    <PopoverTrigger asChild>
+      <Button type="button" variant="compact-ghost" size="status" className="border-0 aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:aria-expanded:bg-accent hover:aria-expanded:text-foreground"
+        aria-label="Jira synchronization" title="Jira synchronization" aria-description={label}>
+        <BrandMark brand="jira" />
+        <span aria-live="polite" className="empty:sr-only">{label}</span>
+        {status.state === 'error' && <TriangleAlert aria-hidden="true" className="size-3.5 text-[var(--warning-indicator)]" />}
+      </Button>
     </PopoverTrigger>
     <PopoverContent unstyled side="top" sideOffset={5} align="start" aria-label="Jira sync details" className="status-popover">
       <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
         <h2 className="font-semibold">Jira synchronization</h2>
-        <button type="button" className="action inline-flex items-center gap-1.5" disabled={status.state === 'checking' || unavailable || limited}
+        <Button type="button" variant="compact-outline" size="status" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" disabled={status.state === 'checking' || unavailable || limited}
           onClick={() => void window.workspace.refreshJiraSync(root).catch(() => {})}>
           <RefreshCw aria-hidden="true" className="size-3" />Refresh now
-        </button>
+        </Button>
       </div>
       {unavailable ? <p className="pt-2 text-muted-foreground">Set up Jira Cloud in the application’s Settings menu to sync status tags.</p> : <>
         <dl className="space-y-1 py-2">

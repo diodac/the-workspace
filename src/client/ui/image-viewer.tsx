@@ -1,5 +1,6 @@
 import { Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Button } from './shadcn/button';
 
 type Point = { x: number; y: number };
 type View = Point & { zoom: number };
@@ -84,10 +85,10 @@ export function ImageViewer({ image, label, alt, toolbarEnd }: {
   return <section aria-label={label} className="flex min-h-0 min-w-0 flex-1 flex-col">
     <div role="group" aria-label="Image zoom controls" className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
       {controls.map(({ label, icon: Icon, disabled, run }) => (
-        <button key={label} type="button" aria-label={label} title={label} disabled={!src || disabled}
-          className="action grid size-6 place-items-center rounded-sm border-transparent p-0" onClick={run}>
+        <Button key={label} type="button" variant="compact-ghost" size="icon-xs" aria-label={label} title={label} disabled={!src || disabled}
+          className="rounded-sm hover:text-accent-foreground disabled:pointer-events-auto" onClick={run}>
           <Icon aria-hidden className="size-3.5" />
-        </button>
+        </Button>
       ))}
       <span className="px-1 text-xs tabular-nums text-muted-foreground" title="Zoom relative to fit">{Number(zoom.toFixed(2))}×</span>
       {toolbarEnd}

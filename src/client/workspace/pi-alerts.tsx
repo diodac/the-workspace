@@ -3,11 +3,13 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { formatLocalDateTime } from '../../shared/local-date-time';
 import { alertLevels, type AlertLevel, type PiAlertNavigation, type PiAlertsUpdate } from '../../shared/pi-alerts';
 import { tagColor, tagPreset } from '../../shared/tag-palette';
+import { Button } from '../ui/shadcn/button';
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/shadcn/popover';
 import { TitlebarShortcut } from '../ui/titlebar-shortcut';
 import { displayError } from './display-error';
 
 const severityIcons = { info: Info, warning: TriangleAlert, critical: Flame };
+const bannerButton = 'rounded-md border-current text-inherit hover:bg-transparent hover:text-inherit hover:opacity-75 focus-visible:border-current focus-visible:ring-current/50';
 
 function severityStyle(level: AlertLevel) {
   if (level === 'info') return { color: 'light-dark(var(--color-neutral-900), white)' };
@@ -94,9 +96,9 @@ export function usePiAlerts(root: string | undefined, navigate: (id: string) => 
       onCloseAutoFocus={event => { if (navigating.current) event.preventDefault(); }}>
       <section aria-label="Agent alerts" className="space-y-2">
         <header className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">Agent alerts</h2>
-          <button className="action" type="button" disabled={!unread.length} onClick={() => {
+          <Button type="button" variant="compact-outline" size="status" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" disabled={!unread.length} onClick={() => {
             if (root) void window.workspace.markPiAlertsRead(root).catch(error => setNotice(displayError(error)));
-          }}>Mark all as read</button>
+          }}>Mark all as read</Button>
         </header>
         {alerts.length ? <ul className="max-h-[min(50vh,24rem)] space-y-1 overflow-auto">{alerts.map(alert => {
           const SeverityIcon = severityIcons[alert.level];
@@ -125,12 +127,12 @@ export function usePiAlerts(root: string | undefined, navigate: (id: string) => 
         <div role={alert.level === 'critical' ? 'alert' : 'status'} className="min-w-0 flex-1 wrap-anywhere">
           <strong className="capitalize">{alert.level}: {alert.title}</strong><p className="text-xs">{alert.message}</p>
         </div>
-        <button type="button" className="alert-banner-action" onClick={() => void open(alert.id)}>Go to source</button>
-        <button type="button" className="alert-banner-action" aria-label="Dismiss alert banner" onClick={() => dismissBanner(alert.id)}><X size={14} /></button>
+        <Button type="button" variant="compact-ghost" size="status" className={`${bannerButton} h-[26px] font-medium`} onClick={() => void open(alert.id)}>Go to source</Button>
+        <Button type="button" variant="compact-ghost" size="icon-xs" className={`${bannerButton} w-8`} aria-label="Dismiss alert banner" onClick={() => dismissBanner(alert.id)}><X aria-hidden="true" className="size-3.5" /></Button>
       </div>)}
     </section>}
     {notice && <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs">
-      <p role="status">{notice}</p><button type="button" className="action shrink-0" aria-label="Dismiss alert status" onClick={() => setNotice(undefined)}><X size={14} /></button>
+      <p role="status">{notice}</p><Button type="button" variant="compact-outline" size="icon-xs" className="w-9 rounded-md text-muted-foreground hover:text-accent-foreground" aria-label="Dismiss alert status" onClick={() => setNotice(undefined)}><X aria-hidden="true" className="size-3.5" /></Button>
     </div>}
   </>;
   return { bell, content };

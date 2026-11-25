@@ -5,6 +5,7 @@ import { webUrl } from '../../shared/web-url';
 import { parseTaskLink } from '../../shared/workspace-links';
 import { TaskLinkNavigation } from '../task-link-navigation';
 import { MermaidDiagram } from './mermaid-diagram';
+import { Button } from './shadcn/button';
 import { SortableMarkdownTable } from './sortable-markdown-table';
 import type { OnReviewTarget, ReviewTarget } from './review';
 
@@ -119,7 +120,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
     {copyMarkdown && <div className={toolbarEnd
       ? 'sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background px-2 py-1'
       : 'flex items-center gap-2 px-5 pt-3'}>
-      <button type="button" className="action" onClick={() => void copySource()}>Copy Markdown</button>
+      <Button type="button" variant="compact-outline" size="status" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" onClick={() => void copySource()}>Copy Markdown</Button>
       <span role="status" className="text-xs text-muted-foreground">{copyStatus}</span>
       {toolbarEnd}
     </div>}

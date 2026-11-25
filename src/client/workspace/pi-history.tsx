@@ -6,7 +6,10 @@ import type { ImageSource } from '../image-source';
 import { findZone, type ZoneTree } from '../layout/zone-tree';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { ReviewSurface, type OnReviewSurfaceTarget } from '../ui/review';
+import { Button } from '../ui/shadcn/button';
 import { displayError } from './display-error';
+
+const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
 
 export type PiHistoryModule = `pi-history:${string}`;
 type OpenHistory = { sourceId: string; ref: PiHistoryRef; revision: number };
@@ -31,14 +34,14 @@ export function usePiHistoryModules<M>(tree: ZoneTree<M>, showPreview: (sourceId
 function HistoryImageList({ images, onImage }: { images: HistoryImage[]; onImage(image: ImageSource): void }) {
   if (!images.length) return null;
   return <div className="mt-2 flex flex-wrap gap-2">
-    {images.map(({ mimeType, data }, index) => <button className="action p-0.5" key={index} type="button" aria-label={`Open attachment ${index + 1}`} onClick={(event) => {
+    {images.map(({ mimeType, data }, index) => <Button key={index} type="button" variant="compact-outline" size="status" className="block h-auto max-w-full shrink rounded-md p-0.5" aria-label={`Open attachment ${index + 1}`} onClick={(event) => {
       const img = event.currentTarget.querySelector('img');
       if (!img?.naturalWidth || !img.naturalHeight) return;
       onImage({ width: img.naturalWidth, height: img.naturalHeight, blob: Promise.resolve().then(() => {
         const bytes = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
         return new Blob([bytes], { type: mimeType });
       }) });
-    }}><img className="max-h-28 max-w-full rounded object-contain" loading="lazy" src={`data:${mimeType};base64,${data}`} alt={`Attachment ${index + 1}`} /></button>)}
+    }}><img className="max-h-28 max-w-full rounded object-contain" loading="lazy" src={`data:${mimeType};base64,${data}`} alt={`Attachment ${index + 1}`} /></Button>)}
   </div>;
 }
 
@@ -128,8 +131,8 @@ export function PiHistoryView({ view, taskReview, onImage, focusSource }: {
   return <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Pi conversation history">
     <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
       <span className="mr-auto flex items-center gap-2 font-medium"><History aria-hidden className="size-4" />Conversation history</span>
-      <button className="action" type="button" disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh history</button>
-      <button className="action" type="button" disabled={exporting} onClick={() => void exportHtml()}>Export HTML</button>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={loading} onClick={() => setRefresh((value) => value + 1)}>Refresh history</Button>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={exporting} onClick={() => void exportHtml()}>Export HTML</Button>
     </header>
     {(error || exportError) && <p role="alert" className="border-b px-3 py-2 text-xs text-destructive">{[error, exportError].filter(Boolean).join(' ')}</p>}
     {loading && !snapshot && <p role="status" className="p-3 text-sm text-muted-foreground">Loading conversation…</p>}
