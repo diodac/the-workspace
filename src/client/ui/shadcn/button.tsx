@@ -23,6 +23,13 @@ const buttonVariants = cva(
           'border-border text-foreground hover:bg-accent aria-expanded:bg-accent',
         'compact-ghost':
           'text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground',
+        // Keep Inbox emphasis local rather than recoloring the shared Nova variants.
+        'inbox-primary':
+          'bg-[light-dark(#214e97,#b9d4ff)] text-[color:light-dark(#fff,#132a4d)] hover:bg-[light-dark(#193f80,#d4e5ff)]',
+        'inbox-open':
+          'border-[light-dark(#d7e5fa,#344b6c)] bg-[light-dark(#edf4ff,#20334d)] text-[color:light-dark(#204981,#c9dfff)] hover:bg-[light-dark(#e1edff,#2b4565)]',
+        'inbox-done':
+          'border-border text-foreground hover:bg-[light-dark(#e8f6ef,#20392e)] hover:text-[color:light-dark(#18593b,#b7eed1)]',
       },
       size: {
         default:

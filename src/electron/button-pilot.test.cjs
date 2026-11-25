@@ -61,7 +61,7 @@ async function expectButton(locator, variant, size, height) {
 
 test('Inbox Button pilot preserves keyboard activation, selection, and focus', { timeout: 30_000 }, async t => {
   const { page, inbox, add, addPanel } = await openPilot(t);
-  await expectButton(add, 'default', 'compact', 32);
+  await expectButton(add, 'inbox-primary', 'compact', 32);
   await add.focus();
   await page.keyboard.press('Space');
   const input = title(addPanel);
@@ -75,7 +75,7 @@ test('Inbox Button pilot preserves keyboard activation, selection, and focus', {
   await page.keyboard.press('Tab');
   const save = button(addPanel, 'Save');
   await expectFocus(save);
-  await expectButton(save, 'default', 'compact', 32);
+  await expectButton(save, 'inbox-primary', 'compact', 32);
   assert.ok(await save.evaluate(el => el.matches(':focus-visible')));
   await page.waitForFunction(el => getComputedStyle(el).boxShadow !== 'none', await save.elementHandle());
   await page.keyboard.press('Enter');
@@ -94,7 +94,7 @@ test('Inbox Button pilot preserves keyboard activation, selection, and focus', {
   await expectFocus(edit);
 
   const done = button(row, 'Done');
-  await expectButton(done, 'compact-outline', 'compact', 32);
+  await expectButton(done, 'inbox-done', 'compact', 32);
   await done.press('Enter');
   await row.waitFor({ state: 'hidden' });
   const filter = inbox.getByRole('button', { name: /^Done/ });
@@ -150,8 +150,22 @@ test('Status Button pilot preserves popover keyboard behavior and disabled refre
   assert.equal(await calls.evaluate(state => state.count), 1);
 });
 
+// The original Inbox palette from 1063594, including the action-specific hover colors.
+const palettes = {
+  light: { primary: ['214e97', 'ffffff'], primaryHover: '193f80', open: ['edf4ff', '204981', 'd7e5fa'], openHover: 'e1edff', doneHover: ['e8f6ef', '18593b'] },
+  dark: { primary: ['b9d4ff', '132a4d'], primaryHover: 'd4e5ff', open: ['20334d', 'c9dfff', '344b6c'], openHover: '2b4565', doneHover: ['20392e', 'b7eed1'] },
+};
+
+async function expectColors(locator, ...colors) {
+  const expected = colors.map(hex => `rgb(${hex.match(/../g).map(pair => parseInt(pair, 16)).join(', ')})`);
+  await locator.page().waitForFunction(([element, expected]) => {
+    const { backgroundColor, color, borderTopColor } = getComputedStyle(element);
+    return [backgroundColor, color, borderTopColor].slice(0, expected.length).every((actual, index) => actual === expected[index]);
+  }, [await locator.elementHandle(), expected]);
+}
+
 const screenshots = process.env.WORKSPACE_TEST_BUTTON_SCREENSHOTS;
-test('Capture Button pilot in both themes and widths', { timeout: 30_000, skip: !screenshots }, async t => {
+test('Preserve the Inbox palette in both themes and widths', { timeout: 30_000 }, async t => {
   const { desktop, page, inbox, footer, add, addPanel } = await openPilot(t);
   await add.click();
   await title(addPanel).fill('Review onboarding checklist');
@@ -159,26 +173,43 @@ test('Capture Button pilot in both themes and widths', { timeout: 30_000, skip: 
   await button(addPanel, 'Save').click();
   const row = caseRow(inbox, 'Review onboarding checklist');
   await row.waitFor();
+  const open = button(row, 'Open link');
+  const done = button(row, 'Done');
+  const save = button(addPanel, 'Save');
   const repositories = button(footer, 'Repositories');
   const repoPanel = dialog(page, 'Repository synchronization');
   const window = await desktop.browserWindow(page);
-  await mkdir(screenshots, { recursive: true });
+  if (screenshots) await mkdir(screenshots, { recursive: true });
   for (const [width, height] of [[1100, 750], [720, 600]]) {
     await window.evaluate((view, dimensions) => view.setContentSize(...dimensions), [width, height]);
     await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height]);
-    for (const theme of ['light', 'dark']) {
+    for (const [theme, palette] of Object.entries(palettes)) {
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
       const capture = async (name, target) => {
         const box = await target.boundingBox();
         assert.ok(box && box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
           `${name} must fit in ${width}x${height}: ${JSON.stringify(box)}`);
-        await page.screenshot({ path: path.join(screenshots, `${name}-${theme}-${width}x${height}.png`), animations: 'disabled', scale: 'css' });
+        if (screenshots) await page.screenshot({ path: path.join(screenshots, `${name}-${theme}-${width}x${height}.png`), animations: 'disabled', scale: 'css' });
       };
       await row.getByRole('heading').hover();
+      await expectColors(add, ...palette.primary);
+      await expectColors(open, ...palette.open);
       await capture('inbox', row.getByRole('group'));
+      await open.hover();
+      await expectColors(open, palette.openHover, ...palette.open.slice(1));
+      await capture('open-hover', row.getByRole('group'));
+      await done.hover();
+      await expectColors(done, ...palette.doneHover);
+      await capture('done-hover', row.getByRole('group'));
+      await add.hover();
+      await expectColors(add, palette.primaryHover, palette.primary[1]);
       await add.click();
       await expectFocus(title(addPanel));
+      await expectColors(save, ...palette.primary);
       await capture('add', addPanel);
+      await save.hover();
+      await expectColors(save, palette.primaryHover, palette.primary[1]);
+      await capture('save-hover', addPanel);
       await button(addPanel, 'Cancel').click();
       await repositories.click();
       await repoPanel.getByText('No reference repositories.').waitFor();

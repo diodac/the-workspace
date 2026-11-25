@@ -105,7 +105,7 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
   }
   return <Popover open={open} onOpenChange={toggle}>
     <PopoverTrigger asChild>
-      <Button type="button" size="compact" variant={initial ? 'compact-outline' : 'default'} className={triggerClass} disabled={disabled}>{trigger}</Button>
+      <Button type="button" size="compact" variant={initial ? 'compact-outline' : 'inbox-primary'} className={triggerClass} disabled={disabled}>{trigger}</Button>
     </PopoverTrigger>
     <PopoverContent unstyled className="inbox-popover inbox-add-popover" side="bottom" align={initial ? 'start' : 'end'} sideOffset={6} aria-label={label}
       onOpenAutoFocus={event => { event.preventDefault(); titleInput.current?.focus(); }}>
@@ -119,7 +119,7 @@ function CaseEditor({ label, trigger, triggerClass, disabled, initial, taskLink,
         {error && <p role="alert" className="inbox-form-error">{error}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="compact-outline" size="compact" disabled={busy} onClick={() => toggle(false)}>Cancel</Button>
-          <Button type="submit" size="compact" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
+          <Button type="submit" variant="inbox-primary" size="compact" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
         </div>
       </form>
     </PopoverContent>
@@ -154,7 +154,7 @@ function InboxCard({ item, taskTitle, pending, onOpen, onEdit, onMoveToEnd, chan
     <div className="inbox-row-actions" aria-label={`Actions for ${item.title}`} role="group">
       {item.editable && <CaseEditor label="Edit case" trigger={<><Pencil aria-hidden="true" /> Edit</>}
         triggerClass="inbox-edit" disabled={pending} initial={{ title: item.title, url: item.editable.url, deadlineAt: item.deadlineAt }} save={onEdit} />}
-      {action && <Button type="button" variant="secondary" size="compact" title={action} disabled={pending} onClick={onOpen}>
+      {action && <Button type="button" variant="inbox-open" size="compact" title={action} disabled={pending} onClick={onOpen}>
         {action}<ArrowUpRight aria-hidden="true" />
       </Button>}
       {disposition.kind === 'active' && <>
@@ -163,7 +163,7 @@ function InboxCard({ item, taskTitle, pending, onOpen, onEdit, onMoveToEnd, chan
           <ArrowDownToLine size={15} aria-hidden="true" /> Move to end
         </button>}
       </>}
-      {disposition.kind !== 'done' && <Button type="button" variant="compact-outline" size="compact" disabled={pending} onClick={() => change(done)} title="Mark as done">
+      {disposition.kind !== 'done' && <Button type="button" variant="inbox-done" size="compact" disabled={pending} onClick={() => change(done)} title="Mark as done">
         <Check aria-hidden="true" /> <span>Done</span>
       </Button>}
       {disposition.kind !== 'active' && <button type="button" className="inbox-button" disabled={pending} onClick={() => change(active)}>{disposition.kind === 'snoozed' ? 'Wake now' : 'Reopen'}</button>}

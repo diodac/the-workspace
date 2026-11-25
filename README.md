@@ -172,9 +172,9 @@ Use [`Button`](src/client/ui/shadcn/button.tsx) (shadcn/ui Radix Nova) for actio
 
 - `size="compact"`: 32 px tall with 12 px semibold text and 14 px icons; use for Inbox toolbar, form and card actions.
 - `size="status"`: 24 px tall with 12 px regular text and 14 px icons; use in the status bar and its compact popovers.
-- `variant="compact-outline"`: transparent with a neutral border, for secondary actions such as Cancel, Edit, Done and Refresh now.
+- `variant="compact-outline"`: transparent with a neutral border, for secondary actions such as Cancel, Edit and Refresh now.
 - `variant="compact-ghost"`: muted text with no visible border, for low-emphasis triggers such as status monitors.
-- Nova `default` provides the solid neutral emphasis for Add and Save. Nova `secondary` is the softer fill used for Open.
+- Inbox-only color variants: `inbox-primary` for the solid blue Add and Save, `inbox-open` for the softer blue Open action, and `inbox-done` for the neutral Done action with a green hover. These do not change the neutral Nova `default` or `secondary` variants.
 
 Pair a popover trigger with `<PopoverTrigger asChild><Button … /></PopoverTrigger>` to keep its ref, keyboard behavior and ARIA on one native button. Let `size` define dimensions and `variant` define color and interactive states; use `className` only for placement or an exceptional icon size. Form fields, filters and menu choices are not part of this pilot.
 
