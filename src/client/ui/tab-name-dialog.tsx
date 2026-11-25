@@ -1,43 +1,42 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { isScreenTitle, maxScreenTitle } from '../../shared/screen-tabs';
+import { Button } from './shadcn/button';
+import { Dialog, DialogClose, DialogContent, DialogTitle, useDialogReturnFocus } from './shadcn/dialog';
 
 export function TabNameDialog({ title, onSave, onCancel, onReset }: {
   title?: string; onSave(name: string): void; onCancel(): void; onReset?(): void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const label = useId();
   const [value, setValue] = useState(title ?? '');
-
-  useLayoutEffect(() => {
-    dialog.current?.showModal();
-    input.current?.select();
-  }, []);
-
-  function finish(action: () => void) {
-    dialog.current?.close();
-    action();
-  }
+  const { rememberFocus, onCloseAutoFocus } = useDialogReturnFocus();
 
   const valid = isScreenTitle(value.trim());
-  return <dialog ref={dialog} aria-labelledby={label}
-    className="m-auto w-[min(24rem,calc(100%-2rem))] rounded-lg border border-border bg-card p-4 text-card-foreground backdrop:bg-black/35"
-    onCancel={(event) => { event.preventDefault(); finish(onCancel); }}>
-    <form className="grid gap-3" onSubmit={(event) => {
-      event.preventDefault();
-      if (valid) finish(() => onSave(value.trim()));
-    }}>
-      <h2 id={label} className="text-base font-semibold">{title === undefined ? 'New general tab' : 'Rename tab'}</h2>
-      <label className="grid gap-1 text-sm">Tab name
-        <input ref={input} autoFocus maxLength={maxScreenTitle} required value={value} placeholder="e.g. Research"
-          className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus-visible:outline-ring"
-          onChange={(event) => setValue(event.target.value)} />
-      </label>
-      <div className="flex flex-wrap justify-end gap-2">
-        {onReset && <button type="button" className="action mr-auto" onClick={() => finish(onReset)}>Use default name</button>}
-        <button type="button" className="action" onClick={() => finish(onCancel)}>Cancel</button>
-        <button type="submit" className="action" disabled={!valid}>{title === undefined ? 'Create tab' : 'Save name'}</button>
-      </div>
-    </form>
-  </dialog>;
+  return <Dialog open onOpenChange={(open) => { if (!open) onCancel(); }}>
+    <DialogContent appearance="desktop" showCloseButton={false} aria-modal="true" aria-describedby={undefined}
+      className="w-[min(24rem,calc(100%-2rem))] p-4"
+      onPointerDownOutside={(event) => event.preventDefault()}
+      onOpenAutoFocus={(event) => {
+        rememberFocus();
+        event.preventDefault();
+        input.current?.focus();
+        input.current?.select();
+      }} onCloseAutoFocus={onCloseAutoFocus}>
+      <form className="grid gap-3" onSubmit={(event) => {
+        event.preventDefault();
+        if (valid) onSave(value.trim());
+      }}>
+        <DialogTitle className="text-base/6 font-semibold">{title === undefined ? 'New general tab' : 'Rename tab'}</DialogTitle>
+        <label className="grid gap-1 text-sm">Tab name
+          <input ref={input} maxLength={maxScreenTitle} required value={value} placeholder="e.g. Research"
+            className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus-visible:outline-ring"
+            onChange={(event) => setValue(event.target.value)} />
+        </label>
+        <div className="flex flex-wrap justify-end gap-2 *:h-[26px]">
+          {onReset && <Button type="button" variant="compact-outline" size="compact" className="mr-auto" onClick={onReset}>Use default name</Button>}
+          <DialogClose asChild><Button type="button" variant="compact-outline" size="compact">Cancel</Button></DialogClose>
+          <Button type="submit" variant="compact-outline" size="compact" disabled={!valid}>{title === undefined ? 'Create tab' : 'Save name'}</Button>
+        </div>
+      </form>
+    </DialogContent>
+  </Dialog>;
 }
