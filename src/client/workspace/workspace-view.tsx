@@ -1,4 +1,3 @@
-import * as Tabs from '@radix-ui/react-tabs';
 import { Inbox, LayoutDashboard, Plus } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
@@ -14,6 +13,8 @@ import { ScreenTabs } from '../layout/screen-tabs';
 import { screenTabKey } from '../../shared/screen-tabs';
 import type { OpenTab } from '../../shared/screen-tabs';
 import { GeneralScreen, forgetGeneralLayout } from './general-screen';
+import { Button } from '../ui/shadcn/button';
+import { TabsContent } from '../ui/shadcn/tabs';
 import { TabNameDialog } from '../ui/tab-name-dialog';
 import { TitlebarShortcut } from '../ui/titlebar-shortcut';
 import { usePiAlerts } from './pi-alerts';
@@ -213,12 +214,13 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
             ? { key, indicator, title: tab.title, onContextMenu: (x, y) => void showGeneralTabMenu(tab, x, y) }
             : { key, indicator, title: tasks.get(tab.id)?.title || tab.id, tooltip: tab.id };
         })}
-        actions={catalog && <button type="button" className="screen-tab inline-flex items-center px-3" title="New general tab" aria-label="New general tab"
-          onClick={() => setNameEditor({ kind: 'create' })}><Plus aria-hidden="true" className="size-4" /></button>}>
+        actions={catalog && <Button type="button" variant="compact-ghost" size="icon-sm" title="New general tab" aria-label="New general tab"
+          className="screen-tab h-auto w-auto rounded-none rounded-t-md px-3 pt-[9px] pb-1.5 text-xs hover:text-accent-foreground focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
+          onClick={() => setNameEditor({ kind: 'create' })}><Plus aria-hidden="true" className="size-4" /></Button>}>
         {screens.map(({ tab, key }) => {
           const active = selected === key;
           const task = tab.kind === 'task' ? tasks.get(tab.id) : undefined;
-          return <Tabs.Content key={key} value={key} forceMount className="flex min-h-0 flex-1 flex-col gap-2 p-2 data-[state=inactive]:hidden">
+          return <TabsContent unstyled key={key} value={key} forceMount className="flex min-h-0 flex-1 flex-col gap-2 p-2 data-[state=inactive]:hidden">
             {tab.kind === 'dashboard' ? <>
               {settings.fileError && <p role="status" className="px-2 text-xs text-muted-foreground">Could not load workspace settings: {settings.fileError}</p>}
               {settings.tagError && <p role="status" className="px-2 text-xs text-muted-foreground">Could not load tag styles: {settings.tagError}</p>}
@@ -245,7 +247,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
                   agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
                   : <p role="status" className="p-4 text-sm text-muted-foreground">This task no longer exists in the workspace.</p>)}
             </>}
-          </Tabs.Content>;
+          </TabsContent>;
         })}
       </ScreenTabs>
       {nameEditor && <TabNameDialog title={nameEditor.kind === 'general' ? nameEditor.title : undefined}

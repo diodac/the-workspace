@@ -1,6 +1,7 @@
-import * as Tabs from '@radix-ui/react-tabs';
 import { useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
+import { Button } from '../ui/shadcn/button';
+import { Tabs, TabsList, TabsTrigger } from '../ui/shadcn/tabs';
 
 export type ScreenTab = {
   key: string;
@@ -41,9 +42,9 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
 
   function clearDrag() { setDragged(undefined); setDrop(undefined); }
 
-  return <Tabs.Root value={selected} onValueChange={select} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
+  return <Tabs unstyled value={selected} onValueChange={select} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
     <header className={`window-titlebar ${navigator.userAgent.includes('Macintosh') ? 'window-titlebar-mac' : ''}`}>
-      <Tabs.List ref={tabList} aria-label="Workspace screens" className="screen-tabs">
+      <TabsList unstyled ref={tabList} aria-label="Workspace screens" className="screen-tabs">
         {tabs.map(({ key, title, tooltip, icon, pinned, indicator, onContextMenu }, index) => (
           <div key={key} role="presentation" className={pinned ? 'shrink-0' : 'closable-screen-tab'} data-drop={drop?.key === key ? (drop.after ? 'after' : 'before') : undefined}
             onContextMenu={onContextMenu && ((event) => { event.preventDefault(); onContextMenu(event.clientX, event.clientY); })}
@@ -60,7 +61,7 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
               move(dragged, key, dropAfter(event));
               clearDrag();
             }}>
-            <Tabs.Trigger ref={pinned ? pinnedTab : undefined} value={key} title={tooltip ?? title} draggable={!pinned}
+            <TabsTrigger unstyled ref={pinned ? pinnedTab : undefined} value={key} title={tooltip ?? title} draggable={!pinned}
               className={`screen-tab flex w-full items-center gap-2${pinned ? '' : ' pr-8'}`}
               aria-haspopup={onContextMenu ? 'menu' : undefined} onDragStart={(event) => {
                 if (pinned) return;
@@ -85,17 +86,18 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
               {icon}
               <span className={icon ? 'sr-only' : 'order-last min-w-0 truncate'}>{title}</span>
               {indicator}
-            </Tabs.Trigger>
-            {!pinned && <button type="button" className="close-screen-tab" aria-label={`Close tab: ${title}`} onClick={() => closeTab(key)}>
+            </TabsTrigger>
+            {!pinned && <Button type="button" variant="compact-ghost" size="icon-xs" aria-label={`Close tab: ${title}`} onClick={() => closeTab(key)}
+              className="close-screen-tab grid size-5 rounded-sm border-0 text-base leading-none font-normal hover:text-accent-foreground focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:-translate-y-1/2">
               <span aria-hidden="true">×</span>
-            </button>}
+            </Button>}
           </div>
         ))}
         {actions}
-      </Tabs.List>
+      </TabsList>
       {toolbar}
     </header>
     {afterHeader}
     {children}
-  </Tabs.Root>;
+  </Tabs>;
 }
