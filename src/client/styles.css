@@ -186,29 +186,14 @@ html[data-theme='dark'] { color-scheme: dark; }
     @apply text-2xl leading-tight font-semibold tracking-tight;
   }
 
-  .task-card {
-    @apply flex min-h-32 w-full min-w-0 cursor-pointer flex-col rounded-xl border border-border bg-card shadow-sm text-left text-sm text-card-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring;
-  }
+  .task-card:has(.task-card-open:focus-visible) { @apply outline-2 outline-offset-2 outline-ring; }
 
-  .pin-task {
-    @apply absolute top-1.5 right-1.5 grid size-7 cursor-pointer place-items-center rounded text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring;
-  }
+  .pin-task { @apply absolute top-1.5 right-1.5 opacity-0; }
   .task-card-slot:is(:hover, :focus-within) .pin-task,
   .pin-task[data-pinned='true'] { @apply opacity-100; }
   @media (hover: none) { .pin-task { @apply opacity-100; } }
 
-  .task-card-tags {
-    @apply flex w-full min-w-0 flex-wrap gap-2 px-4 pt-1 pb-3;
-  }
-
-  .task-tag {
-    @apply max-w-full rounded-full bg-muted px-2 py-0.5 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere];
-  }
-
   .agent-details { @apply text-sm; }
-  .task-card :is(.task-tag, .agent-details) {
-    @apply font-mono text-[11px] leading-4;
-  }
 
   .agent-marker { @apply text-muted-foreground; }
   .agent-marker:is([data-state='working'], [data-state='done']) { color: light-dark(oklch(0.205 0 0), oklch(0.922 0 0)); }
