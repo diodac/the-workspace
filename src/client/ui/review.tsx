@@ -1,3 +1,4 @@
+import { Button } from '@/ui/shadcn/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Textarea } from '@/ui/shadcn/textarea';
 import { ChevronDown, MessageSquare, Trash2 } from 'lucide-react';
@@ -127,6 +128,7 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
     void deliver(() => to.appendSelection(formatTextNote(`${source.label}:${target.location ?? `${line}:${column}`}`, target.quote)), `Selection added to ${to.label}. Nothing was sent.`);
   }
 
+  const noteAction = 'rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
   const notesLabel = `Review notes (${batch?.notes.length ?? 0})`;
   const notesButton = canReview && <button className="action inline-flex shrink-0 items-center gap-1" type="button" aria-label={notesLabel} title={notesLabel} aria-expanded={showNotes} onClick={() => {
     setShowNotes(!showNotes);
@@ -164,16 +166,16 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
               }} />
             <small className="text-muted-foreground">Enter to add · Shift+Enter for a new line · Esc to cancel</small>
             <div className="flex flex-wrap gap-1">
-              <button className="action" type="submit" disabled={!comment.trim()}>Add comment</button>
-              <button className="action" type="button" onClick={cancelComment}>Cancel</button>
+              <Button variant="compact-outline" size="status" className={`h-[26px] ${noteAction}`} type="submit" disabled={!comment.trim()}>Add comment</Button>
+              <Button variant="compact-outline" size="status" className={`h-[26px] ${noteAction}`} type="button" onClick={cancelComment}>Cancel</Button>
             </div>
           </form>}
           {batch.notes.length ? <ol className="grid gap-3" aria-label="Task review notes">
             {batch.notes.map((note) => <li key={note.id} className="grid min-w-0 gap-2 rounded-lg border border-muted-foreground/45 bg-background p-3 shadow-sm">
               <div className="flex items-start gap-1">
                 <div className="min-w-0 flex-1 break-all font-mono text-muted-foreground">{note.source}:{note.target.location ?? `${note.line}:${note.column}`}</div>
-                <button className="action shrink-0" type="button" title="Remove comment" aria-label="Remove comment" disabled={busy}
-                  onClick={() => { batch.remove(note.id); setStatus(undefined); }}><Trash2 aria-hidden="true" className="size-3" /></button>
+                <Button variant="compact-outline" size="status" className={noteAction} type="button" title="Remove comment" aria-label="Remove comment" disabled={busy}
+                  onClick={() => { batch.remove(note.id); setStatus(undefined); }}><Trash2 aria-hidden="true" className="size-3" /></Button>
               </div>
               {note.source === source?.label && currentVersion?.identity === identity && note.version !== currentVersion.value &&
                 <p className="text-muted-foreground">Source changed · showing original quote</p>}

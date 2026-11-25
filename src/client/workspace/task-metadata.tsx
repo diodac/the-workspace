@@ -1,3 +1,4 @@
+import { Button } from '@/ui/shadcn/button';
 import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ChevronDown, ExternalLink, Link2, Plus, Tags, X } from 'lucide-react';
@@ -49,12 +50,12 @@ export function TagEditor({ task, rules, update }: { task: TaskSummary; rules: C
     <div className="flex flex-wrap items-center gap-2">
       {!task.tags.length && <span className="text-muted-foreground">No tags yet.</span>}
       {task.tags.map(tag => <span key={tag} className="inline-flex min-h-6 max-w-full items-center gap-1 rounded-full bg-muted pl-1 pr-1">
-        <TaskTags tags={[tag]} rules={rules} /><button className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-background" disabled={busy} aria-label={`Remove tag ${tag}`} onClick={() => void save('remove', tag)}><X className="size-4" /></button>
+        <TaskTags tags={[tag]} rules={rules} /><Button type="button" variant="ghost" size="icon-xs" className="size-5 rounded-full hover:bg-background dark:hover:bg-background" disabled={busy} aria-label={`Remove tag ${tag}`} onClick={() => void save('remove', tag)}><X aria-hidden="true" className="size-4" /></Button>
       </span>)}
     </div>
     <form className="flex gap-2 border-t border-border pt-3" onSubmit={event => { event.preventDefault(); if (draft.trim() && !busy) void save('add', draft.trim()); }}>
       <Input aria-label="New tag" placeholder="New tag or type:value" className="flex-1 rounded-md border-border px-3 text-sm dark:bg-transparent" value={draft} disabled={busy} onChange={event => setDraft(event.target.value)} />
-      <button aria-label="Add" className="inline-flex h-8 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-background disabled:opacity-50" disabled={!draft.trim() || busy}><Plus className="size-4" />Add</button>
+      <Button type="submit" className="rounded-md font-normal" disabled={!draft.trim() || busy}><Plus aria-hidden="true" className="size-4" />Add</Button>
     </form>
     {error && <span role="alert">{error}</span>}
     </ToolPopover>}

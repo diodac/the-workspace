@@ -1,12 +1,15 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { isScreenTitle, maxScreenTitle } from '../../shared/screen-tabs';
 import { Button } from './shadcn/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle, useDialogReturnFocus } from './shadcn/dialog';
+import { Input } from './shadcn/input';
+import { Label } from './shadcn/label';
 
 export function TabNameDialog({ title, onSave, onCancel, onReset }: {
   title?: string; onSave(name: string): void; onCancel(): void; onReset?(): void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const nameId = useId();
   const [value, setValue] = useState(title ?? '');
   const { rememberFocus, onCloseAutoFocus } = useDialogReturnFocus();
 
@@ -26,11 +29,12 @@ export function TabNameDialog({ title, onSave, onCancel, onReset }: {
         if (valid) onSave(value.trim());
       }}>
         <DialogTitle className="text-base/6 font-semibold">{title === undefined ? 'New general tab' : 'Rename tab'}</DialogTitle>
-        <label className="grid gap-1 text-sm">Tab name
-          <input ref={input} maxLength={maxScreenTitle} required value={value} placeholder="e.g. Research"
-            className="rounded-md border border-border bg-background px-2 py-1.5 text-foreground focus-visible:outline-ring"
+        <div className="grid gap-1">
+          <Label htmlFor={nameId} className="leading-5 font-normal">Tab name</Label>
+          <Input id={nameId} ref={input} maxLength={maxScreenTitle} required value={value} placeholder="e.g. Research"
+            className="h-[34px] rounded-md border-border bg-background px-2 text-sm dark:bg-background"
             onChange={(event) => setValue(event.target.value)} />
-        </label>
+        </div>
         <div className="flex flex-wrap justify-end gap-2 *:h-[26px]">
           {onReset && <Button type="button" variant="compact-outline" size="compact" className="mr-auto" onClick={onReset}>Use default name</Button>}
           <DialogClose asChild><Button type="button" variant="compact-outline" size="compact">Cancel</Button></DialogClose>
