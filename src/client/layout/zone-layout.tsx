@@ -1,7 +1,7 @@
 import { Button } from '@/ui/shadcn/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Columns2, Maximize, Minimize, Plus, Rows2, X } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, MouseEventHandler, PointerEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { TabMenuAction } from '../../shared/desktop-api';
@@ -70,29 +70,39 @@ function* place<Module>(node: ZoneTree<Module>, bounds: Bounds): Generator<Place
   yield* place(node.second, { ...bounds, [axis]: { start: add(dividerStart, divider), size: scale(available, 1 - node.ratio) } });
 }
 
-function ModuleMount<Module>({ entry, zoneId, selected, panelId, onAttachmentChange, render }: {
+function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, onAttachmentChange, render }: {
   entry: ZoneModule<Module>;
   zoneId: string;
   selected: boolean;
   panelId: string;
+  zoneSlotId: string;
   onAttachmentChange(attachment?: string): void;
   render: ZoneLayoutProps<Module>['renderModule'];
 }) {
-  const [body] = useState(() => Object.assign(document.createElement('div'), { className: 'zone-module-body' }));
+  const [panelHost] = useState(() => Object.assign(document.createElement('div'), { className: 'contents' }));
   const [actionsHost] = useState(() => Object.assign(document.createElement('span'), { className: 'zone-tab-actions' }));
 
-  // Moving a module keeps its React mount and portal containers. Reparenting an iframe's
-  // ancestor with appendChild still reloads the iframe document.
   useLayoutEffect(() => {
-    function mount(host: HTMLElement, slotId: string) {
-      const slot = document.getElementById(slotId)!;
-      if (host.parentElement !== slot) slot.appendChild(host);
+    const slot = document.getElementById(zoneSlotId)!;
+    if (panelHost.parentElement !== slot) {
+      // Keep both zone slots connected through the commit. Removing the old panel or
+      // reparenting with appendChild would discard even an unchanged iframe's document.
+      if (panelHost.isConnected) slot.moveBefore(panelHost, null);
+      else slot.appendChild(panelHost);
     }
-    mount(body, panelId);
-    mount(actionsHost, `${panelId}-actions`);
+    const actionsSlot = document.getElementById(`${panelId}-actions`)!;
+    if (actionsHost.parentElement !== actionsSlot) actionsSlot.appendChild(actionsHost);
   });
+  useEffect(() => () => {
+    // React has removed the portal child on unmount, but not on Strict Mode effect replay.
+    if (!panelHost.hasChildNodes()) panelHost.remove();
+  }, [panelHost]);
 
-  return createPortal(render(entry.value, { moduleId: entry.id, zoneId, selected, actionsHost, onAttachmentChange }), body);
+  return createPortal(<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-tab`} hidden={!selected} className="min-h-0 flex-1">
+    <div className="zone-module-body">
+      {render(entry.value, { moduleId: entry.id, zoneId, selected, actionsHost, onAttachmentChange })}
+    </div>
+  </div>, panelHost);
 }
 
 export function ZoneIconButton({ label, title = label, children, onClick, onContextMenu, disabled }: {
@@ -177,6 +187,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   const prefix = useId();
   const { setHint, moduleId: referencedModule } = useModuleReferences();
   const panelId = (moduleId: string) => `${prefix}-module-${moduleId}`;
+  const zoneSlotId = (zoneId: string) => `${prefix}-zone-${zoneId}`;
   const drag = useRef<{ zoneId: string; moduleId: string }>(undefined);
   const attachments = useRef(new Map<string, string>());
   const [target, setTarget] = useState<string>();
@@ -327,16 +338,13 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
             </ZoneTabStrip>}
           <div role="group" aria-label="Zone layout" className="zone-controls">{controls}</div>
         </header>
-        {modules.length === 0 ? renderEmpty(id) : modules.map(({ id: moduleId }) => {
-          const panel = panelId(moduleId);
-          return <div key={moduleId} role="tabpanel" id={panel} aria-labelledby={`${panel}-tab`}
-            hidden={activeId !== moduleId} className="min-h-0 flex-1" />;
-        })}
+        {modules.length === 0 && renderEmpty(id)}
+        <div id={zoneSlotId(id)} className="contents" />
       </section>;
     })}
     {placements.flatMap(({ node }) => node.kind === 'zone' ? node.modules.map((entry) => (
       <ModuleMount key={entry.id} entry={entry} zoneId={node.id} selected={node.activeId === entry.id}
-        panelId={panelId(entry.id)} render={renderModule} onAttachmentChange={(attachment) => {
+        panelId={panelId(entry.id)} zoneSlotId={zoneSlotId(node.id)} render={renderModule} onAttachmentChange={(attachment) => {
           if (attachment) attachments.current.set(entry.id, attachment);
           else attachments.current.delete(entry.id);
         }} />
