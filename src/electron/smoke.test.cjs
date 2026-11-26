@@ -2999,7 +2999,7 @@ test('Workspace Browser opens beside Pi and keeps manual and agent access separa
     await closeBrowser();
 
     await terminal.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
     const piTabs = terminal.getByRole('tab', { name: 'first', exact: true });
     assert.equal(await piTabs.count(), 2);
     await terminal.locator('.xterm-rows:visible').getByText('offline-test', { exact: false }).waitFor();
