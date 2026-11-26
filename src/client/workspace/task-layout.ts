@@ -13,6 +13,7 @@ export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browse
 export const isSubagentModule = (value: unknown): value is SubagentModule => typeof value === 'string' && value.startsWith('subagent:') && isTerminalKey(value.slice(9));
 export const isParentModule = (value: unknown): value is ParentModule => typeof value === 'string' && value.startsWith('parent:') && isPiSessionKey(value.slice(7));
 export const isLeadPiModule = (value: TaskModule) => value === 'pi' || isParentModule(value);
+export const isPiModule = (value: TaskModule) => isLeadPiModule(value) || isSubagentModule(value);
 export type TaskLayout = PreviewLayout<TaskModule> & { seenSubagents: string[]; browserUrls: Record<string, string> };
 
 function readBrowserUrls(tree: ZoneTree<TaskModule>, stored: unknown): Record<string, string> {

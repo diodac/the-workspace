@@ -6,9 +6,9 @@ import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, 
 import type { WorkspaceReader } from '../workspace-cli';
 import type { PiProcess } from '../../shared/runtime-status';
 import type { AlertSource } from '../../shared/pi-alerts';
-import { piNotifyLabel } from './notify-endpoint';
 import { trackCompletedTurn } from './completed-turn';
-import { piBrowserLabel, piChannelFromLabels, prepareLaunch, type PiExtensions } from './agent';
+import { prepareLaunch } from './agent';
+import { hasPiFeature, piBrowserLabel, piChannelFromLabels, piNotifyLabel, type PiLaunchProfile } from './pi-launch';
 import type { LiveTerminal, SessionStream, TerminalControl, TerminalProvider } from './provider';
 
 const sessionLabel = 'workspace-app-session';
@@ -30,13 +30,15 @@ function insideTasks(tasksDir: string, cwd: string): boolean {
   return Boolean(subpath) && !isAbsolute(subpath) && subpath !== '..' && !subpath.startsWith(`..${sep}`);
 }
 
-export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiExtensions, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string) {
-  type ObservedAgent = { coreId: string; session: AgentSession; identityRank?: number; pid?: number; activity: AgentActivity; available: boolean; stop: () => void };
+export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiLaunchProfile | undefined, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string, subagentName?: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string, notifyEndpoint?: string) {
+  const supportsDelegation = hasPiFeature(extensions, 'delegation');
+  type ObservedSubagent = { name: string; mcpChannel?: string };
+  type ObservedAgent = { coreId: string; session: AgentSession; identityRank?: number; subagent?: ObservedSubagent; pid?: number; activity: AgentActivity; available: boolean; stop: () => void };
   type ObservedScreen = { context: TerminalContext; sessions: Map<string, ObservedAgent> };
   type Observation = { root: string; screens: Map<string, ObservedScreen>; stopSubagents?: () => void };
   let observation: Observation | undefined;
 
-  function observe(scope: Observation, context: TerminalContext, coreId: string, address: string, session: AgentSession, identityRank?: number) {
+  function observe(scope: Observation, context: TerminalContext, coreId: string, address: string, session: AgentSession, identityRank?: number, subagent?: ObservedSubagent) {
     if (observation !== scope) return;
     const { root, screens } = scope;
     const screenKey = `${context.kind}:${context.id}`;
@@ -45,6 +47,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     const { sessions } = screen;
     const previous = sessions.get(address);
     if (previous?.coreId === coreId) {
+      if (subagent) previous.subagent = subagent;
       if (session.kind === 'pi-session' && session.terminalKey && previous.session.kind === 'pi-session' && !previous.session.terminalKey) {
         previous.session = session;
         previous.identityRank = identityRank;
@@ -56,12 +59,12 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     for (const [key, agent] of sessions) {
       if (agent.coreId !== coreId || agent.activity.state === 'exited') { agent.stop(); sessions.delete(key); }
     }
-    const entry: ObservedAgent = { coreId, session, identityRank, activity: { state: 'unknown', question: false }, available: false, stop: () => {} };
+    const entry: ObservedAgent = { coreId, session, identityRank, subagent, activity: { state: 'unknown', question: false }, available: false, stop: () => {} };
     sessions.set(address, entry);
     const completedTurn = trackCompletedTurn();
     entry.stop = provider.watchAgent(coreId, address, (activity, live, available = true) => {
       if (observation !== scope) return;
-      if (context.kind === 'task' && session.kind === 'pi-session' && completedTurn(activity, live)) onCompletedTurn(root, context.id);
+      if (context.kind === 'task' && completedTurn(activity, live)) onCompletedTurn(root, context.id, entry.subagent?.name);
       if (entry.available === available && entry.activity.state === activity.state && entry.activity.question === activity.question
         && entry.activity.completionId === activity.completionId && entry.activity.questionId === activity.questionId) return;
       entry.available = available;
@@ -101,7 +104,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         if (dirty) { dirty = false; void refresh(); }
       }
     }
-    if (extensions.delegation) {
+    if (supportsDelegation) {
       const stops = profiles.map(({ key }) => provider.watchList(subagentProfile(key), () => {
         if (observation !== scope) return;
         onSubagentsChanged(root);
@@ -122,7 +125,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     return { id, name, address, parent, activity };
   }
 
-  async function findSubagents(peer: TerminalControl, root: string, taskId: string): Promise<Subagent[]> {
+  async function findSubagents(peer: TerminalControl, root: string, taskId: string): Promise<(Subagent & { terminal: LiveTerminal })[]> {
     const cwd = await taskDirectory(root, taskId);
     const keys = identities(root, taskId, cwd, 'pi');
     const terminals = (await Promise.all(profiles.map(({ key }, index) => peer.list({
@@ -137,7 +140,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const parentLabels = parents.get(child.parent)?.labels;
       const parentKey = parentLabels?.[sessionLabel];
       const parentTerminalKey = parentLabels?.[moduleLabel];
-      return [{ ...child,
+      return [{ ...child, terminal,
+        supportsBrowser: terminal.labels[piBrowserLabel] === '1', supportsPreview: Boolean(piChannelFromLabels(terminal.labels)),
         parentKey: isPiSessionKey(parentKey) ? parentKey : undefined,
         parentTerminalKey: isTerminalKey(parentTerminalKey) && typeof parentKey === 'string' && identities(root, taskId, cwd, 'pi', parentTerminalKey).includes(parentKey) ? parentTerminalKey : undefined }];
     });
@@ -186,7 +190,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         continue;
       }
       const key = isAppSession(terminal) ? labels[piTaskLabel] ?? labels[sessionLabel]
-        : extensions.delegation && profiles.some(({ key }) => labels['workspace-app-subagent-profile'] === key) ? labels['workspace-app-subagent-task'] : undefined;
+        : supportsDelegation && profiles.some(({ key }) => labels['workspace-app-subagent-profile'] === key) ? labels['workspace-app-subagent-task'] : undefined;
       if (key === undefined) continue;
       const entries = byTask.get(key);
       if (entries) entries.push(terminal);
@@ -213,7 +217,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
           }
         } else {
           const child = subagentFromTerminal(terminal, cwd);
-          if (child) observe(scope, { kind: 'task', id }, coreId, child.address, { kind: 'subagent', id: child.id });
+          if (child) observe(scope, { kind: 'task', id }, coreId, child.address, { kind: 'subagent', id: child.id }, undefined,
+            { name: child.name, mcpChannel: piChannelFromLabels(terminal.labels) });
         }
       }
     }));
@@ -242,10 +247,12 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
 
   const piSession = (key: string, terminalKey?: string): AgentSession => ({ kind: 'pi-session', key, terminalKey });
 
+  function openPiSession(terminal: LiveTerminal, session: AgentSession): OpenSession {
+    return { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1', session };
+  }
+
   function openSession(terminal: AppSession, program: TerminalProgram, terminalKey?: string): OpenSession {
-    return program === 'pi'
-      ? { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1', session: piSession(terminal.labels[sessionLabel], terminalKey) }
-      : { address: terminal.address };
+    return program === 'pi' ? openPiSession(terminal, piSession(terminal.labels[sessionLabel], terminalKey)) : { address: terminal.address };
   }
 
   async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, colors: TerminalColors, terminalKey: string): Promise<OpenSession> {
@@ -271,7 +278,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       }
       return { ...openSession(existing, program, terminalKey), identityRank: keys.indexOf(existing.labels[sessionLabel]) };
     }
-    const plan = await prepareLaunch(program, taskKey, profileKey, extensions);
+    const plan = await prepareLaunch(program, taskKey, profileKey, extensions, notifyEndpoint);
     try {
       const address = await peer.launch({ argv: plan.argv, cwd, size, colors, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
       return { address, piChannel: plan.piChannel, supportsBrowser: plan.labels[piBrowserLabel] === '1', session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 };
@@ -376,9 +383,15 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         question: agent.activity.question, questionId: agent.activity.questionId,
       })));
     },
+    subagentMcpChannels(root: string, taskId: string) {
+      if (observation?.root !== root) return [];
+      const agents = observation.screens.get(`task:${taskId}`)?.sessions.values() ?? [];
+      return Array.from(agents).flatMap(({ session, activity, subagent }) =>
+        session.kind === 'subagent' && activity.state !== 'exited' && subagent?.mcpChannel ? [{ subagentId: session.id, channel: subagent.mcpChannel }] : []);
+    },
     async listSubagents(root: string, taskId: string): Promise<Subagent[]> {
       const peer = await provider.connect();
-      try { return await findSubagents(peer, root, taskId); }
+      try { return (await findSubagents(peer, root, taskId)).map(({ terminal: _terminal, ...child }) => child); }
       finally { peer.close(); }
     },
     async attach(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize, colors: TerminalColors, source?: AlertSource): Promise<string> {
@@ -391,12 +404,11 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
           if (!source || source.context.kind !== context.kind || source.context.id !== context.id) throw new Error('This Pi source is unavailable.');
           const live = await findAlertTerminal(peer, source);
           if (!live) throw new Error('The Pi source is no longer running.');
-          opened = isAppSession(live) && source.session.kind === 'pi-session' ? openSession(live, 'pi', source.session.terminalKey)
-            : { address: live.address, session: source.session };
+          opened = openPiSession(live, source.session);
         } else if (target.kind === 'subagent') {
           const child = (await findSubagents(peer, root, context.id)).find(({ id }) => id === target.id);
           if (!child) throw new Error('This subagent terminal is no longer running.');
-          opened = { address: child.address, session: { kind: 'subagent', id: child.id } };
+          opened = openPiSession(child.terminal, { kind: 'subagent', id: child.id });
         } else if (target.kind === 'pi-session') {
           const cwd = await taskDirectory(root, context.id);
           const lead = await findFirstLive(peer, cwd, [target.key], identities(root, context.id, cwd, 'pi'));
@@ -424,9 +436,16 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       }
     },
     async findPiChannel(root: string, taskId: string, target?: PiTarget): Promise<string> {
-      const cwd = await taskDirectory(root, taskId);
       const peer = await provider.connect();
       try {
+        if (target?.kind === 'subagent') {
+          const child = (await findSubagents(peer, root, taskId)).find(({ id }) => id === target.id);
+          if (!child) throw new Error('This subagent terminal is no longer running.');
+          const piChannel = piChannelFromLabels(child.terminal.labels);
+          if (!piChannel) throw new Error('This subagent does not have the Workspace preview extension.');
+          return piChannel;
+        }
+        const cwd = await taskDirectory(root, taskId);
         const taskKeys = identities(root, taskId, cwd, 'pi');
         const keys = target?.kind === 'terminal' ? identities(root, taskId, cwd, 'pi', target.key) : target && [target.key];
         const matching = keys

@@ -188,6 +188,29 @@ test('zone controls keep 24px density, focus, close and reverse split behavior',
   await tab(left, taskId, true).waitFor();
 });
 
+test('a manually split zone stays open after closing its last module in a restored layout', { timeout: 25_000 }, async t => {
+  const { page, left, right } = await openFixture(t);
+  const zones = page.getByRole('region', { name: 'Zone', exact: true });
+  await button(left, 'Split top and bottom').click();
+  const empty = zones.filter({ has: page.getByRole('heading', { name: 'Empty zone' }) });
+  const id = await empty.getAttribute('data-zone-id');
+  const target = page.locator(`[data-zone-id="${id}"]`);
+  await button(target, 'Add Briefing').click();
+  await tab(target, 'Briefing', true).waitFor();
+
+  await button(page, 'Close tab: Zone fixture').click();
+  await page.getByRole('button', { name: /^Zone fixture/ }).click();
+  await tab(target, 'Briefing', true).waitFor();
+  await button(target, 'Maximize zone').click();
+  await button(target, 'Close Briefing').click();
+  await target.getByRole('heading', { name: 'Empty zone' }).waitFor();
+  await right.getByRole('tab', { name: 'Briefing' }).waitFor();
+  assert.equal(await zones.count(), 3);
+  await button(target, 'Close zone').click();
+  await target.waitFor({ state: 'detached' });
+  assert.equal(await zones.count(), 2);
+});
+
 test('zone roving activates without entering the terminal until Enter or Space', { timeout: 25_000 }, async t => {
   const { page, left } = await openFixture(t);
   const pi = tab(left, taskId);

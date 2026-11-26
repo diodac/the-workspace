@@ -5,6 +5,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, MouseEventHandler, PointerEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { TabMenuAction } from '../../shared/desktop-api';
+import { SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 import { TabNameDialog } from '../ui/tab-name-dialog';
 import { ModuleReferenceContext, useModuleReferences } from './module-reference';
 import { ZoneTabStrip } from './zone-tab-strip';
@@ -29,7 +30,7 @@ interface ZoneLayoutProps<Module> {
   renderTabIcon?(module: ZoneModule<Module>): ReactNode;
   showTabMenu(x: number, y: number, canDetach: boolean, attachment?: string): Promise<TabMenuAction | null>;
   onRenameModule(moduleId: string, title?: string): void;
-  renderTabIndicator?(module: ZoneModule<Module>): ReactNode;
+  moduleSignals?(module: ZoneModule<Module>): readonly ViewSignal[];
   renderTabActions?(module: ZoneModule<Module>, zoneId: string): ReactNode;
   moduleHandlesClose?(module: Module): boolean;
   renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; actionsHost: HTMLElement; onAttachmentChange(attachment?: string): void }): ReactNode;
@@ -172,7 +173,7 @@ const dropZone = (target: EventTarget | null) => target instanceof Element
 
 export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
   onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onRenameModule,
-  renderTabIcon, renderTabIndicator, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
+  renderTabIcon, moduleSignals, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
   const prefix = useId();
   const { setHint, moduleId: referencedModule } = useModuleReferences();
   const panelId = (moduleId: string) => `${prefix}-module-${moduleId}`;
@@ -241,7 +242,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
       const maximized = id === maximizedZone;
       const hidden = maximizedZone !== undefined && !maximized;
       const tabs = modules.map((module) => ({ id: module.id, module,
-        title: module.title ?? moduleTitle(module.value, module.id), triggerId: `${panelId(module.id)}-tab` }));
+        title: module.title ?? moduleTitle(module.value, module.id), triggerId: `${panelId(module.id)}-tab`, signals: moduleSignals?.(module) }));
       function enterModule(module: ZoneModule<Module>) {
         onActivateModule(id, module.id);
         onEnterModule?.(module);
@@ -276,14 +277,14 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
               const module = modules.find((entry) => entry.id === moduleId);
               if (module) enterModule(module);
             }}>
-              {tabs.map(({ module, title, triggerId }, index) => {
+              {tabs.map(({ module, title, triggerId, signals }, index) => {
                 const icon = renderTabIcon?.(module);
                 const panel = panelId(module.id);
                 const selected = module.id === activeId;
-                const indicator = renderTabIndicator?.(module);
+                const indicatorId = signals?.length ? `${panel}-indicator` : undefined;
                 return <div key={module.id} className="zone-tab" data-active={selected}>
                   <button type="button" id={triggerId} role="tab" aria-selected={selected} aria-controls={panel}
-                    aria-label={title} aria-describedby={indicator ? `${panel}-indicator` : undefined} aria-haspopup="menu"
+                    aria-label={title} aria-describedby={indicatorId} aria-haspopup="menu"
                     tabIndex={selected ? 0 : -1} className="zone-tab-label" data-referenced={module.id === referencedModule || undefined} draggable title={title}
                     onClick={() => enterModule(module)}
                     onContextMenu={(event) => {
@@ -314,7 +315,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                     }}
                     onDragEnd={endDrag}>
                     {icon && <span aria-hidden="true" className="inline-flex shrink-0">{icon}</span>}
-                    {indicator && <span id={`${panel}-indicator`} className="inline-flex shrink-0">{indicator}</span>}
+                    {indicatorId && <span id={indicatorId} className="inline-flex shrink-0"><SignalIndicators signals={signals} /></span>}
                     <span className="min-w-0 truncate">{title}</span>
                   </button>
                   {renderTabActions?.(module, id)}

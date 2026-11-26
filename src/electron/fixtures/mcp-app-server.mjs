@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline';
 
 const uri = 'ui://fixture/chart';
+const slowUri = 'ui://fixture/slow-chart';
 const html = `<!doctype html><html><body>
 <h1>Fixture chart</h1><p id="result">Waiting for data</p>
 <label>Local state <input></label>
@@ -31,7 +32,8 @@ const html = `<!doctype html><html><body>
     }
   });
   // Simulate an app that loads a remote bundle before starting the handshake.
-  setTimeout(() => send({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture chart', version: '1' }, appCapabilities: {} } }), 750);
+  window.startFixtureApp = () => send({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture chart', version: '1' }, appCapabilities: {} } });
+  setTimeout(window.startFixtureApp, 750);
   document.querySelector('#details').onclick = () => send({ id: 2, method: 'tools/call', params: { name: 'details', arguments: {} } });
 </script></body></html>`;
 
@@ -50,11 +52,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'tools/list':
       result = { tools: [
         { name: 'chart', inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] }, _meta: { ui: { resourceUri: uri } } },
+        { name: 'slow_chart', inputSchema: { type: 'object', properties: { label: { type: 'string' } } }, _meta: { ui: { resourceUri: slowUri } } },
         { name: 'details', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } },
       ] };
       break;
     case 'resources/read':
-      result = { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: html }] };
+      result = { contents: [{ uri: params.uri, mimeType: 'text/html;profile=mcp-app',
+        text: params.uri === slowUri ? html.replace('setTimeout(window.startFixtureApp, 750);', '') : html }] };
       break;
     case 'resources/list': result = { resources: [] }; break;
     case 'resources/templates/list': result = { resourceTemplates: [] }; break;
@@ -64,7 +68,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         respond(waiting, text('Result Beta'));
         waiting = undefined;
       }
-      result = text(params.name === 'chart' ? `Result ${params.arguments.label}` : 'Details loaded');
+      result = text(params.name === 'details' ? 'Details loaded' : `Result ${params.arguments.label}`);
+      if (params.arguments.label === 'Error') result.isError = true;
       break;
     default: process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Not implemented' } }) + '\n'); continue;
   }

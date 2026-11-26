@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
 import { Button } from '../ui/shadcn/button';
 import { Tabs, TabsList, TabsTrigger } from '../ui/shadcn/tabs';
+import { SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 
 export type ScreenTab = {
   key: string;
@@ -9,19 +10,21 @@ export type ScreenTab = {
   tooltip?: string;
   icon?: ReactNode;
   pinned?: boolean;
-  indicator?: ReactNode;
+  signals?: readonly ViewSignal[];
   onContextMenu?(x: number, y: number): void;
 };
 
-export function ScreenTabs({ tabs, selected, select, close, move, actions, toolbar, afterHeader, children }: {
+export function ScreenTabs({ tabs, selected, select, close, move, actions, leadingToolbar, toolbar, afterHeader, sidebar, children }: {
   tabs: readonly ScreenTab[];
   selected: string;
   select(key: string): void;
   close(key: string): void;
   move(key: string, target: string, after: boolean): void;
   actions?: ReactNode;
+  leadingToolbar?: ReactNode;
   toolbar?: ReactNode;
   afterHeader?: ReactNode;
+  sidebar?: ReactNode;
   children: ReactNode;
 }) {
   const [dragged, setDragged] = useState<string>();
@@ -44,8 +47,9 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
 
   return <Tabs unstyled value={selected} onValueChange={select} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
     <header className={`window-titlebar ${navigator.userAgent.includes('Macintosh') ? 'window-titlebar-mac' : ''}`}>
+      {leadingToolbar && <div className="mr-1.5 mb-1 shrink-0">{leadingToolbar}</div>}
       <TabsList unstyled ref={tabList} aria-label="Workspace screens" className="screen-tabs">
-        {tabs.map(({ key, title, tooltip, icon, pinned, indicator, onContextMenu }, index) => (
+        {tabs.map(({ key, title, tooltip, icon, pinned, signals, onContextMenu }, index) => (
           <div key={key} role="presentation" className={pinned ? 'shrink-0' : 'closable-screen-tab'} data-drop={drop?.key === key ? (drop.after ? 'after' : 'before') : undefined}
             onContextMenu={onContextMenu && ((event) => { event.preventDefault(); onContextMenu(event.clientX, event.clientY); })}
             onDragOver={(event) => {
@@ -85,7 +89,7 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
               }}>
               {icon}
               <span className={icon ? 'sr-only' : 'order-last min-w-0 truncate'}>{title}</span>
-              {indicator}
+              <SignalIndicators signals={signals} />
             </TabsTrigger>
             {!pinned && <Button type="button" variant="compact-ghost" size="icon-xs" aria-label={`Close tab: ${title}`} onClick={() => closeTab(key)}
               className="close-screen-tab grid size-5 rounded-sm border-0 text-base leading-none font-normal hover:text-accent-foreground focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:-translate-y-1/2">
@@ -98,6 +102,9 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
       {toolbar}
     </header>
     {afterHeader}
-    {children}
+    <div className="relative flex min-h-0 flex-1">
+      {sidebar}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+    </div>
   </Tabs>;
 }

@@ -37,7 +37,8 @@ export type AgentState = 'unknown' | 'idle' | 'working' | 'done' | 'blocked' | '
 export type AgentActivity = { state: AgentState; question: boolean; completionId?: string; questionId?: string };
 export type AgentSession = { kind: 'pi-session'; key: string; terminalKey?: string } | { kind: 'subagent'; id: string };
 export type SessionActivity = { context: TerminalContext; address: string; session: AgentSession; activity: AgentActivity };
-export type Subagent = { id: string; name: string; address: string; parent: string; parentKey?: string; parentTerminalKey?: string; activity: AgentActivity };
+export type Subagent = { id: string; name: string; address: string; parent: string; parentKey?: string; parentTerminalKey?: string; activity: AgentActivity; supportsBrowser?: boolean; supportsPreview?: boolean };
+export type SubagentMcpApps = { subagentId: string; apps: McpApp[] | null };
 
 export function isPiSessionKey(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -50,13 +51,14 @@ export function isTerminalKey(value: unknown): value is string {
 }
 type TerminalKeyTarget = { kind: 'terminal'; key: string };
 type PiSessionTarget = { kind: 'pi-session'; key: string };
-export type PiTarget = TerminalKeyTarget | PiSessionTarget;
-export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | { kind: 'subagent'; id: string } | { kind: 'alert-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef);
+type SubagentTarget = { kind: 'subagent'; id: string };
+export type PiTarget = TerminalKeyTarget | PiSessionTarget | SubagentTarget;
+export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef);
 
 export function isPiTarget(value: unknown): value is PiTarget {
   if (!value || typeof value !== 'object') return false;
-  const { kind, key } = value as Record<string, unknown>;
-  return (kind === 'terminal' && isTerminalKey(key)) || (kind === 'pi-session' && isPiSessionKey(key));
+  const { kind, key, id } = value as Record<string, unknown>;
+  return (kind === 'terminal' && isTerminalKey(key)) || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id));
 }
 
 export function isTerminalTarget(value: unknown): value is TerminalTarget {
@@ -117,6 +119,8 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   readPiHistory(ref: PiHistoryRef): Promise<PiHistory>;
   appendPiHistoryDraft(ref: PiHistoryRef, text: string): Promise<void>;
   closePiMcpApp(attachment: string, id: string): Promise<void>;
+  getSubagentMcpApps(root: string, taskId: string): Promise<SubagentMcpApps[]>;
+  closeSubagentMcpApp(root: string, taskId: string, subagentId: string, id: string): Promise<void>;
   updateTag(root: string, id: string, action: 'add' | 'remove', tag: string): Promise<string[]>;
   openWebLink(href: string): Promise<void>;
   onOpenSettings(listener: () => void): () => void;
@@ -147,6 +151,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   getAgentActivity(root: string): Promise<SessionActivity[]>;
   onAgentActivityChanged(listener: () => void): () => void;
   listSubagents(root: string, taskId: string): Promise<Subagent[]>;
+  subagentForwarding(root: string, taskId: string, id: string, enabled?: boolean): Promise<boolean>;
   onSubagentsChanged(listener: () => void): () => void;
 }
 
@@ -196,6 +201,8 @@ export const channels = {
   readPiHistory: 'pi:read-history',
   appendPiHistoryDraft: 'pi:append-history-draft',
   closePiMcpApp: 'pi:close-mcp-app',
+  getSubagentMcpApps: 'pi:subagent-mcp-apps',
+  closeSubagentMcpApp: 'pi:close-subagent-mcp-app',
   insertPiDraft: 'pi:insert-draft',
   appendPiDraft: 'pi:append-draft',
   writeTerminal: 'terminal:write',
@@ -212,5 +219,6 @@ export const channels = {
   agentActivity: 'agent:activity',
   agentActivityChanged: 'agent:activity-changed',
   subagents: 'agent:subagents',
+  subagentForwarding: 'agent:subagent-forwarding',
   subagentsChanged: 'agent:subagents-changed',
 } as const;

@@ -8,7 +8,7 @@ const { _electron } = require('playwright');
 const appDir = path.resolve(__dirname, '../..');
 const outDir = path.join(appDir, 'out');
 
-async function openInbox(t) {
+async function openInbox(t, { mockWallClock = false } = {}) {
   await mkdir(outDir, { recursive: true });
   const scratch = await realpath(await mkdtemp(path.join(outDir, 'inbox-fixture-')));
   const root = path.join(scratch, 'workspace');
@@ -31,6 +31,12 @@ async function openInbox(t) {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
+  const clock = mockWallClock ? await desktop.evaluateHandle(() => {
+    const realNow = Date.now;
+    const clock = { offset: 0 };
+    Date.now = () => realNow() + clock.offset;
+    return clock;
+  }) : undefined;
   await desktop.evaluate(({ dialog }, root) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
   }, root);
@@ -48,13 +54,14 @@ async function openInbox(t) {
     } while (Date.now() < deadline);
     throw new Error('Open Workspace menu did not become enabled.');
   });
-  await page.getByRole('button', { name: 'Open Inbox', exact: true }).click();
+  await page.getByRole('button', { name: 'Add module', exact: true }).click();
+  await page.getByRole('button', { name: 'Show Inbox', exact: true }).click();
   const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
   const add = inbox.getByRole('button', { name: 'Add', exact: true });
   const addPanel = page.getByRole('dialog', { name: 'Add case', exact: true });
   const editPanel = page.getByRole('dialog', { name: 'Edit case', exact: true });
   const snoozePanel = page.getByRole('dialog', { name: 'Snooze until', exact: true });
-  return { desktop, page, inbox, add, addPanel, editPanel, snoozePanel };
+  return { desktop, page, inbox, add, addPanel, editPanel, snoozePanel, clock };
 }
 
 const title = panel => panel.getByRole('textbox', { name: 'Title', exact: true });
@@ -134,6 +141,7 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   await row.getByRole('button', { name: 'Open link' }).waitFor({ state: 'hidden' });
   await row.locator('time').waitFor({ state: 'hidden' });
 
+  await row.hover();
   await snooze(row).click();
   await assertFocus(preset(snoozePanel));
   await custom(snoozePanel).click();
@@ -162,6 +170,26 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   await row.waitFor({ state: 'hidden' });
   await inbox.getByRole('radio', { name: /^Snoozed/ }).click();
   await row.getByText(`Returns ${future} 16:35:00`).waitFor();
+});
+
+test('Inbox restores expired snoozes on system resume without waiting for the timer', { timeout: 30_000 }, async t => {
+  const fixture = await openInbox(t, { mockWallClock: true });
+  const { desktop, inbox, snoozePanel, clock } = fixture;
+  const expired = await addCase(fixture, 'Review after 30 minutes');
+  const future = await addCase(fixture, 'Review after an hour');
+  for (const [row, option] of [[expired, 'In 30 mins'], [future, 'In 1 hour']]) {
+    await row.hover();
+    await snooze(row).click();
+    await snoozePanel.getByRole('button', { name: option, exact: true }).click();
+    await row.waitFor({ state: 'hidden' });
+  }
+  await inbox.getByRole('radio', { name: 'Snoozed 2', exact: true }).waitFor();
+  // Advance wall time in the main process without firing its timers.
+  await clock.evaluate(clock => { clock.offset = 31 * 60_000; });
+  await desktop.evaluate(({ powerMonitor }) => powerMonitor.emit('resume'));
+  await expired.waitFor();
+  await inbox.getByRole('radio', { name: 'Snoozed 1', exact: true }).click();
+  await future.waitFor();
 });
 
 const screenshots = process.env.WORKSPACE_TEST_INBOX_POPOVER_SCREENSHOTS;
@@ -194,6 +222,7 @@ test('Capture Inbox popovers in both themes and window sizes', { timeout: 30_000
       await assertFocus(title(editPanel));
       await capture(editPanel, `edit-${suffix}`, width, height);
       await cancel(editPanel).click();
+      await row.hover();
       await snooze(row).click();
       await assertFocus(preset(snoozePanel));
       await capture(snoozePanel, `snooze-${suffix}`, width, height);

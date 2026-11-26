@@ -103,6 +103,18 @@ test('MCP Tabs preserve iframe documents when switching and closing other apps',
   assert.equal(await host('Beta').isVisible(), false);
   assert.equal(await tab('Beta').getByRole('button').count(), 0);
   assert.equal(await close('Beta').getAttribute('data-slot'), 'button');
+  for (const label of ['Alpha', 'Beta']) {
+    assert.ok(await close(label).evaluate(button => {
+      const wrapper = button.parentElement;
+      const trigger = wrapper.querySelector('[role="tab"]');
+      const style = getComputedStyle(wrapper);
+      const border = wrapper.getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      return trigger?.nextElementSibling === button && style.borderRightStyle === 'solid'
+        && parseFloat(style.borderRightWidth) > 0 && style.borderRightColor !== 'rgba(0, 0, 0, 0)'
+        && bounds.right < border.right && bounds.top > border.top && bounds.bottom < border.bottom;
+    }), `Close ${label} should sit inside its tab's shared border`);
+  }
   await tab('Alpha').focus();
   await page.keyboard.press('Tab');
   await close('Alpha').and(page.locator(':focus')).waitFor();

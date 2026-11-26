@@ -93,7 +93,38 @@ async function selectDetachMenuItem(desktop, tab, { pi = true, open = () => tab.
   });
   await open();
   await tab.page().waitForFunction((id) => !document.getElementById(id), tabId, { timeout: 5000 });
-  assert.deepEqual(await desktop.evaluate(() => globalThis.detachedTabMenu), ['Rename Tab…', ...(pi ? [copyPiReferenceLabel] : []), 'Detach Session']);
+  const items = await desktop.evaluate(() => globalThis.detachedTabMenu);
+  // A background subagent may finish attaching before its tab menu opens.
+  const hasReference = pi === 'either' ? items.includes(copyPiReferenceLabel) : pi;
+  assert.deepEqual(items, ['Rename Tab…', ...(hasReference ? [copyPiReferenceLabel] : []), 'Detach Session']);
+}
+
+async function clickTerminalLink(page, terminal, label, expectedColumn) {
+  const rows = terminal.locator('.xterm-rows');
+  let link;
+  try {
+    // xterm may replace rows on resize; find the link and its coordinates in one read.
+    link = await (await page.waitForFunction(({ rows, label, expectedColumn }) => {
+      const row = [...rows.children].findLast((node) => node.textContent.replaceAll('\u00a0', ' ').includes(label));
+      if (!row) return false;
+      const column = row.textContent.replaceAll('\u00a0', ' ').indexOf(label);
+      if (expectedColumn !== undefined && column !== expectedColumn) throw new Error(`Expected column ${expectedColumn}, got ${column}: ${row.textContent}`);
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      for (let text; (text = walker.nextNode());) {
+        const start = text.textContent.replaceAll('\u00a0', ' ').indexOf(label);
+        if (start < 0) continue;
+        const range = document.createRange();
+        range.setStart(text, start);
+        range.setEnd(text, start + label.length);
+        const { x, y, width, height } = range.getBoundingClientRect();
+        if (width && height) return { x: x + width / 2, y: y + height / 2 };
+      }
+      return false;
+    }, { rows: await rows.elementHandle(), label, expectedColumn }, { timeout: 4000 })).jsonValue();
+  } catch (error) { throw new Error(`Terminal link ${label} is missing: ${await rows.innerText()}`, { cause: error }); }
+  await page.mouse.move(link.x, link.y);
+  await terminal.locator('.xterm-cursor-pointer').waitFor({ timeout: 3000 });
+  await page.mouse.click(link.x, link.y);
 }
 
 async function createFixture(root) {
@@ -497,7 +528,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'changeInbox', 'chooseWorkspace', 'closePiMcpApp', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'showTabMenu', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'changeInbox', 'chooseWorkspace', 'closePiMcpApp', 'closeSubagentMcpApp', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'showTabMenu', 'subagentForwarding', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
     await assert.rejects(page.evaluate(() => window.workspace.previewPiResponse('ignored', 'file:///etc/hosts')), /Invalid Pi response link/);
 
@@ -967,7 +998,7 @@ test('the pinned dashboard uses the shared zone layout and owns the Tasks module
     assert.equal(await search.inputValue(), 'first');
     await zones.first().getByRole('button', { name: 'Add module' }).click();
     const picker = page.getByRole('dialog', { name: 'Add module' });
-    assert.deepEqual(await picker.getByRole('button').allTextContents(), ['Show Tasks', 'Show Inbox']);
+    assert.deepEqual(await picker.getByRole('button').allTextContents(), ['Show Tasks', 'Show Inbox', 'Browse files']);
     await page.keyboard.press('Escape');
 
     await search.press('Enter');
@@ -1136,7 +1167,7 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(5000);
     await openWorkspaceFromMenu(desktop);
-    const shortcut = page.getByRole('button', { name: 'Open Inbox', exact: true });
+    const shortcut = page.getByRole('button', { name: 'Pin Inbox', exact: true });
     const bell = page.getByRole('button', { name: 'Agent alerts', exact: true });
     await shortcut.locator('svg.lucide-inbox').waitFor();
     assert.equal(await shortcut.textContent(), '');
@@ -1178,7 +1209,10 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     await addCase('Review the onboarding changes', pr);
     assert.equal(await inbox.getByRole('combobox', { name: 'Task filter' }).inputValue(), 'task');
     await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('github');
-    await page.getByRole('button', { name: 'Open Inbox', exact: true }).click();
+    const dashboard = page.getByRole('tab', { name: 'The Workspace', exact: true });
+    await dashboard.click();
+    await page.getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('button', { name: 'Show Inbox' }).click();
     assert.equal(await inbox.getByRole('combobox', { name: 'Source filter' }).inputValue(), 'all');
     const filters = await inbox.getByRole('radiogroup', { name: 'Inbox status' }).boundingBox();
     const source = inbox.getByRole('combobox', { name: 'Source filter' });
@@ -1201,9 +1235,12 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     assert.equal(await list.getByRole('listitem').count(), 3);
     assert.equal(await manualRow.getByRole('button', { name: /^Open/ }).count(), 0);
     const editManual = manualRow.getByRole('button', { name: 'Edit', exact: true });
-    const opacity = button => button.evaluate(el => getComputedStyle(el).opacity);
-    assert.equal(await opacity(editManual), '0');
+    const manualFooter = manualRow.getByRole('group');
+    const opacity = locator => locator.evaluate(el => getComputedStyle(el).opacity);
+    await page.mouse.move(0, 0);
+    assert.equal(await opacity(manualFooter), '0');
     await manualRow.hover();
+    assert.equal(await opacity(manualFooter), '1');
     assert.equal(await opacity(editManual), '1');
     await editManual.click();
     const editor = page.getByRole('dialog', { name: 'Edit case' });
@@ -1223,6 +1260,7 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     await manualRow.getByRole('button', { name: 'Open link' }).waitFor({ state: 'detached' });
     assert.equal(await list.getByRole('listitem').last().getByRole('button', { name: 'Move to end' }).count(), 0);
     const moveManual = manualRow.getByRole('button', { name: 'Move to end' });
+    await manualRow.hover();
     await moveManual.click();
     await list.getByRole('listitem').last().getByRole('heading', { name: 'Confirm next week’s rollout checklist' }).waitFor();
     await moveManual.waitFor({ state: 'detached' });
@@ -1250,9 +1288,11 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     assert.ok((await footer.boundingBox()).width >= (await prRow.boundingBox()).width - 2, 'The footer spans the narrow card');
     assert.ok(await prRow.evaluate(el => [...el.querySelectorAll('button')].every(button => button.getBoundingClientRect().right <= el.getBoundingClientRect().right)), 'Actions stay inside a narrow zone');
     await page.getByRole('button', { name: 'Close zone' }).click();
+    await prRow.hover();
     await prRow.getByRole('button', { name: 'Open PR' }).click();
     assert.equal(await desktop.evaluate(() => globalThis.inboxOpened), pr);
     assert.equal(await prRow.count(), 1, 'Opening the source is not completion');
+    await slackRow.hover();
     await slackRow.getByRole('button', { name: /^Snooze:/ }).click();
     const snoozeMenu = page.getByRole('dialog', { name: 'Snooze until' });
     await snoozeMenu.waitFor();
@@ -1260,6 +1300,7 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
       'In 30 mins', 'In 1 hour', 'In 3 hours', 'Tomorrow at 07:00', 'Monday at 07:00', 'Custom…',
     ]);
     await snoozeMenu.getByRole('button', { name: 'In 1 hour' }).click();
+    await manualRow.hover();
     await manualRow.getByRole('button', { name: /^Snooze:/ }).click();
     await snoozeMenu.getByRole('button', { name: 'Custom…' }).click();
     await snoozeMenu.getByRole('button', { name: 'Back' }).click();
@@ -1272,17 +1313,20 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     await manualRow.waitFor({ state: 'hidden' });
     await inbox.getByRole('radio', { name: /^Snoozed/ }).click();
     await manualRow.getByText(`Returns ${expectedWake} 16:35:00`).waitFor();
+    await manualRow.hover();
     await manualRow.getByRole('button', { name: 'Wake now' }).click();
     await inbox.getByRole('radio', { name: /^Needs attention/ }).click();
     await slackRow.waitFor({ state: 'hidden' });
+    await prRow.hover();
     await prRow.getByRole('button', { name: 'Done', exact: true }).click();
     await inbox.getByRole('button', { name: 'Undo', exact: true }).click();
     await prRow.waitFor();
     await page.getByRole('tab', { name: /^First task/ }).click();
     assert.equal(await inbox.getByRole('combobox', { name: 'Source filter' }).inputValue(), 'github');
+    await prRow.hover();
     await prRow.getByRole('button', { name: 'Done', exact: true }).click();
     await prRow.waitFor({ state: 'hidden' });
-    await page.getByRole('button', { name: 'Open Inbox', exact: true }).click();
+    await dashboard.click();
     await inbox.getByRole('radiogroup', { name: 'Inbox status' }).getByRole('radio', { name: /^Done/ }).click();
     await prRow.waitFor();
     await desktop.close();
@@ -1290,8 +1334,8 @@ test('Inbox cases are fast to add, open, snooze and finish across independently 
     const reopened = await desktop.firstWindow();
     await reopened.getByRole('heading', { name: 'Review the onboarding changes' }).waitFor();
     await reopened.getByRole('region', { name: 'Inbox', exact: true }).getByRole('radio', { name: /^Snoozed/ }).click();
-    await reopened.getByRole('heading', { name: 'Reply to the rollout question' }).waitFor();
     await reopened.getByText(/^Returns /).waitFor();
+    await reopened.getByRole('heading', { name: 'Reply to the rollout question' }).hover();
     await reopened.getByRole('button', { name: 'Wake now' }).click();
     await reopened.getByRole('region', { name: 'Inbox', exact: true }).getByRole('radio', { name: /^Needs attention/ }).click();
     await reopened.getByRole('heading', { name: 'Reply to the rollout question' }).waitFor();
@@ -1699,7 +1743,7 @@ test('named general tabs reconnect to the original terminal after a profile move
     await page.waitForFunction((input) => document.activeElement === input, secondInput, { timeout: 5000 });
     await filesZone.getByRole('button', { name: 'Restore layout' }).click();
     await filesTab.click();
-    assert.equal(await filesTab.locator('.agent-marker').count(), 0);
+    assert.equal(await filesTab.locator('[data-signal]').count(), 0);
     await tab.getByText('Agent error', { exact: true }).waitFor();
     assert.equal(await tab.getByText('Agent idle', { exact: true }).count(), 0, 'Idle does not accompany other statuses on the screen tab');
     const [{ address: secondAddress }] = (await generalTerminals()).filter(({ address }) => address !== firstAddress);
@@ -1844,6 +1888,10 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
             } else if (process.env.WORKSPACE_DELEGATION_ID) {
               if (process.cwd() !== ${JSON.stringify(reviewCwd)}) {
                 say('Worker started in the wrong directory');
+              } else if (lastUser.includes('What did you see in the paused check?')) {
+                say('The paused check found two missing labels.');
+              } else if (lastUser.includes('What did you see in the manual check?')) {
+                say('The manual check found one missing label.');
               } else if (messages.includes('Do phase three')) {
                 say(messages.includes('Unique worker report') && messages.includes('Worker carried context into phase two')
                   ? 'Worker carried context across all phases' : 'Worker lost the earlier phases');
@@ -1854,6 +1902,8 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
                   if (existsSync(${JSON.stringify(release)})) { clearInterval(timer); say('Unique worker report'); }
                 }, 25);
               }
+            } else if (messages.includes('Manual exchange in subagent') && messages.includes('What did you see in the manual check?') && messages.includes('The manual check found one missing label.')) {
+              say('Parent handled the manual exchange');
             } else if (messages.includes('Worker carried context across all phases')) {
               writeFileSync(${JSON.stringify(handled)}, 'received');
               say('Parent handled the final report');
@@ -1893,6 +1943,10 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     const leadTab = parent.getByRole('tab', { name: 'first', exact: true });
     const childTab = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
     const childZone = page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: childTab });
+    const goToParent = async () => {
+      await childZone.getByRole('button', { name: 'Parent agent', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Parent agent' }).getByRole('button', { name: 'Go to parent agent' }).click();
+    };
     const parentMenu = () => parent.getByRole('button', { name: 'Subagents', exact: true });
     const childEntry = () => page.getByRole('dialog', { name: 'Subagents' }).getByRole('button', { name: /Fixture reviewer/ });
     const focus = async (name) => {
@@ -1929,7 +1983,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await parentMenu().click();
     await childEntry().click();
     await focus('Fixture reviewer');
-    await childZone.getByRole('button', { name: 'Go to parent agent' }).click();
+    await goToParent();
     await focus('first');
     await copyPiReference(desktop, childTab, `Pi session: Herdr terminal ${child.address} (core ID: ${core.core.id})`);
     await copyPiReference(desktop, leadTab, `Pi session: Herdr terminal ${child.parent} (core ID: ${core.core.id})`);
@@ -1952,11 +2006,11 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await childEntry().click();
     await focus('Fixture reviewer');
     assert.equal(await childTab.count(), 1, 'A moved child is focused in its own zone, not reopened');
-    await childZone.getByRole('button', { name: 'Go to parent agent' }).click();
+    await goToParent();
     await focus('first');
     await selectDetachMenuItem(desktop, leadTab);
     assert.equal(await leadTab.count(), 0);
-    await childZone.getByRole('button', { name: 'Go to parent agent' }).click();
+    await goToParent();
     await focus('first');
     assert.equal(await childZone.getByRole('tab', { name: 'first', exact: true }).count(), 1);
     assert.equal((await leadInfo()).pid, originalLead.pid, 'Reopening the lead attaches to the original process');
@@ -1966,17 +2020,17 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await desktop.close();
     desktop = undefined;
     await writeFile(release, 'finish');
-    const delivered = async () => {
+    const waitForLeadReply = async (answer) => {
       const deadline = Date.now() + 5000;
       while (Date.now() < deadline) {
         const entries = await readFile(history, 'utf8');
-        if (entries.includes('Parent handled the final report')) return;
+        if (entries.includes(answer)) return;
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       const screen = await hc('read', child.address, '--lines', '30');
-      throw new Error(`The parent did not process the final report while Electron was closed. Child: ${screen}\nParent: ${await hc('read', child.parent, '--lines', '30')}`);
+      throw new Error(`Missing lead reply: ${answer}. Child: ${screen}\nParent: ${await hc('read', child.parent, '--lines', '30')}`);
     };
-    await delivered();
+    await waitForLeadReply('Parent handled the final report');
     desktop = await launch();
     const reopened = await desktop.firstWindow();
     await reopened.getByRole('tab', { name: /^First task/, selected: true }).waitFor();
@@ -2006,6 +2060,35 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await reopenedCard.getByText('Agent idle', { exact: true }).first().waitFor();
     assert.equal(await reopenedCard.getByText('Turn complete', { exact: true }).count(), 0);
     await reopenedTask.click();
+    const workerInput = reopened.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true }).locator('[data-terminal-input]');
+    const parentTrigger = splitWorkerTab.locator('..').getByRole('button', { name: 'Parent agent', exact: true });
+    const forwardingToggle = reopened.getByRole('dialog', { name: 'Parent agent' }).getByRole('button', { name: 'Forward manual exchanges' });
+    const crossedOut = parentTrigger.locator('svg[data-slot="parent-agent-off"]');
+    const askWorker = async (text) => {
+      await splitWorkerTab.click();
+      await workerInput.focus();
+      await reopened.keyboard.insertText(text);
+      await reopened.keyboard.press('Enter');
+    };
+    await parentTrigger.click();
+    await reopened.getByRole('button', { name: 'Forward manual exchanges', pressed: true }).waitFor();
+    await forwardingToggle.click();
+    await crossedOut.waitFor();
+    await reopened.getByRole('button', { name: 'Forward manual exchanges', pressed: false }).waitFor();
+    await reopened.keyboard.press('Escape');
+    await askWorker('What did you see in the paused check?');
+    await reopened.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true }).locator('.xterm-rows').getByText(/The paused check found two missing labels/).last().waitFor();
+    await parentTrigger.click();
+    await forwardingToggle.click();
+    await crossedOut.waitFor({ state: 'detached' });
+    await reopened.keyboard.press('Escape');
+    await askWorker('What did you see in the manual check?');
+    await waitForLeadReply('Parent handled the manual exchange');
+    const updatedEntries = (await readFile(history, 'utf8')).trim().split('\n').map(JSON.parse);
+    const exchanges = updatedEntries.filter(({ customType }) => customType === 'workspace-delegation-manual-turn');
+    assert.equal(exchanges.length, 1, 'Assignments and paused turns are not forwarded as manual exchanges');
+    assert.deepEqual(exchanges[0].details, { id: child.id, terminal: child.address });
+    assert.match(exchanges[0].content, /User in subagent terminal:\nWhat did you see in the manual check\?\n\nSubagent reply:\nThe manual check found one missing label\./);
     const workerTabId = await splitWorkerTab.getAttribute('id');
     const workerEnd = splitWorkerTab.locator('..').getByRole('button', { name: 'End session' });
     await workerEnd.waitFor();
@@ -2101,13 +2184,17 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
   }
 });
 
-test('MCP Apps open in the existing right zone and preserve independent views, consent and teardown', { timeout: 45_000, skip: !hcBinary || !piBinary || !adapterSource }, async () => {
+test('MCP Apps open for Pi and detached subagents; attached subagents also get previews, Browser, history and drafts', { timeout: 60_000, skip: !hcBinary || !piBinary || !adapterSource }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-mcp-apps-'));
   const root = path.join(scratch, 'workspace');
   const piHome = path.join(scratch, 'pi-home');
   const wrapper = path.join(scratch, 'pi-fixture');
   const browser = path.join(scratch, 'fixture-browser');
   const launchLog = path.join(scratch, 'browser-launched');
+  const releaseChild = path.join(scratch, 'release-child');
+  const workerTools = path.join(scratch, 'worker-tools.json');
+  const workerSite = createHttpServer((_request, response) => response.writeHead(200, { 'content-type': 'text/html' })
+    .end('<title>Worker Browser fixture</title><h1>Worker opened this page</h1>'));
   const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
   for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'MCP_UI_VIEWER']) delete env[key];
   for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
@@ -2116,22 +2203,80 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
   let desktop;
   let coreStarted = false;
   try {
+    await new Promise((resolve, reject) => workerSite.listen(0, '127.0.0.1', resolve).once('error', reject));
+    const workerUrl = `http://127.0.0.1:${workerSite.address().port}`;
     await Promise.all([createFixture(root), mkdir(piHome), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
-    await writeFile(path.join(piHome, 'settings.json'), JSON.stringify({ packages: [adapterSource], extensions: ['-builtin:mcp'] }));
+    await writeFile(path.join(piHome, 'settings.json'), JSON.stringify({ packages: [adapterSource], extensions: ['-builtin:mcp'], compaction: { keepRecentTokens: 0 } }));
     await writeFile(path.join(piHome, 'mcp-adapter.json'), JSON.stringify({ mcpServers: { charts: {
       command: process.execPath, args: [path.join(__dirname, 'fixtures', 'mcp-app-server.mjs')],
     } } }));
     const fixture = path.join(scratch, 'fixture.ts');
-    await writeFile(fixture, `export default function (pi) {
-      pi.registerCommand('fixture-chart', { handler: async (label, ctx) => {
-        const request = { version: 1, server: 'charts', tool: 'chart', args: { label } };
-        pi.events.emit('pi-mcp-adapter:runtime-tool-call:v1', request);
-        const outcome = await request.result;
-        ctx.ui.notify(outcome?.ok ? JSON.stringify(outcome.result.content.map(block => block.text)).replace(/http:\\/\\/[^ ]+/g, '[local URL]') : String(outcome?.error ?? 'Adapter unavailable'));
-      } });
-    }`);
+    await writeFile(fixture, `
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      export default function (pi) {
+        pi.registerCommand('fixture-question', { handler: async (state) => {
+          writeFileSync(${JSON.stringify(workerTools)}, JSON.stringify(pi.getAllTools().map(({ name }) => name)));
+          pi.events.emit('rpiv:ask-user:blocked', { toolCallId: 'worker-fixture-question', active: state === 'open' });
+        } });
+        async function chart(label) {
+          const request = { version: 1, server: 'charts', tool: label === 'Slow' ? 'slow_chart' : 'chart', args: { label } };
+          pi.events.emit('pi-mcp-adapter:runtime-tool-call:v1', request);
+          return await request.result;
+        }
+        pi.registerCommand('fixture-chart', { handler: async (label, ctx) => {
+          const outcome = await chart(label);
+          ctx.ui.notify(outcome?.ok ? JSON.stringify(outcome.result.content.map(block => block.text)).replace(/http:\\/\\/[^ ]+/g, '[local URL]') : String(outcome?.error ?? 'Adapter unavailable'));
+        } });
+        pi.registerTool({ name: 'fixture_chart', label: 'Fixture chart', description: 'Open a chart', parameters: { type: 'object' },
+          async execute() {
+            const outcome = await chart('Worker');
+            return { content: [{ type: 'text', text: outcome?.ok ? 'Chart tool completed' : String(outcome?.error ?? 'Adapter unavailable') }] };
+          } });
+        pi.on('session_before_compact', ({ preparation }) => ({ compaction: {
+          summary: 'Worker compaction fixture', firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: preparation.tokensBefore,
+        } }));
+        pi.on('agent_start', () => process.stdout.write('\\x1b]7501;state=working\\x07'));
+        pi.on('agent_settled', () => process.stdout.write('\\x1b]7501;state=done\\x07'));
+        const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        pi.registerProvider('fixture', {
+          baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-mcp-app',
+          models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 }],
+          streamSimple(model, context) {
+            const stream = createAssistantMessageEventStream();
+            const finish = (content, stopReason) => {
+              const message = { role: 'assistant', content: [content], stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
+                usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { ...cost, total: 0 } } };
+              stream.push({ type: 'start', partial: { ...message, content: [] } });
+              if (stopReason === 'toolUse') stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: content, partial: message });
+              else stream.push({ type: 'text_end', contentIndex: 0, content: content.text, partial: message });
+              stream.push({ type: 'done', reason: stopReason, message });
+              stream.end(message);
+            };
+            const child = Boolean(process.env.WORKSPACE_DELEGATION_ID);
+            const user = JSON.stringify(context.messages.findLast(({ role }) => role === 'user')?.content ?? '');
+            if (child && user.includes('Open worker browser')) {
+              const id = 'worker-browser';
+              if (context.messages.some(({ toolCallId }) => toolCallId === id)) finish({ type: 'text', text: 'The browser tool returned' }, 'stop');
+              else finish({ type: 'toolCall', id, name: 'workspace_browser', arguments: { action: 'open', url: ${JSON.stringify(workerUrl)} } }, 'toolUse');
+              return stream;
+            }
+            const call = child ? 'child-chart' : 'delegate-chart';
+            if (context.messages.some(({ toolCallId }) => toolCallId === call)) finish({ type: 'text', text: 'Chart ready' }, 'stop');
+            else if (!child) finish({ type: 'toolCall', id: call, name: 'workspace_delegate', arguments: { mode: 'spawn', name: 'Chart worker', task: 'Open the fixture chart' } }, 'toolUse');
+            else {
+              const timer = setInterval(() => {
+                if (!existsSync(${JSON.stringify(releaseChild)})) return;
+                clearInterval(timer);
+                finish({ type: 'toolCall', id: call, name: 'fixture_chart', arguments: {} }, 'toolUse');
+              }, 25);
+            }
+            return stream;
+          },
+        });
+      }`);
     await writeFile(browser, `#!/bin/sh\ntouch ${quote(launchLog)}\n`, { mode: 0o700 });
-    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(piHome)} BROWSER=${quote(browser)}\nexec ${quote(piBinary)} --offline --no-approve --no-skills --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(piHome)} BROWSER=${quote(browser)}\nexec ${quote(piBinary)} --offline --no-approve --model fixture/offline-test --no-skills --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
     const core = await hc('server', 'start', '--json');
     coreStarted = true;
     assert.equal(core.live, 0);
@@ -2167,6 +2312,10 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
     const appFrame = (index) => host(index).frameLocator('#mcp-app').frameLocator('#mcp-app');
     const first = appFrame(0);
     await first.getByText('Result Alpha', { exact: true }).waitFor();
+    await host(0).getByText('Tool result received', { exact: true }).waitFor();
+    await host(0).getByRole('button', { name: 'Back to Pi' }).click();
+    await page.waitForFunction(() => document.activeElement?.matches('[data-terminal-input]'));
+    assert.equal(await input.evaluate((el) => document.activeElement === el), true);
     assert.equal(await first.locator('body').evaluate(() => typeof window.workspace), 'undefined');
     await first.getByRole('textbox', { name: 'Local state' }).fill('keep Alpha state');
     await first.locator('html[data-host-theme="dark"]').waitFor({ state: 'attached' });
@@ -2186,6 +2335,8 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
     const second = appFrame(1);
     // Beta does not return until its own app has called the details tool.
     await second.getByText('Waiting for data', { exact: true }).waitFor();
+    await host(1).getByText('Waiting for tool result…', { exact: true }).waitFor();
+    assert.equal(await host(1).getByRole('button', { name: 'Back to Pi' }).count(), 0);
     await second.getByRole('button', { name: 'Load details' }).click();
     await host(1).getByRole('button', { name: 'Allow', exact: true }).waitFor();
     assert.equal(await second.getByText('Details loaded', { exact: true }).count(), 0);
@@ -2198,6 +2349,29 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
     await Promise.all([teardownMessage('acknowledged', 'Beta'), module.getByRole('button', { name: /^Close MCP App 2:/ }).click()]);
     await secondChoice.waitFor({ state: 'detached' });
     assert.equal(await first.getByRole('textbox', { name: 'Local state' }).inputValue(), 'keep Alpha state');
+
+    await chart('Slow');
+    const slowChoice = module.getByRole('tab', { name: '2. charts · slow_chart', exact: true });
+    await slowChoice.click();
+    const slowHost = module.frameLocator('iframe[title="charts · slow_chart"]');
+    const slowApp = slowHost.frameLocator('#mcp-app').frameLocator('#mcp-app');
+    await slowHost.getByRole('button', { name: 'Back to Pi' }).waitFor();
+    await slowHost.getByText('MCP App not ready', { exact: true }).waitFor({ timeout: 10_000 });
+    await slowHost.getByText('The app did not initialize in time.', { exact: false }).waitFor();
+    await slowApp.locator('body').evaluate(() => window.startFixtureApp());
+    await slowApp.getByText('Result Slow', { exact: true }).waitFor();
+    await slowHost.getByText('Tool result received', { exact: true }).waitFor();
+    assert.equal(await slowHost.getByText('The app did not initialize in time.', { exact: false }).isVisible(), false);
+    await module.getByRole('button', { name: /^Close MCP App 2:/ }).click();
+    await slowChoice.waitFor({ state: 'detached' });
+
+    await chart('Error');
+    await secondChoice.click();
+    await host(1).getByText('Tool failed — see Pi for details', { exact: true }).waitFor();
+    await host(1).getByRole('button', { name: 'Back to Pi' }).waitFor();
+    await module.getByRole('button', { name: /^Close MCP App 2:/ }).click();
+    await secondChoice.waitFor({ state: 'detached' });
+
     await chart('Gamma');
     await secondChoice.click();
     await appFrame(1).getByText('Result Gamma', { exact: true }).waitFor();
@@ -2207,12 +2381,81 @@ test('MCP Apps open in the existing right zone and preserve independent views, c
     ]);
     await module.waitFor({ state: 'detached' });
     assert.equal(await briefing.count(), 1);
+
+    await input.focus();
+    await page.keyboard.insertText('Delegate a fixture chart');
+    await page.keyboard.press('Enter');
+    const child = zones.first().getByRole('tab', { name: 'Chart worker', exact: true });
+    await child.waitFor();
+    assert.equal(await child.getAttribute('aria-selected'), 'false');
+    await selectDetachMenuItem(desktop, child, { pi: 'either' });
+    await input.focus();
+    await writeFile(releaseChild, 'open');
+    const childApp = right.getByRole('tab', { name: 'MCP Apps · Chart worker', exact: true });
+    await childApp.waitFor();
+    await module.waitFor();
+    await appFrame(0).getByText('Result Worker', { exact: true }).waitFor();
+    assert.equal(await child.count(), 0);
+    assert.equal(await input.evaluate((el) => document.activeElement === el), true);
+    const foreignTaskApps = await page.evaluate((root) => window.workspace.getSubagentMcpApps(root, 'second'), await realpath(root));
+    assert.deepEqual(foreignTaskApps, []);
+    await host(0).getByRole('button', { name: 'Back to Pi' }).click();
+    await child.waitFor();
+    assert.equal(await child.getAttribute('aria-selected'), 'true');
+    await Promise.all([teardownMessage('acknowledged', 'Worker'), module.getByRole('button', { name: /^Close MCP App 1:/ }).click()]);
+    await childApp.waitFor({ state: 'detached' });
     await assert.rejects(readFile(launchLog), { code: 'ENOENT' });
+
+    const worker = zones.first().getByRole('tabpanel');
+    const workerInput = worker.locator('[data-terminal-input]');
+    const workerRows = worker.locator('.xterm-rows');
+    await workerRows.getByText('Chart ready', { exact: true }).waitFor();
+    await clickTerminalLink(page, worker, '[ Open in Workspace ]');
+    const preview = right.getByRole('article', { name: 'Pi response' });
+    await preview.getByText('Chart ready', { exact: true }).waitFor();
+    const previewTab = right.getByRole('tab', { name: 'Pi response', exact: true });
+    await previewTab.waitFor();
+
+    async function workerCommand(text) {
+      await workerInput.focus();
+      await page.keyboard.insertText(text);
+      await page.keyboard.press('Enter');
+    }
+    await workerCommand('Open worker browser');
+    await right.getByRole('tab', { name: 'Worker Browser fixture', exact: true }).waitFor();
+    await right.getByRole('button', { name: 'Stop sharing' }).waitFor();
+    await workerRows.getByText('The browser tool returned', { exact: true }).waitFor();
+    await workerCommand('/compact');
+    const historyButton = zones.first().getByRole('button', { name: 'Open full conversation history' });
+    await historyButton.waitFor();
+    await historyButton.click();
+    await right.getByRole('region', { name: 'Pi conversation history' }).getByText('Chart ready', { exact: true }).waitFor();
+
+    await workerCommand('/fixture-question open');
+    const question = child.getByText('Question awaiting an answer', { exact: true });
+    await question.waitFor();
+    const toolNames = JSON.parse(await readFile(workerTools, 'utf8'));
+    for (const name of ['workspace_browser', 'workspace_notify', 'app_restart']) assert.ok(toolNames.includes(name), `${name} is missing from the worker`);
+    assert.ok(!toolNames.includes('workspace_delegate'), 'Workers cannot start another delegation');
+    await workerCommand('/fixture-question close');
+    await question.waitFor({ state: 'detached' });
+
+    await previewTab.click();
+    await preview.getByText('Chart ready', { exact: true }).click();
+    await right.getByRole('button', { name: 'Add selection to Pi draft' }).click();
+    await page.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^Chart worker/ }).click();
+    await workerRows.getByText(/\[Text note\]/).waitFor();
+    assert.equal(await workerInput.evaluate((el) => document.activeElement === el), true);
+    const notifications = await desktop.evaluate(() => globalThis.deliveredNotifications);
+    assert.ok(notifications.some(({ title }) => title === 'Chart worker finished its turn'));
   } finally {
     try { await desktop?.close(); }
     finally {
       try { if (coreStarted) await hc('server', 'stop', '--json'); }
-      finally { await rm(scratch, { recursive: true, force: true }); }
+      finally {
+        await new Promise(resolve => workerSite.close(resolve));
+        await rm(scratch, { recursive: true, force: true });
+      }
     }
   }
 });
@@ -2286,7 +2529,7 @@ test('Pi alerts surface by level and return to the exact live or detached termin
       const show = Notification.prototype.show;
       Notification.prototype.show = function () {
         show.call(this);
-        if (this.title !== 'Pi finished its turn') globalThis.nativeAlerts.push(this);
+        if (!this.title.endsWith(' finished its turn')) globalThis.nativeAlerts.push(this);
       };
     }, root);
     const page = await desktop.firstWindow();
@@ -3008,6 +3251,19 @@ test('the Pi history module shows pre-compaction turns, quotes into Pi and can e
     await page.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^Source Pi/ }).click();
     await preview.getByText(/^Selection added to Source Pi/).waitFor();
     await page.waitForFunction((element) => document.activeElement === element, await input.elementHandle());
+    const nativePasteAllowed = await input.evaluate((element) => {
+      const key = { key: 'v', code: 'KeyV', metaKey: true, bubbles: true, cancelable: true };
+      const allowed = element.dispatchEvent(new KeyboardEvent('keydown', key));
+      if (allowed) {
+        // Model the browser's paste event without touching the system clipboard.
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', '\nClipboard first line\nClipboard second line\n');
+        element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      }
+      element.dispatchEvent(new KeyboardEvent('keyup', key));
+      return allowed;
+    });
+    assert.equal(nativePasteAllowed, true, 'xterm must not cancel Cmd+V while Pi is using Kitty keyboard mode');
     await page.keyboard.insertText('Shift Enter first line');
     await page.keyboard.press('Shift+Enter');
     await page.keyboard.insertText('Shift Enter second line');
@@ -3015,6 +3271,7 @@ test('the Pi history module shows pre-compaction turns, quotes into Pi and can e
     await rows.getByText('History draft recorded 1', { exact: false }).waitFor();
     const editorText = await readFile(draft, 'utf8');
     assert.match(editorText, /\[Text note\][\s\S]*workspace:\/\/pi\/response\/history-fixture\/11111114[\s\S]*Pi answer before compaction/);
+    assert.match(editorText, /Clipboard first line\nClipboard second line/, 'Paste inserts multiline text into the draft without submitting');
     assert.match(editorText, /Shift Enter first line\nShift Enter second line/, 'Shift+Enter inserts a newline without submitting the draft');
     assert.equal(await desktop.evaluate(() => globalThis.openedHistory), undefined, 'Opening the module does not launch the browser');
     await preview.getByRole('button', { name: 'Export HTML' }).click();
@@ -3417,33 +3674,6 @@ test('new terminals are independent and saved terminals survive Electron restart
     await expectTerminalFocus(inputs.first());
     const focusedBorder = await border(pi);
     const piInput = await inputs.first().elementHandle();
-    async function clickTerminalLink(page, terminal, label, expectedColumn) {
-      const rows = terminal.locator('.xterm-rows');
-      let link;
-      try {
-        // xterm may replace rows on resize; find the link and its coordinates in one read.
-        link = await (await page.waitForFunction(({ rows, label, expectedColumn }) => {
-          const row = [...rows.children].findLast((node) => node.textContent.replaceAll('\u00a0', ' ').includes(label));
-          if (!row) return false;
-          const column = row.textContent.replaceAll('\u00a0', ' ').indexOf(label);
-          if (expectedColumn !== undefined && column !== expectedColumn) throw new Error(`Expected column ${expectedColumn}, got ${column}: ${row.textContent}`);
-          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-          for (let text; (text = walker.nextNode());) {
-            const start = text.textContent.replaceAll('\u00a0', ' ').indexOf(label);
-            if (start < 0) continue;
-            const range = document.createRange();
-            range.setStart(text, start);
-            range.setEnd(text, start + label.length);
-            const { x, y, width, height } = range.getBoundingClientRect();
-            if (width && height) return { x: x + width / 2, y: y + height / 2 };
-          }
-          return false;
-        }, { rows: await rows.elementHandle(), label, expectedColumn }, { timeout: 4000 })).jsonValue();
-      } catch (error) { throw new Error(`Terminal link ${label} is missing: ${await rows.innerText()}`, { cause: error }); }
-      await page.mouse.move(link.x, link.y);
-      await terminal.locator('.xterm-cursor-pointer').waitFor({ timeout: 3000 });
-      await page.mouse.click(link.x, link.y);
-    }
     async function openPiPreview(page, terminal, heading = 'Old answer before installation') {
       await clickTerminalLink(page, terminal, '[ Open in Workspace ]', 1);
       const preview = page.getByRole('article', { name: 'Pi response' });
@@ -3487,6 +3717,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     await page.getByRole('button', { name: 'Close tab: Retired child', exact: true }).click();
     await page.getByRole('tab', { name: /^First task/ }).click();
     await zones.filter({ has: historyPreview }).getByRole('button', { name: 'Close Pi response' }).click();
+    assert.equal(await zones.count(), 1, 'Closing the only preview removes the zone created for it');
     assert.equal(await piInput.evaluate((node) => node.isConnected), true, 'Previewing history must preserve the Pi view');
     assert.deepEqual((await readHistory()).filter((entry) => entry.type !== 'thinking_level_change'), oldSession,
       'Opening a historical reply must not add entries or change the original messages');
@@ -3572,7 +3803,8 @@ test('new terminals are independent and saved terminals survive Electron restart
     assert.equal(await piInput.evaluate((node) => node.isConnected), true);
     assert.equal((await activePi()).pid, before.pid, 'Moving and switching terminal tabs must not replace Pi');
     await pi.getByRole('button', { name: 'Split top and bottom' }).click();
-    await zones.nth(1).getByRole('button', { name: 'Open Pi terminal' }).click();
+    const otherPiZone = zones.nth(1);
+    await otherPiZone.getByRole('button', { name: 'Open Pi terminal' }).click();
     const otherPi = pi.last();
     await otherPi.getByRole('button', { name: 'End session' }).waitFor();
     const pair = await terminalsFor(wrapper);
@@ -3592,7 +3824,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     await taskTab.getByText('Agent working', { exact: true }).waitFor();
     await taskTab.getByText('Agent error', { exact: true }).waitFor();
     assert.equal(await firstAgentTab.getByText('Agent error', { exact: true }).count(), 0);
-    assert.equal(await shellTab.locator('.agent-marker').count(), 0);
+    assert.equal(await shellTab.locator('[data-signal]').count(), 0);
     await writeFile(stimulus, `working - - ${second.pid}`);
     await secondAgentTab.getByText('Agent working', { exact: true }).waitFor();
     assert.equal(await taskTab.getByText('Agent working', { exact: true }).count(), 1, 'The task tab shows each state once');
@@ -3610,7 +3842,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     assert.deepEqual((await terminalsFor(wrapper)).map(({ pid }) => pid).sort(), pair.map(({ pid }) => pid).sort());
     page.once('dialog', (dialog) => dialog.accept());
     await otherPi.getByRole('button', { name: 'End session' }).click();
-    await zones.nth(2).waitFor({ state: 'detached' });
+    await otherPiZone.getByRole('button', { name: 'Close zone' }).click();
     assert.equal(await pi.count(), 1);
     assert.equal((await activePi()).pid, before.pid);
 
@@ -3628,8 +3860,8 @@ test('new terminals are independent and saved terminals survive Electron restart
     await selectDetachMenuItem(desktop, detachedShellTab, { pi: false, open: () => detachedShellTab.press('Shift+F10') });
     assert.equal(await retainedShell.evaluate((node) => node.isConnected), true, 'Closing a maximized zone restores its sibling');
     assert.equal((await terminalsFor('/bin/sh')).length, 2, 'Closing the view must not stop its process');
-    await shell.getByRole('button', { name: 'Split top and bottom' }).click();
-    await zones.last().getByRole('button', { name: 'Open Shell' }).click();
+    const otherShellZone = zones.last();
+    await otherShellZone.getByRole('button', { name: 'Open Shell' }).click();
     await otherShell.getByRole('button', { name: 'End session' }).waitFor();
     const freshShells = await terminalsFor('/bin/sh');
     assert.equal(new Set(freshShells.map(({ pid }) => pid)).size, 3, 'Open Shell must not reattach the closed shell');
@@ -3642,8 +3874,9 @@ test('new terminals are independent and saved terminals survive Electron restart
     page.once('dialog', (dialog) => dialog.accept());
     await otherShell.getByRole('button', { name: 'End session' }).click();
     await shellOutput.waitFor();
-    assert.equal(await zones.count(), 2, 'Ending the last terminal in a maximized zone restores its siblings');
+    assert.equal(await zones.count(), 3, 'Ending the last terminal in a maximized manual zone restores its siblings and keeps the empty zone');
     assert.equal(await shell.count(), 1);
+    await otherShellZone.getByRole('button', { name: 'Close zone' }).click();
     await hc('kill', detachedShell.address);
     await shellOutput.waitFor();
     await dashboard.click();
@@ -3664,7 +3897,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     if (process.platform === 'darwin') assert.equal(delivered[0].sound, 'Glass');
     assert.ok(await taskCard.evaluate(card => [...card.querySelectorAll('span')].every(span => span.getBoundingClientRect().right <= card.getBoundingClientRect().right + 1)), 'Activity must fit inside the card');
     await taskCard.click();
-    await taskTab.locator('.agent-question-icon').waitFor();
+    await taskTab.locator('[data-signal="agent-question"]').waitFor();
     assert.equal(await taskTab.getByText('Agent idle', { exact: true }).count(), 0, 'A pending question takes precedence over idle on the task tab');
     const visiblePiTab = pi.getByRole('tab', { name: 'first', exact: true });
     await visiblePiTab.getByText('Agent idle', { exact: true }).waitFor();
@@ -3708,22 +3941,24 @@ test('new terminals are independent and saved terminals survive Electron restart
     await detachedEntry.getByText(`${before.address} · ${detachedPi.status.state}`, { exact: true }).waitFor();
     if (process.platform !== 'win32') await detachedEntry.getByText(/\d+ (MiB|GiB)/).waitFor();
     await reopened.keyboard.press('Escape');
-    const dock = reopened.getByRole('button', { name: 'Open Inbox', exact: true });
+    const dock = reopened.getByRole('button', { name: 'Pin Inbox', exact: true });
     await dock.click();
     const inbox = reopened.getByRole('region', { name: 'Inbox', exact: true });
     const piCase = inbox.getByRole('listitem').filter({ hasText: 'Pi needs an answer' });
     await piCase.waitFor();
     assert.match(await dock.getAttribute('title'), /1 case needs attention/);
+    await piCase.hover();
     await piCase.getByRole('button', { name: 'Open in Pi' }).click();
     await reopenedScreens.getByRole('tab', { name: /^First task/, selected: true }).waitFor();
     await sessionMonitor.getByText('Pi: 1 attached · 0 detached', { exact: true }).waitFor();
     assert.equal((await activePi()).pid, before.pid, 'Opening the case attaches the existing Pi process');
-    await dock.click();
     await piCase.waitFor();
     const [pendingCase] = (await reopened.evaluate(root => window.workspace.getInbox(root), await realpath(root))).items;
     assert.equal(pendingCase.disposition.kind, 'active', 'Opening Pi does not clear the question');
+    await piCase.hover();
     await piCase.getByRole('button', { name: 'Done', exact: true }).click();
     await piCase.waitFor({ state: 'hidden' });
+    await reopenedScreens.getByRole('tab', { name: 'The Workspace', exact: true }).click();
     await reopened.getByRole('tab', { name: 'Tasks', exact: true }).click();
     await writeFile(stimulus, 'working - -');
     await restoredCard.getByText('Agent working', { exact: true }).waitFor();
@@ -3735,8 +3970,8 @@ test('new terminals are independent and saved terminals survive Electron restart
     restoredCard = reopened.getByRole('button', { name: /^First task/ });
     await restoredCard.getByText('Turn complete', { exact: true }).waitFor();
     assert.equal(await restoredCard.getByText('Question awaiting an answer', { exact: true }).isVisible(), true);
-    const reloadDock = reopened.getByRole('button', { name: 'Open Inbox', exact: true });
-    await reloadDock.click();
+    const reloadDock = reopened.getByRole('button', { name: 'Pin Inbox', exact: true, pressed: true });
+    await reloadDock.waitFor();
     const reloadInbox = reopened.getByRole('region', { name: 'Inbox', exact: true });
     await reloadInbox.getByRole('radio', { name: /^Done/ }).click();
     await reloadInbox.getByRole('heading', { name: 'Pi needs an answer' }).waitFor();
@@ -3747,6 +3982,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     await reloadInbox.getByRole('heading', { name: 'Pi needs an answer' }).waitFor();
     await writeFile(stimulus, '- close new');
     await reloadInbox.getByRole('heading', { name: 'Pi needs an answer' }).waitFor({ state: 'hidden' });
+    await reloadDock.click();
     await reopened.getByRole('tab', { name: 'Tasks', exact: true }).click();
     await restoredCard.getByText('Question awaiting an answer', { exact: true }).waitFor({ state: 'detached' });
     await restoredCard.click();
@@ -3767,6 +4003,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     reopened.once('dialog', (dialog) => dialog.accept());
     await restoredShell.getByRole('button', { name: 'End session' }).click();
     await restoredShell.waitFor({ state: 'detached' });
+    await restoredZones.getByRole('button', { name: 'Close zone' }).click();
     assert.deepEqual(await terminalsFor('/bin/sh'), []);
     await reopened.getByRole('tab', { name: /^First task/ }).getByText('Agent idle', { exact: true }).waitFor();
     const recoveredPreview = await openPiPreview(reopened, restoredPi);

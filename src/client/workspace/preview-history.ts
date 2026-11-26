@@ -10,7 +10,7 @@ export type PreviewHistory = { recent: PreviewEntry[]; image?: ImagePreview; res
 export const isPreviewModule = (value: unknown): value is ImagePreview['kind'] | ResponsePreview['kind'] => value === 'image-preview' || value === 'pi-response';
 export const previewKey = (entry: PreviewEntry) => entry.kind === 'image-preview' ? entry.id : entry.kind === 'pi-response' ? entry.href : `file:${entry.path}`;
 
-type FilePreviews = Record<string, string>;
+export type FilePreviews = Record<string, string>;
 export type PreviewLayout<Module> = ZoneLayoutState<Module | PreviewEntry['kind']> & { filePreviews: FilePreviews };
 
 export function readFilePreviews<Module>(tree: ZoneTree<Module>, stored: unknown): FilePreviews {

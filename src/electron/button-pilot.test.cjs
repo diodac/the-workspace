@@ -37,7 +37,8 @@ async function openPilot(t) {
     if (!open.enabled) throw new Error('Open Workspace menu did not become enabled.');
     open.click({}, BrowserWindow.getAllWindows()[0], {});
   }, root);
-  await page.getByRole('button', { name: 'Open Inbox', exact: true }).click();
+  await page.getByRole('button', { name: 'Add module', exact: true }).click();
+  await page.getByRole('button', { name: 'Show Inbox', exact: true }).click();
   const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
   const footer = page.getByRole('contentinfo', { name: 'Application status' });
   return { desktop, page, inbox, footer, add: button(inbox, 'Add'), addPanel: dialog(page, 'Add case') };
@@ -57,6 +58,13 @@ async function expectButton(locator, variant, size, height) {
     tag: element.tagName, variant: element.dataset.variant, size: element.dataset.size,
     height: element.getBoundingClientRect().height,
   })), { tag: 'BUTTON', variant, size, height });
+}
+
+async function expectIconButton(locator, variant) {
+  await expectButton(locator, variant, 'icon-xs', 24);
+  assert.deepEqual(await locator.evaluate(element => ({
+    width: element.getBoundingClientRect().width, text: element.textContent.trim(), icons: element.querySelectorAll('svg').length,
+  })), { width: 24, text: '', icons: 1 });
 }
 
 test('Inbox Button pilot preserves keyboard activation, selection, and focus', { timeout: 30_000 }, async t => {
@@ -84,7 +92,8 @@ test('Inbox Button pilot preserves keyboard activation, selection, and focus', {
 
   const row = caseRow(inbox, 'Keyboard fixture');
   const edit = button(row, 'Edit');
-  await expectButton(edit, 'compact-outline', 'compact', 32);
+  await expectButton(edit, 'compact-outline', 'xs', 24);
+  await expectIconButton(button(row, 'Snooze: Keyboard fixture'), 'compact-outline');
   await edit.focus();
   await page.keyboard.press('Enter');
   const editPanel = dialog(page, 'Edit case');
@@ -94,13 +103,14 @@ test('Inbox Button pilot preserves keyboard activation, selection, and focus', {
   await expectFocus(edit);
 
   const done = button(row, 'Done');
-  await expectButton(done, 'inbox-done', 'compact', 32);
+  await expectIconButton(done, 'inbox-done');
   await done.press('Enter');
   await row.waitFor({ state: 'hidden' });
   const filter = inbox.getByRole('radiogroup', { name: 'Inbox status' }).getByRole('radio', { name: /^Done/ });
   await filter.press('Space');
   await row.waitFor();
   assert.equal(await filter.getAttribute('aria-checked'), 'true');
+  await expectButton(button(row, 'Reopen'), 'compact-outline', 'xs', 24);
   await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('link');
   await row.waitFor({ state: 'hidden' });
   await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('manual');
@@ -174,6 +184,7 @@ test('Preserve the Inbox palette in both themes and widths', { timeout: 30_000 }
   const row = caseRow(inbox, 'Review onboarding checklist');
   await row.waitFor();
   const open = button(row, 'Open link');
+  await expectButton(open, 'inbox-open', 'xs', 24);
   const done = button(row, 'Done');
   const save = button(addPanel, 'Save');
   const repositories = button(footer, 'Repositories');
@@ -194,7 +205,19 @@ test('Preserve the Inbox palette in both themes and widths', { timeout: 30_000 }
       await row.getByRole('heading').hover();
       await expectColors(add, ...palette.primary);
       await expectColors(open, ...palette.open);
-      await capture('inbox', row.getByRole('group'));
+      const actions = row.getByRole('group');
+      const [footerColor, cardColor] = await actions.evaluate(footer => {
+        const canvas = document.createElement('canvas').getContext('2d');
+        return [footer, footer.closest('[data-slot="card"]')].map(element => {
+          canvas.clearRect(0, 0, 1, 1);
+          canvas.fillStyle = getComputedStyle(element).backgroundColor;
+          canvas.fillRect(0, 0, 1, 1);
+          return [...canvas.getImageData(0, 0, 1, 1).data];
+        });
+      });
+      assert.equal(footerColor[3], 255, 'The footer covers the next card without transparency');
+      assert.notDeepEqual(footerColor, cardColor, 'The footer is tinted relative to the card');
+      await capture('inbox', actions);
       await open.hover();
       await expectColors(open, palette.openHover, ...palette.open.slice(1));
       await capture('open-hover', row.getByRole('group'));

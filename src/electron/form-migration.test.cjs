@@ -123,12 +123,16 @@ test('Task Inbox forms preserve keyboard interaction and checked/unchecked submi
   const move = button(unlinked, 'Move to end');
   assert.equal(await move.getAttribute('data-slot'), 'button');
   await move.press('Enter');
-  await inbox.getByRole('status').filter({ hasText: 'Moved to the end of the queue.' }).waitFor();
+  await inbox.getByRole('listitem').last().getByRole('heading', { name: 'Unlinked case', exact: true }).waitFor();
+  assert.equal(await inbox.getByRole('status').count(), 0);
   await button(linked, 'Done').press('Enter');
   await linked.waitFor({ state: 'hidden' });
-  await button(inbox, 'Undo').press('Space');
+  const undo = button(inbox, 'Undo');
+  await undo.waitFor();
+  assert.equal(await inbox.getByRole('status').count(), 0);
+  await undo.press('Space');
   await linked.waitFor();
-  await button(inbox, 'Dismiss Inbox message').press('Enter');
+  await undo.waitFor({ state: 'detached' });
   assert.equal(await inbox.getByRole('status').count(), 0);
 });
 

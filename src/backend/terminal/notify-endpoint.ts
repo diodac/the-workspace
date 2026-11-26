@@ -6,8 +6,6 @@ import { join } from 'node:path';
 import { readAlertInput, type AlertInput } from '../../shared/pi-alerts';
 import { isTerminalKey } from '../../shared/desktop-api';
 
-export const piNotifyLabel = 'workspace-app-notify-token';
-
 export const notifyLocator = (profile: string) => join(profile, 'workspace-notify.json');
 
 export async function startNotifyEndpoint(locator: string, report: (token: string, input: AlertInput) => Promise<void>) {

@@ -1,6 +1,6 @@
 import { installGitViewer, viewerOrigin } from './git-viewer';
 import { webUrl } from '../shared/web-url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, shell } from 'electron';
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
 import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
@@ -237,7 +237,7 @@ app.whenReady().then(async () => {
     decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
   });
   server = createServer(undefined, { profile, terminalProfileId, readJiraCredentials: jira.readCredentials,
-    jiraRequest: (input, init) => net.fetch(input, init), ...piExtensions });
+    jiraRequest: (input, init) => net.fetch(input, init), piExtensions });
   const alertEndpoint = await server.startNotifyEndpoint().catch((error: unknown) => {
     console.error('Could not enable workspace_notify:', error);
     return undefined;
@@ -433,6 +433,13 @@ app.whenReady().then(async () => {
     if (!activeRoot || root !== activeRoot || typeof taskId !== 'string') throw new Error('Invalid task or workspace selection.');
     return server.listSubagents(activeRoot, taskId);
   });
+  ipcMain.handle(channels.subagentForwarding, (event, root: unknown, taskId: unknown, subagentId: unknown, enabled: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTerminalKey(subagentId) || (enabled !== undefined && typeof enabled !== 'boolean')) {
+      throw new Error('Invalid subagent forwarding request.');
+    }
+    return server.subagentForwarding(activeRoot, taskId, subagentId, enabled);
+  });
   ipcMain.handle(channels.browserCommand, (event, scope: unknown, command: unknown) => {
     const owner = requireApplicationWindow(event);
     return browser.command(owner, ...readBrowserRequest(activeRoot, scope, command));
@@ -496,6 +503,16 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     if (!isMcpAppId(id)) throw new Error('Invalid MCP App.');
     return server.closePiMcpApp(attachmentId(attachment), id);
+  });
+  ipcMain.handle(channels.getSubagentMcpApps, (event, root: unknown, taskId: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string') throw new Error('Invalid task or workspace selection.');
+    return server.getSubagentMcpApps(activeRoot, taskId);
+  });
+  ipcMain.handle(channels.closeSubagentMcpApp, (event, root: unknown, taskId: unknown, subagentId: unknown, id: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTerminalKey(subagentId) || !isMcpAppId(id)) throw new Error('Invalid subagent MCP App.');
+    return server.closeSubagentMcpApp(activeRoot, taskId, subagentId, id);
   });
   for (const [channel, deliver] of [[channels.insertPiDraft, server.insertPiDraft], [channels.appendPiDraft, server.appendPiDraft]] as const) {
     ipcMain.handle(channel, (event, root: unknown, taskId: unknown, text: unknown, target: unknown) => {
@@ -634,9 +651,9 @@ app.whenReady().then(async () => {
     });
     notification.show();
   });
-  server.onTurnCompleted(({ root, taskId }) => {
+  server.onTurnCompleted(({ root, taskId, subagentName }) => {
     if (activeRoot !== root || !Notification.isSupported()) return;
-    const notification = new Notification({ title: 'Pi finished its turn', body: taskId, silent: false, ...(process.platform === 'darwin' ? { sound: 'Glass' } : {}) });
+    const notification = new Notification({ title: `${subagentName ?? 'Pi'} finished its turn`, body: taskId, silent: false, ...(process.platform === 'darwin' ? { sound: 'Glass' } : {}) });
     notifications.add(notification);
     notification.on('click', () => {
       if (window && !window.isDestroyed()) { window.show(); window.focus(); }
@@ -657,12 +674,15 @@ app.whenReady().then(async () => {
       window.webContents.send(channels.subagentsChanged);
     }
   });
+  const refreshInboxAfterResume = () => server.refreshInbox();
+  powerMonitor.on('resume', refreshInboxAfterResume);
   app.on('will-quit', (event) => {
     if (tabWrites > 0) {
       event.preventDefault();
       void tabs.flush().then(() => app.quit());
       return;
     }
+    powerMonitor.removeListener('resume', refreshInboxAfterResume);
     stopAppRestart?.();
     alertEndpoint?.close();
     for (const directory of historyExports) {

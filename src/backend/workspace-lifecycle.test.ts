@@ -70,7 +70,7 @@ test('only the active workspace observes sessions, without ending them during a 
     },
     async readTask(root) { return { ...task, directory: taskPath(root), markdown: '' }; },
     async updateTags() { return []; },
-  }, { profile, terminalProvider: provider, delegationExtension: 'fixture' });
+  }, { profile, terminalProvider: provider, piExtensions: { directory: profile, extensions: [{ file: 'fixture.ts', feature: 'delegation' }] } });
   try {
     await Promise.all([a, b].map((root) => mkdir(taskPath(root), { recursive: true })));
     assert.deepEqual(await server.listTasks(a), { root: a, tasks: [task] });

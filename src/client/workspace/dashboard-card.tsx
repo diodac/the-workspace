@@ -3,7 +3,8 @@ import type { ComponentProps } from 'react';
 import type { SessionActivity, TaskSummary } from '../../shared/desktop-api';
 import { Button } from '../ui/shadcn/button';
 import { Card } from '../ui/shadcn/card';
-import { AgentIndicators } from './agent-indicators';
+import { SignalIndicators } from '../ui/signal-indicators';
+import { agentSignals } from './agent-activity';
 import { TaskTags } from './task-tags';
 
 type Props = {
@@ -30,7 +31,7 @@ export function DashboardCard({task, rules, agents, pinned, togglePin, open}: Pr
         <span className="block px-4 pt-4 pb-2 pr-12 text-sm font-semibold [overflow-wrap:anywhere]">{task.title || task.id}</span>
         {!!task.tags.length && <span className="flex w-full min-w-0 flex-wrap gap-2 px-4 pt-1 pb-3"><TaskTags tags={task.tags} rules={rules} /></span>}
         {reported && <span className="mt-auto flex w-full min-w-0 items-center gap-2 rounded-b-xl border-t border-border bg-muted/30 px-4 py-3">
-          <AgentIndicators activities={[reported.activity]} />
+          <SignalIndicators signals={agentSignals(reported.activity)} />
           <span className="text-xs font-medium">Pi <code className="rounded bg-muted px-1.5 py-0.5" title="Herdr terminal ID">{reported.address}</code> <span className="font-normal text-muted-foreground">· {reported.activity.state === 'exited' ? 'Session ended' : reported.activity.state === 'unknown' ? 'Session unconfirmed' : 'Live session'}</span></span>
         </span>}
       </Button>

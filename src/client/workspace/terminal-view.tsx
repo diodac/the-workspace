@@ -119,6 +119,9 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     currentTerminal.current = terminal;
     const fit = new FitAddon();
     terminal.loadAddon(fit);
+    // Keep Cmd+V native: Kitty would encode it as input and cancel the paste.
+    terminal.attachCustomKeyEventHandler((event) => !(event.metaKey && !event.ctrlKey && !event.altKey
+      && !event.shiftKey && event.key.toLowerCase() === 'v'));
     terminal.open(element);
     terminal.textarea?.setAttribute('data-terminal-input', '');
     const screen = terminal.element?.querySelector<HTMLElement>('.xterm-screen');

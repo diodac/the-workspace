@@ -12,7 +12,8 @@ import { watchActiveTasks } from './task-watcher';
 import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
 import { createTerminalSessions } from './terminal/sessions';
-import { appendPiDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse } from './terminal/pi-channel';
+import { appendPiDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse, subagentForwarding } from './terminal/pi-channel';
+import { hasPiFeature, type PiLaunchProfile } from './terminal/pi-launch';
 import { exportPiHistory, readPiHistory } from './terminal/pi-history';
 import type { PiHistory, PiHistoryRef } from '../shared/pi-history';
 import { herdrProvider } from './terminal/herdr-provider';
@@ -55,12 +56,15 @@ type Commands = {
   'pi.read-history': { request: PiHistoryRef; response: PiHistory };
   'pi.append-history-draft': { request: PiHistoryRef & { text: string }; response: void };
   'pi.close-mcp-app': { request: { attachment: string; id: string }; response: void };
+  'pi.subagent-mcp-apps': { request: { root: string; taskId: string }; response: { subagentId: string; apps: Awaited<ReturnType<typeof readPiViewState>>['apps'] | null }[] };
+  'pi.close-subagent-mcp-app': { request: { root: string; taskId: string; subagentId: string; id: string }; response: void };
+  'pi.subagent-forwarding': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: boolean };
   'pi.insert-draft': { request: { root: string; taskId: string; text: string; target?: PiTarget }; response: void };
   'pi.append-draft': Commands['pi.insert-draft'];
 };
 
-export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; questionExtension?: string; previewExtension?: string; delegationExtension?: string; browserExtension?: string; notifyExtension?: string; terminalProvider?: TerminalProvider } = {}) {
-  type CompletedTurn = { root: string; taskId: string };
+export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider } = {}) {
+  type CompletedTurn = { root: string; taskId: string; subagentName?: string };
   type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
   const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'jira.updated': JiraSyncUpdate }>();
   let sync: ReturnType<typeof createRepositorySync> | undefined;
@@ -99,16 +103,16 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     const { directory: _directory, ...detail } = await workspace.readTask(root, id);
     return detail;
   });
-  const notify = options.notifyExtension && options.profile && process.platform !== 'win32'
-    ? { extension: options.notifyExtension, locator: notifyLocator(options.profile) } : undefined;
-  const terminal = createTerminalSessions(options.terminalProvider ?? herdrProvider, workspace, options.profile ?? 'standalone', { questions: options.questionExtension, preview: options.previewExtension, delegation: options.delegationExtension, browser: options.browserExtension, notify }, (root) => {
+  const notify = options.profile && process.platform !== 'win32' && hasPiFeature(options.piExtensions, 'notify')
+    ? notifyLocator(options.profile) : undefined;
+  const terminal = createTerminalSessions(options.terminalProvider ?? herdrProvider, workspace, options.profile ?? 'standalone', options.piExtensions, (root) => {
     if (active?.root === root) active.inbox.reconcile('pi', active.inboxPi(terminal.getInboxActivity(root)));
     void bus.publish('agent.activity-changed', root).catch((error: unknown) => console.error('Could not deliver agent activity:', error));
-  }, (root, taskId) => {
-    void bus.publish('agent.turn-completed', { root, taskId }).catch((error: unknown) => console.error('Could not deliver completed turn:', error));
+  }, (root, taskId, subagentName) => {
+    void bus.publish('agent.turn-completed', { root, taskId, subagentName }).catch((error: unknown) => console.error('Could not deliver completed turn:', error));
   }, (root) => {
     void bus.publish('agent.subagents-changed', root).catch((error: unknown) => console.error('Could not deliver subagent activity:', error));
-  }, options.terminalProfileId);
+  }, options.terminalProfileId, notify);
   bus.register('workspace.list-tasks', async (root) => {
     const catalog = await workspace.listTasks(root);
     return { root: catalog.root, tasks: catalog.tasks.map(({ directory: _directory, ...task }) => task) };
@@ -147,6 +151,18 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   bus.register('pi.read-history', ({ attachment, sessionId }) => readPiHistory(terminal.piChannelForAttachment(attachment), sessionId));
   bus.register('pi.append-history-draft', ({ attachment, sessionId, text }) => appendPiHistoryDraft(terminal.piChannelForAttachment(attachment), sessionId, text));
   bus.register('pi.close-mcp-app', ({ attachment, id }) => closePiMcpApp(terminal.piChannelForAttachment(attachment), id));
+  bus.register('pi.subagent-mcp-apps', ({ root, taskId }) => Promise.all(terminal.subagentMcpChannels(root, taskId).map(async ({ subagentId, channel }) => ({
+    subagentId, apps: await readPiViewState(channel).then(({ apps }) => apps, () => null),
+  }))));
+  bus.register('pi.close-subagent-mcp-app', async ({ root, taskId, subagentId, id }) => {
+    const source = terminal.subagentMcpChannels(root, taskId).find((child) => child.subagentId === subagentId);
+    if (source) await closePiMcpApp(source.channel, id);
+  });
+  bus.register('pi.subagent-forwarding', async ({ root, taskId, subagentId, enabled }) => {
+    const channel = await terminal.findPiChannel(root, taskId, { kind: 'subagent', id: subagentId });
+    if (active?.root !== root) throw new Error('The active workspace changed.');
+    return subagentForwarding(channel, enabled);
+  });
   bus.register('pi.insert-draft', async ({ root, taskId, text, target }) => insertPiDraft(await terminal.findPiChannel(root, taskId, target), text));
   bus.register('pi.append-draft', async ({ root, taskId, text, target }) => appendPiDraft(await terminal.findPiChannel(root, taskId, target), text));
 
@@ -215,8 +231,9 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       terminal.startObserving(root);
     },
     deactivateWorkspace,
-    startNotifyEndpoint: async () => notify && await startNotifyEndpoint(notify.locator, reportAlert),
+    startNotifyEndpoint: async () => notify ? startNotifyEndpoint(notify, reportAlert) : undefined,
     getInbox: (root: string) => bus.execute('inbox.get', root),
+    refreshInbox: () => active?.inbox.refresh(),
     addInboxItem: (root: string, input: unknown) => bus.execute('inbox.add', { root, input }),
     editInboxItem: (root: string, input: unknown) => bus.execute('inbox.edit', { root, input }),
     changeInbox: (root: string, input: unknown) => bus.execute('inbox.change', { root, input }),
@@ -248,6 +265,8 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     readPiHistory: (ref: PiHistoryRef) => bus.execute('pi.read-history', ref),
     appendPiHistoryDraft: (ref: PiHistoryRef, text: string) => bus.execute('pi.append-history-draft', { ...ref, text }),
     closePiMcpApp: (attachment: string, id: string) => bus.execute('pi.close-mcp-app', { attachment, id }),
+    getSubagentMcpApps: (root: string, taskId: string) => bus.execute('pi.subagent-mcp-apps', { root, taskId }),
+    closeSubagentMcpApp: (root: string, taskId: string, subagentId: string, id: string) => bus.execute('pi.close-subagent-mcp-app', { root, taskId, subagentId, id }),
     insertPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.insert-draft', { root, taskId, text, target }),
     appendPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.append-draft', { root, taskId, text, target }),
     getBackendStatus: () => bus.execute('backend.status', undefined),
@@ -267,6 +286,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     updateTag: (root: string, id: string, action: 'add' | 'remove', tag: string) => bus.execute('workspace.update-tag', { root, id, action, tag }),
     readTask: (root: string, id: string) => bus.execute('workspace.read-task', { root, id }),
     listSubagents: terminal.listSubagents,
+    subagentForwarding: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-forwarding', { root, taskId, subagentId, enabled }),
     onSubagentsChanged: (listener: (root: string) => void) => bus.subscribe('agent.subagents-changed', listener),
     getAgentActivity: terminal.getActivity,
     getAgentProcesses: terminal.getAgentProcesses,

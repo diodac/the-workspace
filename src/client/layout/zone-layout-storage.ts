@@ -30,7 +30,8 @@ export function decodeZoneTree<Module>(value: unknown, isId: (id: unknown) => id
         moduleIds.add(id);
         modules.push({ id, value, ...(isScreenTitle(title) ? { title } : {}) });
       }
-      return { kind: 'zone', id, modules, activeId: modules.find((module) => module.id === node.activeId)?.id ?? modules[0]?.id };
+      return { kind: 'zone', id, modules, activeId: modules.find((module) => module.id === node.activeId)?.id ?? modules[0]?.id,
+        ...(node.keepWhenEmpty === true ? { keepWhenEmpty: true } : {}) };
     }
   }
   return decode(value, 0);
@@ -44,9 +45,9 @@ export function persistedZoneLayout<Module>({ tree, maximizedZone }: ZoneLayoutS
       return first && second ? { ...node, first, second } : first ?? second;
     }
     const modules = node.modules.filter(({ value }) => keep(value));
-    if (!modules.length && node.modules.length) return null;
+    if (!modules.length && node.modules.length && !node.keepWhenEmpty) return null;
     return { ...node, modules, activeId: modules.find(({ id }) => id === node.activeId)?.id ?? modules[0]?.id };
   }
   const saved = filter(tree) ?? createZone<Module>(tree.id);
-  return { tree: saved, maximizedZone: maximizedZone && findZone(saved, ({ id }) => id === maximizedZone)?.id };
+  return { tree: saved, maximizedZone: maximizedZone && findZone(saved, ({ id, modules }) => id === maximizedZone && modules.length > 0)?.id };
 }

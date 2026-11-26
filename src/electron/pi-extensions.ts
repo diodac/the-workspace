@@ -7,24 +7,38 @@ import previewAsset from '../backend/terminal/pi-response-preview.ts?asset';
 import delegationAsset from '../backend/terminal/pi-delegation.ts?asset';
 import browserAsset from '../backend/terminal/pi-browser.ts?asset';
 import notifyAsset from '../backend/terminal/pi-notify.ts?asset';
+import launchAsset from '../backend/terminal/pi-launch.ts?asset';
+import { piProfileFile, type PiExtensionSpec, type PiLaunchProfile } from '../backend/terminal/pi-launch';
 
-export async function installPiExtensions(profile: string) {
+// One registry for installation and both launch roles. Use leadOnly for a lead-only extension.
+const registry: (PiExtensionSpec & { asset: string })[] = [
+  { file: 'workspace-question-status.ts', asset: questionAsset },
+  { file: 'workspace-response-preview.ts', asset: previewAsset, feature: 'preview' },
+  // Both sides need the report protocol. The extension only exposes its tool to leads.
+  { file: 'workspace-delegation.ts', asset: delegationAsset, feature: 'delegation' },
+  { file: 'workspace-browser.ts', asset: browserAsset, feature: 'browser', taskOnly: true },
+  { file: 'workspace-notify.ts', asset: notifyAsset, feature: 'notify' },
+];
+
+export async function installPiExtensions(profile: string): Promise<PiLaunchProfile> {
   const directory = join(profile, 'pi-extensions');
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const questionExtension = join(directory, 'workspace-question-status.ts');
-  const previewExtension = join(directory, 'workspace-response-preview.ts');
-
-  const delegationExtension = join(directory, 'workspace-delegation.ts');
-  const browserExtension = join(directory, 'workspace-browser.ts');
-  const notifyExtension = join(directory, 'workspace-notify.ts');
   // Pi keeps its original -e paths for /reload even while new app builds replace bundled assets.
-  await install(restartAsset, join(directory, 'pi-app-restart.ts'));
-  await Promise.all([install(questionAsset, questionExtension), install(previewAsset, previewExtension), install(delegationAsset, delegationExtension), install(browserAsset, browserExtension), install(notifyAsset, notifyExtension)]);
-  return { questionExtension, previewExtension, delegationExtension, browserExtension, notifyExtension };
+  await Promise.all([
+    installAsset(restartAsset, join(directory, 'pi-app-restart.ts')),
+    installAsset(launchAsset, join(directory, 'pi-launch.ts')),
+  ]);
+  await Promise.all(registry.map(({ file, asset }) => installAsset(asset, join(directory, file))));
+  const extensions = registry.map(({ asset: _asset, ...spec }) => spec);
+  await installContents(Buffer.from(JSON.stringify(extensions)), join(directory, piProfileFile));
+  return { directory, extensions };
 }
 
-async function install(asset: string, path: string): Promise<void> {
-  const source = await readFile(asset);
+async function installAsset(asset: string, path: string): Promise<void> {
+  await installContents(await readFile(asset), path);
+}
+
+async function installContents(source: Buffer, path: string): Promise<void> {
   const existing = await readFile(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });

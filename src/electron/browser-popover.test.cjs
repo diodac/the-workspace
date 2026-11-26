@@ -145,6 +145,17 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
     for (const [size, width] of [['narrow', 664], ['wide', 1324]]) {
       await window.evaluate((view, width) => view.setContentSize(width, 650), width);
       await page.waitForFunction(width => innerWidth === width, width);
+      const beforePeek = await surfaceBounds(surface);
+      await waitForNativeSurface(native, true, beforePeek);
+      await page.mouse.move(2, beforePeek.y + 8);
+      const sidebar = page.getByRole('complementary', { name: 'Workspace Inbox' });
+      await sidebar.waitFor();
+      assert.deepEqual(await surfaceBounds(surface), beforePeek);
+      if (size === 'narrow') await waitForNativeSurface(native, false);
+      else await waitForNativeSurface(native, true, beforePeek);
+      await page.mouse.move(width - 10, beforePeek.y + 8);
+      await sidebar.waitFor({ state: 'hidden' });
+      await waitForNativeSurface(native, true, beforePeek);
       for (const theme of ['light', 'dark']) {
         await clickAppMenu(desktop, `theme-${theme}`);
         await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);

@@ -30,7 +30,7 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
       onToggleMaximize: (id: string) => setLayout((current) => ({ ...current, maximizedZone: current.maximizedZone === id ? undefined : id })),
       onSplit: (id: string, direction: SplitDirection, placement: SplitPlacement) => {
         const newId = crypto.randomUUID();
-        setTree((current) => splitZone(current, id, direction, newId, placement));
+        setTree((current) => splitZone(current, id, direction, newId, { placement, keepWhenEmpty: true }));
       },
       onResize: (id: string, ratio: number) => setTree((current) => resizeSplit(current, id, ratio)),
       onCloseZone: (id: string) => setTree((current) => closeZone(current, id) ?? createZone(id)),
@@ -39,14 +39,14 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
       onRenameModule: (moduleId: string, title?: string) => setTree((current) => renameModule(current, moduleId, title)),
       onMoveModule: (sourceId: string, moduleId: string, destinationId: string) => setTree((current) => moveModule(current, sourceId, moduleId, destinationId)),
     },
-    showPreview: (sourceModuleId: string, value: Module, automatic = false, newInstanceId?: string) => {
+    showPreview: (sourceModuleId: string | undefined, value: Module, automatic = false, newInstanceId?: string) => {
       const previewId = newInstanceId ?? crypto.randomUUID();
       const focusedZone = automatic ? document.activeElement?.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
       setLayout((current) => {
         const zone = newInstanceId ? undefined : findZone(current.tree, ({ modules }) => modules.some((module) => module.value === value));
         const preview = zone?.modules.find((module) => module.value === value);
         if (zone && preview) return automatic ? current : { ...current, maximizedZone: undefined, tree: activateModule(current.tree, zone.id, preview.id) };
-        const source = findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === sourceModuleId));
+        const source = findZone(current.tree, ({ modules }) => sourceModuleId === undefined || modules.some(({ id }) => id === sourceModuleId));
         if (!source) return current;
         const { tree } = current;
         const rightZone = tree.kind === 'split' && tree.direction === 'side-by-side' && tree.first === source && tree.second.kind === 'zone'

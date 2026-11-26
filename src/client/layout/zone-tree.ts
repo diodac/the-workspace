@@ -2,7 +2,7 @@ export type SplitDirection = 'side-by-side' | 'top-and-bottom';
 export type SplitPlacement = 'before' | 'after';
 
 export type ZoneModule<Module> = { id: string; value: Module; title?: string };
-export type Zone<Module> = { kind: 'zone'; id: string; modules: ZoneModule<Module>[]; activeId: string | undefined };
+export type Zone<Module> = { kind: 'zone'; id: string; modules: ZoneModule<Module>[]; activeId: string | undefined; keepWhenEmpty?: true };
 export type ZoneTree<Module> =
   | Zone<Module>
   | { kind: 'split'; id: string; direction: SplitDirection; ratio: number; first: ZoneTree<Module>; second: ZoneTree<Module> };
@@ -53,7 +53,7 @@ export function closeModule<Module>(tree: ZoneTree<Module>, zoneId: string, modu
   if (!zone) return tree;
   const next = removeModule(zone, moduleId);
   if (next === zone) return tree;
-  if (!next.modules.length) return closeZone(tree, zoneId) ?? next;
+  if (!next.modules.length && !next.keepWhenEmpty) return closeZone(tree, zoneId) ?? next;
   return updateZones(tree, (entry) => entry === zone ? next : entry);
 }
 
@@ -93,14 +93,15 @@ export function addModule<Module>(tree: ZoneTree<Module>, zoneId: string, module
 }
 
 export function splitZone<Module>(tree: ZoneTree<Module>, id: string, direction: SplitDirection, newZoneId: string,
-  placement: SplitPlacement = 'after'): ZoneTree<Module> {
+  options: { placement?: SplitPlacement; keepWhenEmpty?: true } = {}): ZoneTree<Module> {
   if (tree.kind === 'zone') {
     if (tree.id !== id) return tree;
-    const newZone = createZone<Module>(newZoneId);
+    const { placement, keepWhenEmpty } = options;
+    const newZone = { ...createZone<Module>(newZoneId), ...(keepWhenEmpty && { keepWhenEmpty }) };
     const [first, second] = placement === 'before' ? [newZone, tree] : [tree, newZone];
     return { kind: 'split', id: newZoneId, direction, ratio: 0.5, first, second };
   }
-  const first = splitZone(tree.first, id, direction, newZoneId, placement);
-  const second = splitZone(tree.second, id, direction, newZoneId, placement);
+  const first = splitZone(tree.first, id, direction, newZoneId, options);
+  const second = splitZone(tree.second, id, direction, newZoneId, options);
   return first === tree.first && second === tree.second ? tree : { ...tree, first, second };
 }

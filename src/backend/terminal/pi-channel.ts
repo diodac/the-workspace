@@ -1,34 +1,19 @@
-import { lstat, mkdtemp, rmdir } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { createConnection } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { isPiLinkId, type PiResponseRef } from '../../shared/workspace-links';
 import { readMcpApps } from '../../shared/mcp-app';
 
-// Keep the label and socket naming compatible with running sessions.
-export const piChannelLabel = 'workspace-pi-preview';
-const directoryPrefix = 'workspace-pi-';
 const maxTextBytes = 48 * 1024;
 type PiTextCommand = 'insert-draft' | 'append-draft';
-
-export function piSocket(directory: unknown): string | undefined {
-  return typeof directory === 'string' && /^workspace-pi-[a-zA-Z0-9]{6}$/.test(directory) ? join('/tmp', directory, 'pi.sock') : undefined;
-}
-
-export async function allocatePiChannel(): Promise<string | undefined> {
-  if (process.platform === 'win32') return;
-  return (await mkdtemp(join('/tmp', directoryPrefix))).slice('/tmp/'.length);
-}
-
-export async function discardPiChannel(directory: string): Promise<void> {
-  await rmdir(join('/tmp', directory)).catch(() => {});
-}
 
 type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
   | { command: 'list-mcp-apps' } | { command: 'close-mcp-app'; id: string }
   | { command: 'snapshot-history'; sessionId: string; destination: string }
-  | { command: 'append-history-draft'; sessionId: string; text: string };
+  | { command: 'append-history-draft'; sessionId: string; text: string }
+  | { command: 'manual-forwarding'; enabled?: boolean };
 
-type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown; saved?: unknown };
+type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown; saved?: unknown; forwarding?: unknown };
 
 async function request(path: string, input: PiRequest, maxReplyBytes: number, timeout = 2000) {
   const folder = await lstat(dirname(path)).catch(() => null);
@@ -54,6 +39,12 @@ async function request(path: string, input: PiRequest, maxReplyBytes: number, ti
       catch { fail('Invalid response from the Workspace extension in Pi.'); }
     });
   });
+}
+
+export async function subagentForwarding(path: string, enabled?: boolean): Promise<boolean> {
+  const reply = await request(path, { command: 'manual-forwarding', enabled }, 1024);
+  if (typeof reply?.forwarding !== 'boolean') throw new Error('Forwarding controls are unavailable in this session. Start a new subagent to use them.');
+  return reply.forwarding;
 }
 
 export async function readPiViewState(path: string) {

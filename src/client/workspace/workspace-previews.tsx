@@ -4,16 +4,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { formatLocalDateTime } from '../../shared/local-date-time';
 import type { ImageSource } from '../image-source';
 import { activateModule, addModule, findZone } from '../layout/zone-tree';
-import { loadPreviewHistory, previewKey, rememberPreview, savePreview, type PreviewEntry, type PreviewHistory, type PreviewLayout } from './preview-history';
+import { loadPreviewHistory, previewKey, rememberPreview, savePreview, type FilePreviews, type PreviewEntry, type PreviewHistory, type PreviewLayout } from './preview-history';
 
-export function useWorkspacePreviews<Module extends string, Layout extends PreviewLayout<Module>>(
-  key: string, setLayout: (update: (current: Layout) => Layout) => void, showPreview: (sourceId: string, value: 'pi-response' | 'image-preview') => void,
-) {
+function usePreviewHistory<Layout extends { filePreviews: FilePreviews }>(key: string, setLayout: (update: (current: Layout) => Layout) => void) {
   const [history, setHistory] = useState<PreviewHistory>({ recent: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const generation = useRef(0);
-  const imageRequest = useRef(0);
   const lifetime = useRef<AbortSignal | undefined>(undefined);
 
   useEffect(() => {
@@ -38,6 +35,33 @@ export function useWorkspacePreviews<Module extends string, Layout extends Previ
     }, () => { if (!signal?.aborted) setError('Could not save recent previews.'); });
   }
 
+  function selectFile(moduleId: string, path?: string) {
+    setLayout((current) => {
+      if (current.filePreviews[moduleId] === path) return current;
+      const filePreviews = { ...current.filePreviews };
+      if (path) filePreviews[moduleId] = path;
+      else delete filePreviews[moduleId];
+      return { ...current, filePreviews };
+    });
+    if (path) remember({ kind: 'files', path });
+  }
+
+  return { history, loading, error, setError, remember, selectFile, lifetime };
+}
+
+export function useFilePreviews<Layout extends { filePreviews: FilePreviews }>(key: string, setLayout: (update: (current: Layout) => Layout) => void) {
+  const { history, loading, error, selectFile } = usePreviewHistory(key, setLayout);
+  const files = history.recent.filter((entry) => entry.kind === 'files');
+  return { error, selectFile, menu: (moduleId: string) => <RecentPreviews entries={files} loading={loading} kind="files"
+    onOpen={(entry) => { if (entry.kind === 'files') selectFile(moduleId, entry.path); }} /> };
+}
+
+export function useWorkspacePreviews<Module extends string, Layout extends PreviewLayout<Module>>(
+  key: string, setLayout: (update: (current: Layout) => Layout) => void, showPreview: (sourceId: string, value: 'pi-response' | 'image-preview') => void,
+) {
+  const { history, loading, error, setError, remember, selectFile, lifetime } = usePreviewHistory(key, setLayout);
+  const imageRequest = useRef(0);
+
   function openResponse(sourceId: string, { href, markdown }: { href: string; markdown: string }) {
     remember({ kind: 'pi-response', href, markdown });
     showPreview(sourceId, 'pi-response');
@@ -54,17 +78,6 @@ export function useWorkspacePreviews<Module extends string, Layout extends Previ
       remember({ kind: 'image-preview', id, openedAt, blob, width: source.width, height: source.height });
       showPreview(sourceId, 'image-preview');
     }).catch(() => { if (!signal?.aborted && request === imageRequest.current) setError('Could not open this image.'); });
-  }
-
-  function selectFile(moduleId: string, path?: string) {
-    setLayout((current) => {
-      if (current.filePreviews[moduleId] === path) return current;
-      const filePreviews = { ...current.filePreviews };
-      if (path) filePreviews[moduleId] = path;
-      else delete filePreviews[moduleId];
-      return { ...current, filePreviews };
-    });
-    if (path) remember({ kind: 'files', path });
   }
 
   function reopen(sourceId: string, entry: PreviewEntry) {

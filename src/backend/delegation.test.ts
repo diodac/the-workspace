@@ -115,6 +115,101 @@ test('spawn inherits the lead directory or resolves any existing local directory
   }
 });
 
+test('a subagent forwards only submitted terminal text and its completed answers after settlement', async () => {
+  const directory = await mkdtemp('/tmp/ws-manual-test-');
+  const path = join(directory, 'reply');
+  const id = randomUUID();
+  const listener = new Map<string, (event: never, ctx: Context) => void | Promise<void>>();
+  let updateForwarding: ((request: { enabled?: boolean; current?: boolean }) => void) | undefined;
+  const forwarding = (enabled?: boolean) => {
+    const request = { enabled, current: undefined } as { enabled?: boolean; current?: boolean };
+    updateForwarding?.(request);
+    return request.current;
+  };
+  const messages: { type: string; message: { role: string; content: string | { type: string; text: string }[]; stopReason?: string } }[] = [];
+  const received: Record<string, unknown>[] = [];
+  type Context = { mode: string; cwd: string; isIdle(): boolean; sessionManager: { getBranch(): typeof messages }; ui: { getEditorText(): string; notify(message: string): never } };
+  const ctx: Context = {
+    mode: 'tui', cwd: directory, isIdle: () => true, sessionManager: { getBranch: () => messages },
+    ui: { getEditorText: () => '', notify: (message) => assert.fail(message) },
+  };
+  const server = createServer((socket) => {
+    let data = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk) => {
+      data += chunk;
+      if (!data.endsWith('\n')) return;
+      received.push(JSON.parse(data));
+      socket.end('{"ok":true}\n');
+    });
+  });
+  const emit = async (name: string, event: object = {}) => listener.get(name)?.(event as never, ctx);
+  const append = async (message: (typeof messages)[number]['message']) => {
+    messages.push({ type: 'message', message });
+    await emit('message_end', { message });
+  };
+  try {
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const previous = [process.env.WORKSPACE_DELEGATION_ID, process.env.WORKSPACE_DELEGATION_REPLY];
+    process.env.WORKSPACE_DELEGATION_ID = id;
+    process.env.WORKSPACE_DELEGATION_REPLY = path;
+    try {
+      install({
+        on: (name, handler) => { listener.set(name, handler); },
+        events: { on: (_name, handler) => { updateForwarding = handler; } },
+        sendMessage: () => assert.fail(), registerTool: () => assert.fail(),
+      });
+    } finally {
+      for (const [index, key] of ['WORKSPACE_DELEGATION_ID', 'WORKSPACE_DELEGATION_REPLY'].entries()) {
+        if (previous[index] === undefined) delete process.env[key];
+        else process.env[key] = previous[index];
+      }
+    }
+    await emit('session_start', { reason: 'startup' });
+    assert.equal(forwarding(), true);
+    assert.equal(forwarding(false), false);
+    const initial = { role: 'user', content: `[Workspace delegation ${id}]\nDo the initial review.` };
+    await emit('input', { source: 'interactive', text: initial.content });
+    await append(initial);
+    await append(reply('Assignment report'));
+    await emit('agent_settled');
+    assert.deepEqual(received, [{ id, assignmentId: id, state: 'done', text: 'Assignment report' }]);
+    assert.equal(forwarding(true), true);
+    await emit('input', { source: 'interactive', text: 'Do not forward this exchange' });
+    await append({ role: 'user', content: 'Do not forward this exchange' });
+    await append(reply('Private answer'));
+    assert.equal(forwarding(false), false);
+    assert.equal(forwarding(true), true);
+    await emit('agent_settled');
+    assert.equal(received.length, 1, 'Disabling drops any exchange awaiting settlement, even if re-enabled');
+
+    await emit('input', { source: 'extension', text: 'Programmatic input' });
+    await append({ role: 'user', content: 'Programmatic input' });
+    await append(reply('Programmatic answer'));
+    await emit('agent_settled');
+    await emit('input', { source: 'interactive', text: 'Unsent queued input' });
+    await emit('input', { source: 'interactive', text: 'Typed question' });
+    await append({ role: 'user', content: 'Typed question' });
+    await append(reply('Interim text', 'toolUse'));
+    await append({ role: 'toolResult', content: 'Private tool output' });
+    await append(reply('Final reply'));
+    assert.equal(received.length, 1);
+    await emit('agent_settled');
+    assert.deepEqual(received[1], { id, kind: 'workspace-delegation-manual-turn', text: 'User in subagent terminal:\nTyped question\n\nSubagent reply:\nFinal reply' });
+
+    await emit('input', { source: 'interactive', text: 'Interrupted question' });
+    await append({ role: 'user', content: 'Interrupted question' });
+    await append(reply('Partial reply', 'aborted'));
+    await emit('agent_settled', { aborted: true });
+    await emit('agent_settled');
+    assert.equal(received.length, 2, 'Interrupted turns and subsequent settlement do not re-send transcripts');
+  } finally {
+    await emit('session_shutdown');
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('loading the extension outside an app-started Pi does not register a delegation tool', () => {
   const keys = ['WORKSPACE_DELEGATION_ID', 'WORKSPACE_DELEGATION_REPLY', 'WORKSPACE_DELEGATION_TASK', 'WORKSPACE_DELEGATION_PROFILE', 'WORKSPACE_DELEGATION_PI'];
   const saved = keys.map((key) => process.env[key]);

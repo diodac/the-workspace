@@ -26,7 +26,7 @@ async function clickAppMenu(desktop, id) {
   }, id);
 }
 
-async function openFixture(t, { delayTerminalAttach = false } = {}) {
+async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = false } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-pi-popovers-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -74,6 +74,18 @@ async function openFixture(t, { delayTerminalAttach = false } = {}) {
       ipcMain.handle(channel, reply);
     };
     mock('agent:subagents', () => [child]);
+    let activity;
+    mock('agent:activity', () => activity ? [{ ...source, activity }] : []);
+    globalThis.updateFixtureActivity = update => {
+      activity = update;
+      webContents.send('agent:activity-changed');
+    };
+    let forwarding = true;
+    mock('agent:subagent-forwarding', (_event, workspace, taskId, id, enabled) => {
+      if (workspace !== root || taskId !== 'rollout' || id !== childId) throw new Error('Unexpected forwarding target.');
+      if (typeof enabled === 'boolean') forwarding = enabled;
+      return forwarding;
+    });
     mock('pi:alerts', () => snapshot);
     mock('pi:alerts-read', () => {
       snapshot.alerts.forEach(item => { item.unread = false; });
@@ -105,11 +117,16 @@ async function openFixture(t, { delayTerminalAttach = false } = {}) {
   await clickAppMenu(desktop, 'open-workspace');
   const task = page.getByRole('button', { name: /^Rollout review/ });
   await task.waitFor();
-  await page.evaluate(({ root, terminalKey }) => {
+  await page.evaluate(({ root, terminalKey, childId, detachedSubagent }) => {
     const key = `workspace-task-layout:v1:${JSON.stringify([root, 'rollout', false])}`;
-    localStorage.setItem(key, JSON.stringify({ tree: { kind: 'zone', id: crypto.randomUUID(),
-      modules: [{ id: terminalKey, value: 'pi' }], activeId: terminalKey } }));
-  }, { root, terminalKey });
+    const modules = [{ id: terminalKey, value: 'pi' }];
+    if (detachedSubagent) {
+      modules.push({ id: crypto.randomUUID(), value: 'briefing', title: 'Release notes and rollout checklist' },
+        { id: crypto.randomUUID(), value: 'inbox', title: 'All open questions for this rollout' });
+    }
+    localStorage.setItem(key, JSON.stringify({ tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: terminalKey },
+      seenSubagents: detachedSubagent ? [childId] : [] }));
+  }, { root, terminalKey, childId, detachedSubagent });
   await task.click();
   return { desktop, page };
 }
@@ -140,6 +157,46 @@ test('a late Pi attachment does not take focus from an already open popover', { 
     'Connecting Pi must not close the popover or steal its keyboard focus');
 });
 
+test('a detached subagent and overflowed module show the same live signals as their tabs', { timeout: 20_000 }, async t => {
+  const { desktop, page } = await openFixture(t, { detachedSubagent: true });
+  const window = await desktop.browserWindow(page);
+  await window.evaluate(view => view.setContentSize(480, 560));
+  const screenTab = page.getByRole('tab', { name: /^Rollout review/ });
+  const childTab = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
+  const description = 'Agent working, Question awaiting an answer';
+  const working = '[data-signal="agent-working"]';
+  const question = '[data-signal="agent-question"]';
+  await desktop.evaluate(() => globalThis.updateFixtureActivity({ state: 'working', question: true }));
+  await screenTab.locator(working).waitFor();
+  await screenTab.locator(question).waitFor();
+  assert.equal(await childTab.count(), 0);
+
+  await page.getByRole('button', { name: 'Subagents', exact: true }).press('Enter');
+  const subagent = page.getByRole('dialog', { name: 'Subagents' }).getByRole('button', { name: 'Fixture reviewer', exact: true });
+  await subagent.locator(working).waitFor();
+  await subagent.locator(question).waitFor();
+  assert.equal(await subagent.getAttribute('aria-description'), description);
+  assert.equal(await subagent.evaluate(button => {
+    const copy = button.cloneNode(true);
+    copy.querySelectorAll('.sr-only').forEach(label => label.remove());
+    return copy.textContent.trim();
+  }), 'Fixture reviewer');
+  await subagent.press('Enter');
+  await childTab.locator(working).waitFor();
+  await childTab.locator(question).waitFor();
+
+  await page.getByRole('button', { name: /hidden tabs? — show zone tabs/ }).press('Enter');
+  const overflow = page.getByRole('dialog', { name: 'Zone tabs' }).getByRole('button', { name: 'Fixture reviewer', exact: true });
+  await overflow.locator(working).waitFor();
+  await overflow.locator(question).waitFor();
+  assert.equal(await overflow.getAttribute('aria-description'), description);
+  await desktop.evaluate(() => globalThis.updateFixtureActivity({ state: 'idle', question: false }));
+  await overflow.locator('[data-signal="agent-idle"]').waitFor();
+  await childTab.locator('[data-signal="agent-idle"]').waitFor({ state: 'attached' });
+  assert.equal(await overflow.locator(question).count(), 0);
+  assert.equal(await overflow.getAttribute('aria-description'), 'Agent idle');
+});
+
 test('Pi popovers keep keyboard focus, module highlighting, alert actions and source navigation', { timeout: 45_000 }, async t => {
   const { desktop, page } = await openFixture(t);
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -149,7 +206,8 @@ test('Pi popovers keep keyboard focus, module highlighting, alert actions and so
   const referenced = childTab.and(page.locator('[data-referenced]'));
   const trigger = page.getByRole('button', { name: 'Subagents', exact: true });
   const subagents = page.getByRole('dialog', { name: 'Subagents', exact: true });
-  const choice = subagents.getByRole('button', { name: /Fixture reviewer.*working/ });
+  const choice = subagents.getByRole('button', { name: 'Fixture reviewer', exact: true });
+  const working = '[data-signal="agent-working"]';
   const bell = page.getByRole('button', { name: /^Agent alerts/ });
   const alerts = page.getByRole('dialog', { name: 'Agent alerts', exact: true });
   const markAll = alerts.getByRole('button', { name: 'Mark all as read', exact: true });
@@ -179,6 +237,8 @@ test('Pi popovers keep keyboard focus, module highlighting, alert actions and so
       await assertFocus(bell);
       await trigger.press('Enter');
       await assertFocus(choice);
+      await choice.locator(working).waitFor();
+      await childTab.locator(working).waitFor();
       await referenced.waitFor();
       assert.equal(await childTab.getAttribute('aria-selected'), 'false');
       await capture(subagents, `subagents-${suffix}`, width, height);
@@ -193,7 +253,27 @@ test('Pi popovers keep keyboard focus, module highlighting, alert actions and so
   await page.keyboard.press('Enter');
   await subagents.waitFor({ state: 'hidden' });
   await assertFocus(childInput);
-  await page.getByRole('button', { name: 'Go to parent agent', exact: true }).click();
+  const parentTrigger = page.getByRole('button', { name: 'Parent agent', exact: true });
+  const parentDialog = page.getByRole('dialog', { name: 'Parent agent', exact: true });
+  const goToParent = parentDialog.getByRole('button', { name: 'Go to parent agent', exact: true });
+  const forwarding = parentDialog.getByRole('button', { name: 'Forward manual exchanges' });
+  const parentTab = page.getByRole('tab', { name: 'rollout', exact: true });
+  const parentReference = parentTab.and(page.locator('[data-referenced]'));
+  await parentTrigger.press('Enter');
+  await assertFocus(goToParent);
+  await parentReference.waitFor();
+  assert.equal(await parentTab.getAttribute('aria-selected'), 'false');
+  await page.keyboard.press('Tab');
+  await assertFocus(forwarding);
+  await parentReference.waitFor({ state: 'detached' });
+  await parentDialog.getByRole('button', { name: 'Forward manual exchanges', pressed: true }).waitFor();
+  await page.keyboard.press('Space');
+  await parentTrigger.locator('svg[data-slot="parent-agent-off"]').waitFor();
+  assert.equal(await forwarding.getAttribute('aria-pressed'), 'false');
+  await goToParent.hover();
+  await parentReference.waitFor();
+  await goToParent.click();
+  await parentReference.waitFor({ state: 'detached' });
   await assertFocus(parentInput);
 
   await bell.press('Enter');

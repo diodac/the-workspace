@@ -1,4 +1,31 @@
 @layer components {
+  .inbox-sidebar-toggle[aria-pressed='true'] {
+    @apply bg-accent text-accent-foreground ring-1 ring-inset ring-border;
+  }
+  .inbox-sidebar-slot {
+    @apply relative flex min-h-0 shrink-0 flex-col;
+    width: var(--inbox-sidebar-width, min(25rem, 45%));
+  }
+  .inbox-sidebar-slot[data-mode='overlay'] {
+    @apply absolute inset-y-0 left-0 z-30;
+    width: var(--inbox-sidebar-width, min(25rem, 65%));
+    .inbox-sidebar { @apply shadow-xl; }
+  }
+  /* Keep the same pointer target when the edge expands and keep portaled controls usable. */
+  .inbox-sidebar-slot[data-mode='overlay']:not([data-peek], [data-resizing], :has(:focus-visible, [aria-expanded='true'])) {
+    @apply w-1.5;
+    .inbox-sidebar, .inbox-sidebar-divider { @apply hidden; }
+  }
+  .inbox-sidebar { @apply flex min-h-0 flex-1 flex-col border-r border-border bg-background; }
+  .inbox-sidebar .inbox-inner { @apply px-3; }
+  .inbox-sidebar-divider {
+    @apply absolute inset-y-0 right-0 z-20 w-1.5 cursor-col-resize touch-none select-none;
+  }
+  .inbox-sidebar-slot[data-resizing] > .inbox-sidebar-divider,
+  .inbox-sidebar-divider:is(:hover, :focus-visible) {
+    @apply bg-accent outline-none shadow-[inset_-2px_0_var(--ring)];
+  }
+
   .inbox-view {
     @apply min-h-0 flex-1 overflow-y-auto bg-background;
     container-type: inline-size;
@@ -20,17 +47,27 @@
     --inbox-stale-background: light-dark(#fff2d1, #422f12);
     --inbox-stale-foreground: light-dark(#7a5011, #f3d29a);
   }
-  .inbox-edit { @apply mr-auto; }
   @media (hover: hover) {
-    .inbox-edit { @apply pointer-events-none opacity-0; }
-    .inbox-card:is(:hover, :focus-within) .inbox-edit, .inbox-edit[data-state='open'] { @apply pointer-events-auto opacity-100; }
+    .inbox-list { @apply pb-10; }
+    .inbox-card { @apply relative; }
+    .inbox-card-actions {
+      /* Hidden actions stay tabbable; focus reveals the whole footer. */
+      @apply pointer-events-none absolute inset-x-0 top-full -mt-px border shadow-md opacity-0;
+    }
+    .inbox-card:is(:hover, :focus-within, :has(.inbox-card-actions > [data-state='open'])) {
+      --inbox-card-bottom-radius: 0px;
+      .inbox-card-actions { @apply pointer-events-auto z-10 opacity-100; }
+    }
+    .inbox-card:hover .inbox-card-actions { @apply z-20; }
+    @container (width < 340px) {
+      .inbox-list { @apply pb-24; }
+    }
   }
   .inbox-empty { @apply mt-3 border border-border; }
   .inbox-popover.inbox-add-popover { @apply min-w-0 p-3.5; width: min(27.3rem, var(--radix-popover-content-available-width)); }
   .inbox-popover.inbox-snooze-custom { @apply min-w-0 p-3.5; width: min(17rem, var(--radix-popover-content-available-width)); }
   .inbox-form { @apply grid gap-3; }
   .inbox-form-error { @apply text-xs; color: light-dark(#a62929, #ffabab); }
-  .inbox-feedback { @apply mt-3 flex items-center gap-2 rounded-md bg-muted px-3 py-1.5 text-xs; min-height: 2.5rem; }
   .inbox-popover { @apply z-50 min-w-44 rounded-lg border border-border bg-card p-1.5 text-card-foreground shadow-md; }
 
   @container (width < 340px) {

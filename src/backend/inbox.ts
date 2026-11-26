@@ -163,8 +163,11 @@ export function createInbox(root: string, file: ReturnType<typeof inboxFile>, pu
     return item;
   }
 
+  function refresh() { void ready.then(changed, () => {}); }
+
   return {
     close() { closed = true; clearTimeout(timer); },
+    refresh,
     async snapshot() { await ready; checkOpen(); return snapshot(); },
     reconcile(source: string, facts: readonly InboxSourceFact[]) {
       if (closed) return;
@@ -181,7 +184,7 @@ export function createInbox(root: string, file: ReturnType<typeof inboxFile>, pu
       }
       if (next.size === previous.size && [...next].every(([id, item]) => isDeepStrictEqual(item, previous.get(id)))) return;
       sources.set(source, next);
-      void ready.then(changed, () => {});
+      refresh();
     },
     add(input: unknown, verifyTask: (id: string) => Promise<void>) {
       return mutate(async () => {

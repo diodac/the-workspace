@@ -1,8 +1,9 @@
 import * as Popover from '@radix-ui/react-popover';
 import { Check, ChevronDown } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { describeSignals, SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 
-type Tab = { id: string; title: string; triggerId: string };
+type Tab = { id: string; title: string; triggerId: string; signals?: readonly ViewSignal[] };
 
 function revealTab(list: HTMLElement, tab: HTMLElement) {
   const visible = list.getBoundingClientRect();
@@ -67,7 +68,8 @@ export function ZoneTabStrip({ tabs, activeId, onSelect, children }: {
         <Popover.Content aria-label="Zone tabs" align="end" sideOffset={4} collisionPadding={8}
           className="zone-module-picker zone-tab-picker" onOpenAutoFocus={() => { picked.current = false; }}
           onCloseAutoFocus={(event) => { if (picked.current) event.preventDefault(); }}>
-          {tabs.map(({ id, title, triggerId }) => <Popover.Close key={id} title={title} aria-current={id === activeId || undefined}
+          {tabs.map(({ id, title, triggerId, signals }) => <Popover.Close key={id} title={title} aria-label={title}
+            aria-description={describeSignals(signals)} aria-current={id === activeId || undefined}
             className="zone-module-option flex w-full items-center gap-2" onClick={() => {
               picked.current = true;
               const trigger = document.getElementById(triggerId);
@@ -75,6 +77,7 @@ export function ZoneTabStrip({ tabs, activeId, onSelect, children }: {
               if (trigger?.parentElement) revealTab(list.current!, trigger.parentElement);
               onSelect(id);
             }}>
+            <SignalIndicators signals={signals} />
             <span className="truncate">{title}</span>
             {id === activeId && <Check aria-hidden className="ml-auto size-3.5 shrink-0" />}
           </Popover.Close>)}

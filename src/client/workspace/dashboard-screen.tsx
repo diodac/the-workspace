@@ -5,17 +5,25 @@ import { screenTabKey } from '../../shared/screen-tabs';
 import { useZoneLayout, type ZoneLayoutState } from '../layout/use-zone-layout';
 import { ZoneLayout } from '../layout/zone-layout';
 import { decodeZoneTree } from '../layout/zone-layout-storage';
-import { activateModule, addModule, createZone, findZone } from '../layout/zone-tree';
+import { addModule, createZone, findZone } from '../layout/zone-tree';
 import { Button } from '../ui/shadcn/button';
 import { Empty, EmptyContent, EmptyDescription } from '../ui/shadcn/empty';
 import { Input } from '../ui/shadcn/input';
 import { Label } from '../ui/shadcn/label';
 import { DashboardCard } from './dashboard-card';
+import { FileBrowser } from './file-browser';
 import { InboxView } from './inbox';
+import { readFilePreviews, type FilePreviews } from './preview-history';
+import { useFilePreviews } from './workspace-previews';
 
-const choices = [{ value: 'tasks', label: 'Show Tasks' }, { value: 'inbox', label: 'Show Inbox' }] as const;
+const choices = [
+  { value: 'tasks', label: 'Show Tasks' },
+  { value: 'inbox', label: 'Show Inbox' },
+  { value: 'files', label: 'Browse files' },
+] as const;
 type DashboardModule = typeof choices[number]['value'];
-type DashboardLayout = ZoneLayoutState<DashboardModule>;
+type DashboardLayout = ZoneLayoutState<DashboardModule> & { filePreviews: FilePreviews };
+const titles: Record<DashboardModule, string> = { tasks: 'Tasks', inbox: 'Inbox', files: 'Files' };
 const isDashboardModule = (value: unknown): value is DashboardModule => choices.some((choice) => choice.value === value);
 const layoutKey = (root: string) => `workspace-dashboard-layout:v1:${root}`;
 const pinsKey = (root: string) => `workspace-pins:${root}`;
@@ -24,12 +32,12 @@ function restoreLayout(key: string): DashboardLayout {
   try {
     const raw = localStorage.getItem(key);
     if (raw && raw.length <= 256 * 1024) {
-      const { tree: saved, maximizedZone } = JSON.parse(raw);
+      const { tree: saved, maximizedZone, filePreviews } = JSON.parse(raw);
       const tree = decodeZoneTree(saved, isTerminalKey, isDashboardModule);
-      if (tree) return { tree, maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
+      if (tree) return { tree, filePreviews: readFilePreviews(tree, filePreviews), maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
     }
   } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
-  return { tree: createZone(crypto.randomUUID(), { id: crypto.randomUUID(), value: 'tasks' }) };
+  return { tree: createZone(crypto.randomUUID(), { id: crypto.randomUUID(), value: 'tasks' }), filePreviews: {} };
 }
 
 function readPins(root: string): string[] {
@@ -83,34 +91,21 @@ function TasksModule({ root, tasks, rules, activity, openTask, pinned, togglePin
   </div>;
 }
 
-export function DashboardScreen({ active, inboxRequest, ...catalog }: TaskCatalogProps & { active: boolean; inboxRequest: number }) {
+export function DashboardScreen({ active, ...catalog }: TaskCatalogProps & { active: boolean }) {
   const { root, tasks } = catalog;
   const host = useRef<HTMLDivElement>(null);
   const key = layoutKey(root);
   const [layout, setLayout] = useState(() => restoreLayout(key));
   const [saveFailed, setSaveFailed] = useState(false);
   const { controls, setTree } = useZoneLayout<DashboardModule, DashboardLayout>(setLayout);
+  const previews = useFilePreviews(key, setLayout);
   const [pins, setPins] = useState(() => readPins(root));
   const pinned = useMemo(() => new Set(pins), [pins]);
   const activeTasks = useMemo(() => tasks.filter(task => !task.archived), [tasks]);
-  const lastInboxRequest = useRef(0);
-  useLayoutEffect(() => {
-    if (!active || lastInboxRequest.current === inboxRequest) return;
-    lastInboxRequest.current = inboxRequest;
-    const newId = crypto.randomUUID();
-    setLayout(current => {
-      const existing = findZone(current.tree, zone => zone.modules.some(module => module.value === 'inbox'));
-      const zone = existing ?? findZone(current.tree, ({ id }) => id === current.maximizedZone) ?? findZone(current.tree, () => true);
-      if (!zone) return current;
-      const module = existing?.modules.find(({ value }) => value === 'inbox');
-      return { tree: module ? activateModule(current.tree, zone.id, module.id) : addModule(current.tree, zone.id, { id: newId, value: 'inbox' }),
-        maximizedZone: current.maximizedZone === zone.id ? zone.id : undefined };
-    });
-  }, [active, inboxRequest]);
 
   useLayoutEffect(() => {
     try {
-      localStorage.setItem(key, JSON.stringify(layout));
+      localStorage.setItem(key, JSON.stringify({ ...layout, filePreviews: readFilePreviews(layout.tree, layout.filePreviews) }));
       setSaveFailed(false);
     } catch { setSaveFailed(true); }
   }, [key, layout]);
@@ -143,9 +138,10 @@ export function DashboardScreen({ active, inboxRequest, ...catalog }: TaskCatalo
 
   return <div ref={host} className="flex min-h-0 flex-1 flex-col">
     {saveFailed && <p role="status" className="px-2 text-xs text-muted-foreground">Could not save this screen layout.</p>}
+    {previews.error && <p role="status" className="px-2 text-xs text-muted-foreground">{previews.error}</p>}
     <ZoneLayout tree={layout.tree} maximizedZone={layout.maximizedZone} {...controls} moduleChoices={choices} onAddModule={add}
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
-      moduleTitle={module => module === 'inbox' ? 'Inbox' : 'Tasks'}
+      moduleTitle={module => titles[module]}
       renderTabIcon={({ value }) => value === 'inbox' ? <Inbox size={14} className="inbox-tab-icon" /> : null}
       renderEmpty={(id) => <Empty className="items-start justify-start gap-0 p-4">
         <EmptyContent className="max-w-full flex-row flex-wrap gap-2">
@@ -153,7 +149,12 @@ export function DashboardScreen({ active, inboxRequest, ...catalog }: TaskCatalo
             className="h-auto rounded-md px-2.5 py-1 text-muted-foreground hover:text-accent-foreground" onClick={() => add(id, value)}>{label}</Button>)}
         </EmptyContent>
       </Empty>}
-      renderModule={(module, { moduleId }) => module === 'inbox' ? <InboxView moduleId={moduleId} /> : <TasksModule {...catalog} tasks={activeTasks} pinned={pinned}
-        togglePin={(id) => setPins(current => current.includes(id) ? current.filter(pin => pin !== id) : [...current, id])} />} />
+      renderModule={(module, { moduleId }) => {
+        if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]}
+          onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId)} />;
+        if (module === 'inbox') return <InboxView moduleId={moduleId} />;
+        return <TasksModule {...catalog} tasks={activeTasks} pinned={pinned}
+          togglePin={(id) => setPins(current => current.includes(id) ? current.filter(pin => pin !== id) : [...current, id])} />;
+      }} />
   </div>;
 }

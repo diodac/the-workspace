@@ -1,10 +1,10 @@
-import { Inbox, LayoutDashboard, Plus } from 'lucide-react';
+import { LayoutDashboard, Plus } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { OpenedWorkspace, SessionActivity, WorkspaceCatalog } from '../../shared/desktop-api';
+import type { OpenedWorkspace, WorkspaceCatalog } from '../../shared/desktop-api';
 import { TaskLinkNavigation } from '../task-link-navigation';
 import { useSeenActivity } from './seen-activity';
-import { AgentIndicators, useAgentActivity } from './agent-indicators';
+import { screenAgentSignals, useAgentActivity } from './agent-activity';
 import { JiraToolbar, TagEditor } from './task-metadata';
 import { TaskScreen } from './task-screen';
 import { DashboardScreen } from './dashboard-screen';
@@ -16,31 +16,15 @@ import { GeneralScreen, forgetGeneralLayout } from './general-screen';
 import { Button } from '../ui/shadcn/button';
 import { TabsContent } from '../ui/shadcn/tabs';
 import { TabNameDialog } from '../ui/tab-name-dialog';
-import { TitlebarShortcut } from '../ui/titlebar-shortcut';
 import { usePiAlerts } from './pi-alerts';
 import type { PiSourceNavigation } from './pi-source';
 import type { InboxRef } from '../../shared/inbox';
 import { InboxContext, useInboxSnapshot } from './inbox';
-
-function InboxWithDocuments() {
-  return <svg data-inbox-documents width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M5.5 5 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-2-4" />
-    <path d="M10.5 2.5h6a1.5 1.5 0 0 1 1.5 1.5v6M7.5 12V6a1 1 0 0 1 1-1h5l2 2v5" />
-    <path d="M22 12h-6l-2 3h-4l-2-3H2" />
-  </svg>;
-}
+import { useInboxSidebar } from './inbox-sidebar';
 
 const dashboardId = 'dashboard';
 const dashboardTab = { kind: 'dashboard', id: dashboardId } as const;
 type NameEditor = { kind: 'create' } | Extract<OpenTab, { kind: 'general' }>;
-
-function ScreenActivityIndicators({ agents }: { agents?: readonly SessionActivity[] }) {
-  if (!agents?.length) return null;
-  const activities = agents.map(({ activity }) => activity);
-  const live = activities.filter(({ state }) => state !== 'exited');
-  return <AgentIndicators activities={live.length ? live : activities} hideRedundantIdle />;
-}
 
 export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshCatalog }: {
   catalog: OpenedWorkspace | null;
@@ -77,7 +61,6 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
 
   const navigation = useRef(0);
   const [piDestination, setPiDestination] = useState<PiSourceNavigation>();
-  const [inboxRequest, setInboxRequest] = useState(0);
   // Keep the navigation context stable when the catalog changes, so Markdown views keep their state.
   const currentTasks = useRef(tasks);
   useLayoutEffect(() => { currentTasks.current = tasks; }, [tasks]);
@@ -98,6 +81,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   const root = catalog?.root;
   const inboxState = useInboxSnapshot(root);
   const needsAttention = inboxState.snapshot?.items.filter(item => item.disposition.kind === 'active').length ?? 0;
+  const inboxSidebar = useInboxSidebar(root, needsAttention);
   const openLinkedTask = useCallback(async (id: string, signal?: AbortSignal) => {
     const request = ++navigation.current;
     const cancelled = () => signal?.aborted || request !== navigation.current;
@@ -157,11 +141,6 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     openTask(task.id);
   }
 
-  function openInbox() {
-    setInboxRequest(current => current + 1);
-    selectTab(dashboardId);
-  }
-
   function moveTab(key: string, target: string, after: boolean) {
     if (key === target) return;
     setOpened((current) => {
@@ -197,22 +176,18 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     setNameEditor(undefined);
   }
 
-  const inboxCountLabel = needsAttention === 1 ? '1 case needs attention' : `${needsAttention} cases need attention`;
   return <TaskLinkNavigation value={root ? openLinkedTask : null}>
     <InboxContext value={{ root, ...inboxState, taskTitles: tasks, open: openCase }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
-      <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab} toolbar={<div className="mb-1 ml-auto flex shrink-0 items-center gap-1">
-        {root && <TitlebarShortcut count={needsAttention} aria-label="Open Inbox" aria-description={inboxCountLabel} title={needsAttention ? `Open Inbox · ${inboxCountLabel}` : 'Open Inbox'} onClick={openInbox}>
-          {needsAttention > 0 ? <InboxWithDocuments /> : <Inbox size={16} strokeWidth={1.8} aria-hidden="true" />}
-        </TitlebarShortcut>}
-        {alerts.bell}
-      </div>} afterHeader={alerts.content}
+      <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab}
+        leadingToolbar={inboxSidebar.shortcut} sidebar={inboxSidebar.panel}
+        toolbar={<div className="mb-1 ml-auto flex shrink-0 items-center gap-1">{alerts.bell}</div>} afterHeader={alerts.content}
         tabs={screens.map(({ tab, key }) => {
           if (tab.kind === 'dashboard') return { key, title: 'The Workspace', tooltip: 'Dashboard', pinned: true,
             icon: <LayoutDashboard aria-hidden="true" className="size-4" /> };
-          const indicator = <ScreenActivityIndicators agents={activity.get(key)} />;
+          const signals = screenAgentSignals(activity.get(key));
           return tab.kind === 'general'
-            ? { key, indicator, title: tab.title, onContextMenu: (x, y) => void showGeneralTabMenu(tab, x, y) }
-            : { key, indicator, title: tasks.get(tab.id)?.title || tab.id, tooltip: tab.id };
+            ? { key, signals, title: tab.title, onContextMenu: (x, y) => void showGeneralTabMenu(tab, x, y) }
+            : { key, signals, title: tasks.get(tab.id)?.title || tab.id, tooltip: tab.id };
         })}
         actions={catalog && <Button type="button" variant="compact-ghost" size="icon-sm" title="New general tab" aria-label="New general tab"
           className="screen-tab h-auto w-auto rounded-none rounded-t-md px-3 pt-[9px] pb-1.5 text-xs hover:text-accent-foreground focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
@@ -232,7 +207,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
                 <p className="mt-2 text-sm text-muted-foreground">Choose <strong>File → Open Workspace…</strong> and select a trusted The Workspace folder.</p>
               </div>}
               {catalog && visited.has(key) && <DashboardScreen root={catalog.root} tasks={catalog.tasks} rules={settings.tagRules}
-                activity={activity} openTask={openTask} active={active} inboxRequest={inboxRequest} />}
+                activity={activity} openTask={openTask} active={active} />}
             </> : catalog && <>
               {task && <div className="flex items-center gap-1 px-1">
                 <TagEditor task={task} rules={settings.tagRules} update={async (action, tag) => {

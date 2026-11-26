@@ -13,7 +13,7 @@ import { forgetPreviewHistory, isPreviewModule, readFilePreviews, type PreviewLa
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { ImageViewer } from '../ui/image-viewer';
 import { MarkdownPreview } from '../ui/markdown-preview';
-import { AgentIndicators } from './agent-indicators';
+import { agentSignals } from './agent-activity';
 import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { FileBrowser } from './file-browser';
 import { requestPiResponse } from './pi-response-preview';
@@ -115,10 +115,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
       moduleTitle={(module) => isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History' : titles[module]}
       renderTabIcon={({ value }) => value === 'inbox' ? <Inbox size={14} className="inbox-tab-icon" /> : null}
-      renderTabIndicator={(module) => {
-        const agent = agents?.findLast((agent) => matchesAgent(module, agent));
-        return agent ? <AgentIndicators activities={[agent.activity]} /> : null;
-      }}
+      moduleSignals={(module) => agentSignals(agents?.findLast((agent) => matchesAgent(module, agent))?.activity)}
       renderEmpty={(zoneId) => <div className="flex flex-wrap gap-2 p-4">
         {choices.map(({ value, label }) => <button key={value} type="button" className="action" onClick={() => add(zoneId, value)}>{label}</button>)}
       </div>}
@@ -132,7 +129,9 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
         </div> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
         if (module === 'image-preview') return image ? <ImageViewer key={image.id} image={image} label="Image preview" alt="Terminal image"
           toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
-        if (isMcpAppsModule(module)) return mcpApps.render(module);
+        if (isMcpAppsModule(module)) return mcpApps.render(module, active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? (source) => {
+          if ('moduleId' in source) focusSource(source.moduleId);
+        } : undefined);
         if (isPiHistoryModule(module)) {
           const view = history.views.get(module);
           return view && <PiHistoryView key={view.ref.sessionId} view={view} focusSource={focusSource} onImage={(source) => previews.openImage(moduleId, source)} />;

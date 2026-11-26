@@ -21,7 +21,10 @@ type Turn = { messageEntryId: string; message: Message; entries: unknown[] };
 type AppView = { url: string; server: string; tool: string; close(): Promise<void> };
 type AppHostRequest = { open?: (view: AppView) => (() => void) | undefined };
 type Pi = {
-  events?: { on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void };
+  events?: {
+    on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void;
+    emit(name: 'workspace:manual-forwarding:v1', request: { enabled?: boolean; current?: boolean }): void;
+  };
   on(name: 'session_start' | 'session_tree' | 'session_compact', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
   on(name: 'session_shutdown', handler: (event: { reason: string }) => void | Promise<void>): void;
   on(name: 'turn_end', handler: (event: Turn) => { entries: unknown[] } | undefined): void;
@@ -88,6 +91,24 @@ export default function installResponsePreview(pi: Pi): void {
           socket.end(JSON.stringify({ historySessionId, apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
           return;
         }
+        if (request?.command === 'manual-forwarding') {
+          if (request.enabled !== undefined && typeof request.enabled !== 'boolean') {
+            socket.end('{"error":"invalid-forwarding-state"}');
+            return;
+          }
+          const state: { enabled?: boolean; current?: boolean } = { enabled: request.enabled };
+          pi.events?.emit('workspace:manual-forwarding:v1', state);
+          socket.end(JSON.stringify(typeof state.current === 'boolean' ? { forwarding: state.current } : { error: 'forwarding-unavailable' }));
+          return;
+        }
+        if (request?.command === 'close-mcp-app') {
+          const app = typeof request.id === 'string' ? apps.get(request.id) : undefined;
+          void Promise.resolve(app?.close()).then(
+            () => socket.end('{"closed":true}'),
+            () => socket.end('{"closed":false}'),
+          );
+          return;
+        }
         if (request?.command === 'snapshot-history') {
           const current = session;
           const header = current?.getHeader();
@@ -105,14 +126,7 @@ export default function installResponsePreview(pi: Pi): void {
           );
           return;
         }
-        if (request?.command === 'close-mcp-app') {
-          const app = typeof request.id === 'string' ? apps.get(request.id) : undefined;
-          void Promise.resolve(app?.close()).then(
-            () => socket.end('{"closed":true}'),
-            () => socket.end('{"closed":false}'),
-          );
-          return;
-        }
+
         if (request?.command === 'insert-draft' || request?.command === 'append-draft' || request?.command === 'append-history-draft') {
           if (request.command === 'append-history-draft' && (!session || request.sessionId !== session.getSessionId())) {
             socket.end('{"error":"history-unavailable"}');

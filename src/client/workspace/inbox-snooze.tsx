@@ -2,7 +2,7 @@ import { Button } from '@/ui/shadcn/button';
 import { Input } from '@/ui/shadcn/input';
 import { Label } from '@/ui/shadcn/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
-import { ArrowLeft, ChevronDown, Clock3 } from 'lucide-react';
+import { ArrowLeft, Clock3 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { inboxSnoozeError, inboxSnoozeOptions, isInboxSnoozeTime, localSnoozeFields, maxInboxSnooze, parseLocalSnooze } from '../../shared/inbox-snooze';
 
@@ -36,8 +36,8 @@ export function SnoozeButton({ title, disabled, snooze }: { title: string; disab
 
   return <Popover open={open} onOpenChange={toggle}>
     <PopoverTrigger asChild>
-      <Button type="button" variant="compact-outline" size="compact" disabled={disabled} aria-label={`Snooze: ${title}`} title="Snooze">
-        <Clock3 aria-hidden="true" /><span>Snooze</span><ChevronDown className="size-3" aria-hidden="true" />
+      <Button type="button" variant="compact-outline" size="icon-xs" disabled={disabled} aria-label={`Snooze: ${title}`} title="Snooze">
+        <Clock3 aria-hidden="true" />
       </Button>
     </PopoverTrigger>
     <PopoverContent unstyled className={`inbox-popover${custom ? ' inbox-snooze-custom' : ''}`} align="end" sideOffset={6} aria-label="Snooze until"

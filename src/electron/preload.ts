@@ -83,6 +83,7 @@ const api: DesktopApi = {
   },
   attachTerminal: (root, context, target, size, colors) => ipcRenderer.invoke(channels.attachTerminal, root, context, target, size, colors),
   listSubagents: (root, task) => ipcRenderer.invoke(channels.subagents, root, task),
+  subagentForwarding: (root, task, id, enabled) => ipcRenderer.invoke(channels.subagentForwarding, root, task, id, enabled),
   onSubagentsChanged: (listener) => {
     const changed = () => listener();
     ipcRenderer.on(channels.subagentsChanged, changed);
@@ -95,6 +96,8 @@ const api: DesktopApi = {
   readPiHistory: (ref) => ipcRenderer.invoke(channels.readPiHistory, ref),
   appendPiHistoryDraft: (ref, text) => ipcRenderer.invoke(channels.appendPiHistoryDraft, ref, text),
   closePiMcpApp: (attachment, id) => ipcRenderer.invoke(channels.closePiMcpApp, attachment, id),
+  getSubagentMcpApps: (root, taskId) => ipcRenderer.invoke(channels.getSubagentMcpApps, root, taskId),
+  closeSubagentMcpApp: (root, taskId, subagentId, id) => ipcRenderer.invoke(channels.closeSubagentMcpApp, root, taskId, subagentId, id),
   insertPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.insertPiDraft, root, taskId, text, target),
   appendPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.appendPiDraft, root, taskId, text, target),
   writeTerminal: (id, text) => ipcRenderer.invoke(channels.writeTerminal, id, text),

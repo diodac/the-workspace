@@ -2,6 +2,14 @@ import { useEffectEvent, useLayoutEffect, useRef } from 'react';
 
 type Bounds = Pick<DOMRectReadOnly, 'x' | 'y' | 'width' | 'height'>;
 
+function isCovered(rect: DOMRect) {
+  return Array.from(document.querySelectorAll('[data-native-surface-overlay]')).some(overlay => {
+    const bounds = overlay.getBoundingClientRect();
+    return bounds.width > 0 && bounds.height > 0 && bounds.left < rect.right && bounds.right > rect.left
+      && bounds.top < rect.bottom && bounds.bottom > rect.top;
+  });
+}
+
 // Native child views sit above the DOM. Hide them while a DOM overlay or drag needs that space.
 export function useNativeSurface(visible: boolean, onBounds: (bounds: Bounds | null) => void) {
   const host = useRef<HTMLDivElement>(null);
@@ -16,7 +24,7 @@ export function useNativeSurface(visible: boolean, onBounds: (bounds: Bounds | n
       let next: Bounds | null = null;
       if (!document.hidden && !dragging && !document.querySelector('dialog[open], [data-slot="dialog-overlay"], [data-radix-popper-content-wrapper]')) {
         const rect = element.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0 && rect.x >= 0 && rect.y >= 0) {
+        if (rect.width > 0 && rect.height > 0 && rect.x >= 0 && rect.y >= 0 && !isCovered(rect)) {
           next = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
         }
       }

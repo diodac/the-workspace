@@ -206,12 +206,12 @@ html[data-theme='dark'] { color-scheme: dark; }
 
   .agent-details { @apply text-sm; }
 
-  .agent-marker { @apply text-muted-foreground; }
-  .agent-marker:is([data-state='working'], [data-state='done']) { color: light-dark(oklch(0.205 0 0), oklch(0.922 0 0)); }
-  .agent-marker[data-state='done'] circle { fill: currentColor; }
-  .agent-marker[data-state='done'] path { stroke: light-dark(oklch(0.985 0 0), oklch(0.205 0 0)); }
-  .agent-marker[data-state='blocked'] { color: light-dark(#b45309, #fbbf24); }
-  .agent-marker[data-state='error'] { color: light-dark(#7f1d1d, #f87171); }
+  .signal-icon[data-signal^='agent-'] { @apply text-muted-foreground; }
+  .signal-icon:is([data-signal='agent-working'], [data-signal='agent-done']) { color: light-dark(oklch(0.205 0 0), oklch(0.922 0 0)); }
+  .signal-icon[data-signal='agent-done'] circle { fill: currentColor; }
+  .signal-icon[data-signal='agent-done'] path { stroke: light-dark(oklch(0.985 0 0), oklch(0.205 0 0)); }
+  .signal-icon:is([data-signal='agent-question'], [data-signal='agent-blocked']) { color: light-dark(#b45309, #fbbf24); }
+  .signal-icon[data-signal='agent-error'] { color: light-dark(#7f1d1d, #f87171); }
 
   .markdown-preview { @apply min-w-0 break-words text-sm leading-relaxed; }
   .markdown-preview > :not(.markdown-wide, :has(.markdown-wide)),

@@ -37,6 +37,7 @@ async function openDashboard(t) {
   const task = { id: 'sample', title: 'Sample task', path: path.join(root, 'tasks/sample'), tags: [], archived: false, error: null };
   await Promise.all([scripts, path.join(root, 'tools'), task.path].map(dir => mkdir(dir, { recursive: true })));
   await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
+  await writeFile(path.join(root, 'dashboard-notes.md'), '# Dashboard notes\n');
   await writeFile(path.join(scripts, 'task.mjs'), `console.log(JSON.stringify({ tasks: [${JSON.stringify(task)}] }));\n`);
   desktop = await _electron.launch({
     executablePath: electron,
@@ -52,6 +53,31 @@ async function openDashboard(t) {
   await page.getByRole('searchbox', { name: 'Find tasks' }).waitFor();
   return { desktop, page, window: await desktop.browserWindow(page) };
 }
+
+test('Dashboard Files opens at the workspace root and restores its preview', { timeout: 25_000 }, async t => {
+  const { page } = await openDashboard(t);
+  const zones = page.getByRole('region', { name: 'Zone', exact: true });
+  await zones.getByRole('button', { name: 'Split side by side' }).click();
+  const source = zones.first();
+  const target = zones.last();
+  await target.locator('[data-slot="empty"]').getByRole('button', { name: 'Browse files' }).click();
+  await target.getByRole('tab', { name: 'Files', exact: true, selected: true }).waitFor();
+  const note = target.getByRole('button', { name: 'dashboard-notes.md', exact: true });
+  const heading = target.getByRole('heading', { name: 'Dashboard notes' });
+  await note.click();
+  await heading.waitFor();
+  await source.getByRole('tab', { name: 'Tasks', exact: true, selected: true }).waitFor();
+
+  await page.reload();
+  await target.getByRole('tab', { name: 'Files', exact: true, selected: true }).waitFor();
+  await heading.waitFor();
+  await target.getByRole('button', { name: 'Add module', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  await target.getByText('Select a file to preview.').waitFor();
+  await target.getByRole('button', { name: 'Recent previews' }).click();
+  await page.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: /File\s+dashboard-notes\.md/ }).click();
+  await heading.waitFor();
+});
 
 for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and-bottom', 'Split top and bottom']]) {
   test(`Add module keeps placement, focus and selection (${layout})`, { timeout: 30_000 }, async t => {
@@ -80,7 +106,7 @@ for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and
         await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
         await trigger.press('Enter');
         await tasks.and(focus).waitFor();
-        assert.deepEqual(await options.allTextContents(), ['Show Tasks', 'Show Inbox']);
+        assert.deepEqual(await options.allTextContents(), ['Show Tasks', 'Show Inbox', 'Browse files']);
         const panel = await picker.boundingBox();
         const anchor = await trigger.boundingBox();
         assert.ok(Math.abs(panel.y - (anchor.y + anchor.height + 4)) < 1, 'Picker opens 4px below the trigger');
