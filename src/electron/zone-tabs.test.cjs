@@ -69,6 +69,15 @@ async function openFixture(t, { browser = false, iframe = false } = {}) {
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
+  if (iframe) {
+    await page.evaluate(() => {
+      document.addEventListener('load', ({ target }) => {
+        if (target instanceof HTMLIFrameElement && target.title === 'fixture · Widget') {
+          target.dataset.fixtureLoads = String(Number(target.dataset.fixtureLoads ?? 0) + 1);
+        }
+      }, true);
+    });
+  }
   const attachments = await desktop.evaluateHandle(({ dialog, ipcMain, Menu }, { root, iframeUrl }) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     const attachments = [];
@@ -308,4 +317,46 @@ test('switching zone tabs retains the MCP iframe and its document', { timeout: 2
   await sameNode(host, original);
   assert.equal(await input.inputValue(), 'Keep this draft');
   assert.equal(visits['/iframe'], 1);
+});
+
+test('cross-zone drags keep the MCP iframe document, draft and destination visibility', { timeout: 30_000 }, async t => {
+  const { page, resize, visits, left, right } = await openFixture(t, { iframe: true });
+  await resize(1100, 750);
+  const selector = 'iframe[title="fixture · Widget"]';
+  const original = await panel(right, 'MCP Apps').locator(`${selector}[data-fixture-loads="1"]`).elementHandle();
+  const draft = 'Keep this draft across zones';
+  const marker = randomUUID();
+  const input = page.frameLocator(selector).getByRole('textbox', { name: 'Draft' });
+  await input.fill(draft);
+  await input.evaluate((element, marker) => { element.ownerDocument.fixtureIdentity = marker; }, marker);
+
+  async function move(source, destination, destinationTab) {
+    await tab(source, 'MCP Apps').dragTo(tab(destination, destinationTab));
+    await tab(destination, 'MCP Apps', true).waitFor();
+    assert.equal(await source.locator(selector).count(), 0);
+    const host = panel(destination, 'MCP Apps').locator(selector);
+    await host.waitFor({ state: 'visible' });
+    await sameNode(host, original);
+    const placement = await host.evaluate(frame => {
+      const rect = frame.getBoundingClientRect();
+      const zone = frame.closest('[data-zone-id]').getBoundingClientRect();
+      return {
+        insideZone: rect.left >= zone.left && rect.right <= zone.right && rect.top >= zone.top && rect.bottom <= zone.bottom,
+        receivesPointer: document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === frame,
+      };
+    });
+    assert.deepEqual(placement, { insideZone: true, receivesPointer: true });
+    await (await original.contentFrame()).waitForLoadState('load');
+    const documentState = await input.evaluate(element => ({
+      identity: element.ownerDocument.fixtureIdentity,
+      draft: element.value,
+    }));
+    assert.deepEqual({ ...documentState, loads: Number(await host.getAttribute('data-fixture-loads')), requests: visits['/iframe'] },
+      { identity: marker, draft, loads: 1, requests: 1 });
+  }
+
+  await move(right, left, 'Files');
+  await tab(left, 'Files').click();
+  await page.locator(selector).waitFor({ state: 'hidden' });
+  await move(left, right, 'Briefing');
 });
