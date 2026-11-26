@@ -25,10 +25,15 @@ const html = `<!doctype html><html><body>
       const result = document.querySelector('#result').textContent;
       console.log('Fixture teardown requested: ' + result);
       if (result === 'Result Gamma') return;
-      setTimeout(() => {
+      // Reply asynchronously without relying on a timer in a hidden iframe.
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        channel.port1.close();
+        channel.port2.close();
         send({ id: data.id, result: {} });
         console.log('Fixture teardown acknowledged: ' + result);
-      }, 250);
+      };
+      channel.port2.postMessage(null);
     }
   });
   // Simulate an app that loads a remote bundle before starting the handshake.
