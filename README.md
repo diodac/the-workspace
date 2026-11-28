@@ -2,6 +2,18 @@
 
 Electron and React app for file-based The Workspace tasks. The dashboard is always the first tab and cannot be closed. It starts with a **Tasks** module, available only on the dashboard. You can split the dashboard into zones and move modules between them, just as on task and general tabs.
 
+## Create a workspace without cloning the app
+
+On macOS, install Git and [nvm](https://github.com/nvm-sh/nvm), then run `nvm install 24.22.0`. Run the installer directly from the `.tgz` asset of a published GitHub release:
+
+```sh
+npx --yes --package='<URL of the installer .tgz asset>' create-the-workspace "$HOME/My Workspace"
+```
+
+This downloads only the installer and task CLI dependencies, not the Electron app or its source code. The destination must be new or empty and its parent must already exist. You can use the generated workspace with the CLI alone or open it in the desktop app later.
+
+To build the release asset from this checkout, run `bash tools/run-with-node.sh npm run workspace:pack`. Upload the resulting `out/workspace-installer/diodac-create-the-workspace-*.tgz` to a GitHub release and use its download URL above. For testing before upload, pass a local `.tgz` path to `npx --package` instead of the URL.
+
 ## Set up on macOS
 
 Install Git and [nvm](https://github.com/nvm-sh/nvm). In this application checkout, run `nvm install` to install the Node version pinned in `.nvmrc`, then:

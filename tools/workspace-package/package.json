@@ -1,0 +1,10 @@
+{
+  "name": "@diodac/create-the-workspace",
+  "version": "0.1.0",
+  "description": "Scaffold a file-based The Workspace directory without the desktop app checkout.",
+  "homepage": "https://github.com/diodac/the-workspace",
+  "repository": { "type": "git", "url": "git+https://github.com/diodac/the-workspace.git" },
+  "bin": { "create-the-workspace": "tools/init-workspace.mjs" },
+  "engines": { "node": ">=24.22.0" },
+  "files": [".nvmrc", ".agents/", "tools/"]
+}

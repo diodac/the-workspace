@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/backend/*.test.ts",
     "workspace:init": "node tools/init-workspace.mjs",
-    "test:workspace": "npm --prefix .agents/skills/the-workspace/scripts ci --ignore-scripts --no-audit --no-fund && npm --prefix .agents/skills/the-workspace/scripts test && node --test tools/init-workspace.test.mjs",
+    "workspace:pack": "node tools/pack-workspace.mjs",
+    "test:workspace": "npm --prefix .agents/skills/the-workspace/scripts ci --ignore-scripts --no-audit --no-fund && npm --prefix .agents/skills/the-workspace/scripts test && node --test tools/*.test.mjs",
     "build": "npm run typecheck && electron-vite build",
     "test:electron": "npm run build && node --test --test-isolation=process --test-concurrency=1 \"src/electron/*.test.cjs\""
   },
