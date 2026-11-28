@@ -1,0 +1,111 @@
+# Pi in The Workspace
+
+Install Pi separately to open Pi terminals. See the [README](../README.md#set-up-on-macos) for desktop requirements.
+
+## Terminal setup
+
+At startup the app checks `hc --version`. If Herdr Core is missing or unusable, the app offers an installation guide, a retry, or an exit. It looks for `hc` on `PATH`, in `~/.local/bin`, and in the usual Homebrew directories on macOS. For custom installs, launch the app with `WORKSPACE_HC_BIN` or `WORKSPACE_PI_BIN` pointing to the executable.
+
+The app attaches to terminals with `hc connect` and does not bypass Pi's project trust prompt.
+
+Set `app.piScrollSensitivity` in `.the-workspace/settings.json` to tune Pi scrolling (default `4`; accepts numbers between `0.25` and `20`). Edits apply to running terminals without reconnecting; shell scrolling is unchanged.
+
+## Sleep and resume
+
+A task’s main Pi can exit normally after at least 15 minutes both idle and detached. A hidden tab with an attached terminal is not detached. Pi stays running if the app cannot verify the saved conversation and its current branch, or if there is a draft, pending work, an open prompt or MCP App, or a live child terminal. Shells, general tabs and subagents are not put to sleep. A sleeping module in the saved task layout resumes its exact conversation when the task reopens. If you removed the module with **Detach Session**, use **Resume Pi** in that task. The terminal redraws the conversation; it does not restore the old scroll position or terminal-only output. Existing Pi processes need the updated integration (use `/reload` after updating the app).
+
+## Pi response previews
+
+In a Pi 1.6 terminal started by this build on macOS or Linux, click **Open in Workspace** beside an answer to open a read-only Markdown preview with tables and clickable web links. Copy selected text into a rich-text editor to keep its links, or use **Copy Markdown** to copy the original answer, including link destinations. This also works when you `/resume` a conversation that predates the preview extension. Pi extensions are installed in the app profile at stable paths so `/reload` keeps working after a rebuild. Existing Pi processes started without the extension must be relaunched; resuming does not require rewriting the conversation.
+
+When a screen has exactly two zones side by side, opening a Pi answer or terminal image from the left selects its preview tab in the right zone without shifting keyboard focus to it. Outside that layout, a new preview opens beside the source. If the preview is already open, the app selects it where it is.
+
+## Full conversation history in Pi
+
+Right-click a Pi tab and choose **Open Conversation History** to open **Pi History** alongside the terminal, even before compaction. After Pi compacts the active conversation branch, a history icon next to the tab’s close button opens the same view. It opens at the newest message and includes messages from before compaction, with tool activity and compaction summaries collapsed. Hover over the **Pi History** tab to highlight the Pi tab it came from without switching tabs. While the history is open, it updates when its Pi finishes a turn. If you’re at the end, the view follows new messages; if you’ve scrolled up, it keeps your place. Use **Refresh history** to update it on demand. After a restart, the history tab stays in its zone and reloads once its Pi terminal reconnects to the same conversation.
+
+Select text and choose **Source Pi** to quote it into the originating draft without sending it, or choose another open Pi in the same task. In a task, you can also add it to the shared review notes. **Export HTML** opens the native Pi export in your browser; the local file is removed when Workspace quits. If the Pi session was already running before the Workspace update, run `/reload` to load the latest history support.
+
+## Inline images in Pi
+
+Pi can display tool-result images directly in the terminal, including in fullscreen mode. Make sure **Show images** is enabled in Pi’s `/settings`. If Pi was already running before the update, it may need a new process; use **End session**, open a new Pi terminal, and `/resume` the conversation.
+
+Click an image to open **Image preview** beside the terminal. Use the zoom buttons or scroll over the preview to zoom, drag to pan, and choose **Fit image** to reset. Clicking another image reuses the same module. The preview stays open when you scroll away from the image in Pi and returns after an app restart, even if the original terminal is gone.
+
+The terminal uses the [Kitty graphics overlay](../src/client/vendor/webterm/README.md) from the legacy app. xterm and its fit addon are pinned to compatible versions because the overlay relies on xterm’s APC parser. The Electron smoke suite checks rendering, the preview controls, and reattachment to the same Pi process through Herdr. This does not change how images are pasted or how the Markdown preview renders them.
+
+## Terminal keyboard
+
+Programs that request the Kitty keyboard protocol get distinct key sequences for shortcuts such as **Shift+Enter**. In Pi, **Shift+Enter** adds a line without sending the message. Programs that do not request the protocol keep the standard xterm keyboard behavior.
+
+## Delegate a task to Pi
+
+In a task's Pi terminal, ask Pi to delegate a specific task, for example: “Delegate a read-only review of this diff to a separate Pi, then check its findings.” `workspace_delegate` uses `spawn` to start a subagent, `continue` to send another assignment to it, and `peer` to ask an independent Pi. The app loads the tool in its lead Pi terminals, not in subagents or your global Pi setup. Spawning a subagent requires a task terminal.
+
+To delegate in a different directory, ask Pi to use `spawn` with `cwd`, for example: “Delegate this review in `tasks/my-subtask`.” The path is absolute or relative to the lead Pi’s working directory and can point to any existing local directory. If you omit `cwd`, the worker starts in the lead Pi’s directory. Its tab and reports stay with the lead task, and `continue` reuses the worker without changing its directory. After an app update, run `/reload` in an existing lead Pi to load the updated tool once its pending assignments have reported.
+
+Herdr runs the child in a separate, interactive terminal in the same task directory. A new child opens as a background tab in its parent's zone. The parent's **Subagents** button lists its live children. Each child's **Parent agent** menu has a **Go to parent agent** action. Hover or keyboard-focus a linked agent in either menu to highlight its tab. Select it to focus the existing tab or reopen it in the current zone without rerunning the assignment.
+
+New subagents support the same Workspace features as a lead terminal: MCP Apps, Browser, response previews, history, drafts, questions, alerts, and the app restart tool. Browser still requires an attached terminal and the usual sharing or origin approval. After an update, reload the lead before spawning a new subagent. Let active assignments finish before reloading the lead.
+
+Use `continue` with the original subagent ID to give the same Pi another assignment without losing its conversation. Wait for the child's report before sending it more work. Different children can work in parallel.
+
+When you type a plain-text message in a subagent's terminal, the lead receives your message and the subagent's reply after the worker finishes. That exchange starts a turn in the lead Pi or queues behind its current turn. Attachments and tool output are not forwarded. Forwarding is on by default. To pause it for this subagent, turn off **Forward manual exchanges** in the **Parent agent** menu. The crossed-out arrow indicates that forwarding is off. Turning it back on does not send missed messages. The setting does not affect assignment reports, other subagents, or `peer` requests.
+
+Use `peer` with a copied reference to an independent Workspace Pi on the same local Herdr Core. No new process starts and neither session becomes a subagent. Pi reports a busy target, an unsent draft, or an unsupported session without sending the request. Once accepted, the request expires after five minutes without interrupting the target. Older task Pi processes can load the updated extension with `/reload` after the updated app has started; older general Pi processes that never loaded the extension need a new process.
+
+Both modes return reports without Electron. An idle sender starts a turn on receipt; a busy sender queues the report by default, unless steering was requested. Reloading, switching conversations, or exiting either Pi closes its pending channels; requests are not resumed.
+
+## Share a live Pi session
+
+Right-click the module tab of a running Pi or subagent and choose **Copy Pi Session Reference**. Paste the reference into another agent conversation. It contains the Herdr terminal address (such as `t7`) and the core ID. For a one-off request to another Workspace Pi, paste the full reference and ask Pi to use `workspace_delegate` in `peer` mode. For a plain terminal message, check that `hc server status` points to the same core before using `hc send t7 "…"`.
+
+Copying does not send anything. The reference points to the live terminal, not to a saved Pi conversation: it stops working when the terminal ends and does not distinguish conversations switched within that terminal.
+
+## Browse with Pi
+
+In an active task, choose **Open Browser** and enter a web address. If you omit the protocol, the address bar uses HTTPS for external sites and HTTP for loopback addresses such as `localhost:3000`. A page you open yourself stays private until you click **Share with Pi**. If several Pi terminals are attached, **Share with Pi** opens a menu. Hover over a choice or focus it with the keyboard to highlight its tab without switching to it. Select the choice to share. Hover over **Stop sharing** to see which terminal has access and highlight its tab. Switching keyboard focus does not change it.
+
+When Pi has no shared Browser, ask it to open a page, for example: “Open `http://localhost:3000` in Workspace Browser and check the form.” Pi opens the card beside its terminal. A local address (`localhost`, `127.0.0.1`, or `[::1]`) needs no extra confirmation; for other origins, Workspace asks before loading the page. Pi can take a snapshot or screenshot, click, fill text fields, and navigate within the shared origin.
+
+Use **Open Browser** again to add another independent card in the same or a different zone. Browser tabs show the page title, with a globe that turns into a spinner while loading. Long titles are shortened to fit; hover over the tab to read the full title. Moving a card or switching tabs does not reload it. Pi can keep using a shared card in the background without bringing it to the front. Each Pi terminal controls one card at a time. Sharing another card with that Pi moves its access there. A purple Pi cursor follows clicks and fills and stays at its last point between actions in the same turn. It goes away when Pi finishes, the card is hidden, or you interact with the page yourself. A brief outline marks fields filled by Pi. Neither moves your mouse. Reload an existing Pi with `/reload` to pick up the turn-end signal.
+
+**Stop sharing** revokes access to that card without undoing actions already sent. If Pi opens a page afterward, it gets a new card, not access to the old one. Entering an address on another origin also revokes access. While sharing is active, links and redirects to another origin are blocked. After a Workspace restart, Browser cards return to their saved zones and reopen their last URLs when shown. Unsent forms and Pi access do not return. Closing a card removes it from the layout.
+
+Browser cards in the same workspace share a profile that keeps persistent cookies and site data across app restarts. Sites decide how long sign-ins last. The profile is separate from other workspaces and Chrome. Choose **Browser → Clear browsing data…** to sign out and remove site data for the current workspace without removing its cards or saved addresses. Browser blocks popups and downloads.
+
+If a running Pi already has `workspace_browser`, use `/reload` to pick up the updated tool description. If the process predates Browser support, open a new Pi terminal.
+
+## MCP Apps in the Workspace
+
+When a tool opens an MCP App, Workspace adds an **MCP Apps** module for that Pi terminal. In a two-column layout, a terminal on the left opens the module in the existing right zone without moving keyboard focus. Later calls add views to the same list, even when they call the same tool. Switch between views without resetting them, or close them individually. Closing the module closes all its views. Views belong to the live Pi process, not the saved layout or chat history.
+
+Subagents also open views on their lead's task screen, even when their terminal tab is detached. Look for **MCP Apps · <subagent name>**. After updating Workspace, run `/reload` in an existing lead Pi before spawning new subagents. Already running subagents keep their original viewer.
+
+The toolbar shows whether the app is loading, waiting for a tool result, or has received a result. Receiving a result does not mean the app has rendered it. If the app is slow to initialize, Workspace shows a notice and keeps it open so it can recover. Once the tool finishes, **Back to Pi** focuses the source terminal (reattaching a detached subagent if needed) without closing the app.
+
+MCP Apps run in the adapter's sandbox; a view that requests tool access asks for consent inside the module. Sign-in and OAuth are unchanged.
+
+Embedding requires a compatible `pi-mcp-adapter` build that supports the Workspace MCP viewer extension. It is not bundled with the app. If you have a compatible checkout, install its dependencies there and use its own absolute path in Pi's `packages` settings in place of `npm:pi-mcp-adapter`. Leave other package entries untouched. The standard viewer can still be used without this integration.
+
+Reload Pi (`/reload`) after launching the updated Workspace build. Leave `openUi` enabled for each server whose views you want to use. To revert, restore the npm package entry in place of the local path.
+
+## Agent alerts
+
+Ask Pi to use `workspace_notify` during a long-running job, for example: “Watch the rollout. Send a `warning` if it stalls and a `critical` alert if errors rise enough to consider a rollback.” The tool takes `title`, `message`, optional `level` (default `info`), and an optional `key` for repeated reports about the same issue. It does not wait for a response. Use short summaries without secrets or raw logs.
+
+- **`info`** adds an unread entry without a banner, sound, or system notification.
+- **`warning`** also shows a banner in the active window, or a silent system notification in the background.
+- **`critical`** also requests a longer sound. System delivery and the sound of background notifications depend on OS settings.
+
+The bell opens a menu without moving the current view. The badge counts unread entries at every level. The bell uses the highest unread level: neutral for `info`, amber for `warning`, red for `critical`. With no unread alerts, it returns to its default outline. Amber and red banners stay visible until dismissed or opened.
+
+A repeated key in the same terminal updates one entry. The report count includes the original report and later updates, including escalations. Raising the level makes the entry unread again and can notify again. Click an entry, **Go to source**, or the system notification to reveal the originating Pi terminal, reattaching it if necessary. If the terminal ended, Workspace opens its task when available and does not restart that Pi.
+
+Start a new Pi terminal to get the tool after updating Workspace; `/reload` alone cannot add it to a process launched by an older build. The app must be running with the source workspace selected. Reading an alert does not remove it. The list keeps up to 100 entries for the active workspace; the oldest drops out when the list fills. Restarting the app or switching workspaces clears the list. Slack is not used.
+
+## Restart the app from Pi
+
+In a built app started with `npm start`, ask Pi to restart The Workspace. If you changed the app, build it first with `bash tools/run-with-node.sh npm run build`. The `app_restart` tool asks for confirmation after Pi finishes responding. It does not build, commit, or publish anything. If Pi was already open when you installed this update, run `/reload` in that terminal to load the tool.
+
+Only Electron restarts. Pi and Shell keep running in Herdr. If a task or general tab was selected, the app returns to it and reconnects to its terminals. The tool is not available in `npm run dev`.
