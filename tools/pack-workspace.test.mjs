@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
@@ -29,6 +29,8 @@ test('npx installs the small release archive and initializes a workspace without
     const { stdout } = await exec('tar', ['-tzf', archive], { cwd, env });
     const entries = stdout.trim().split('\n');
     assert.ok(entries.includes(`package/${cli}/package-lock.json`));
+    assert.ok(entries.includes('package/tools/workspace-template/settings.json'));
+    assert.ok(entries.includes('package/tools/pi-extensions/quote-selection.ts'));
     assert.ok(entries.every(entry => /^package\/(?:\.agents\/skills\/(?:the-workspace|the-workspace-app)\/|tools\/|\.nvmrc$|package\.json$|README\.md$)/.test(entry)));
     assert.ok(entries.every(entry => !/(?:^|\/)(?:test|node_modules|\.git|\.the-workspace|\.pi|\.env[^/]*)\//.test(`${entry}/`)));
 
@@ -42,10 +44,20 @@ test('npx installs the small release archive and initializes a workspace without
     assert.match(installed.stdout, /Workspace created at/);
     assert.deepEqual(await readdir(cwd), ['Fresh Workspace']);
     assert.deepEqual(await readdir(join(workspace, 'tasks')), []);
+    assert.equal(await readFile(join(workspace, '.the-workspace/settings.json'), 'utf8'),
+      await readFile(join(import.meta.dirname, 'workspace-template/settings.json'), 'utf8'));
     const taskCli = join(cli, 'task.mjs');
     await exec(process.execPath, [taskCli, 'create', 'sample-task', '--goal', 'Check the released CLI.'], { cwd: workspace, env });
     const listed = await exec(process.execPath, [taskCli, 'list', '--json'], { cwd: workspace, env });
     assert.deepEqual(JSON.parse(listed.stdout).tasks.map(({ id }) => id), ['sample-task']);
+
+    const pi = join(scratch, 'mock-pi');
+    const agent = join(scratch, 'Pi configuration');
+    await writeFile(pi, '#!/bin/sh\n[ "$1" = --version ] || exit 1\nprintf "1.6.1\\n"\n', { mode: 0o700 });
+    await exec('npx', ['--yes', `--package=${url}`, 'install-workspace-pi', '--quote-only'],
+      { cwd: workspace, env: { ...env, WORKSPACE_PI_BIN: pi, PI_CODING_AGENT_DIR: agent }, timeout: 20_000 });
+    assert.equal(await readFile(join(agent, 'extensions/quote-selection.ts'), 'utf8'),
+      await readFile(join(import.meta.dirname, 'pi-extensions/quote-selection.ts'), 'utf8'));
   } finally {
     if (server?.listening) await new Promise(resolve => server.close(resolve));
     await rm(scratch, { recursive: true, force: true });

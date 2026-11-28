@@ -2,7 +2,7 @@ import { unwatchFile, watchFile } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tagSettingsFromWorkspace } from '../shared/tag-colors';
-import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, type WorkspaceSettings } from '../shared/workspace-settings';
+import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, defaultWorkspaceSettings, type WorkspaceSettings } from '../shared/workspace-settings';
 
 export const workspaceSettingsPath = (root: string) => join(root, '.the-workspace', 'settings.json');
 
@@ -24,14 +24,19 @@ export async function readWorkspaceSettings(root: string): Promise<WorkspaceSett
   try {
     settings = JSON.parse(await readFile(workspaceSettingsPath(root), 'utf8'));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { tagRules: [], piScrollSensitivity: defaultPiScrollSensitivity, markdownTextWidthCh: defaultMarkdownTextWidthCh };
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaultWorkspaceSettings;
     throw error;
   }
   if (settings?.version !== 1) throw new Error('Unsupported workspace settings version.');
 
-  const result: WorkspaceSettings = { tagRules: [] };
-  try { result.tagRules = tagSettingsFromWorkspace(settings); }
-  catch (error) { result.tagError = error instanceof Error ? error.message : String(error); }
+  const result: WorkspaceSettings = { tagRules: defaultWorkspaceSettings.tagRules };
+  if (Object.hasOwn(settings, 'tagSettings') || Object.hasOwn(settings, 'tagColors')) {
+    try { result.tagRules = tagSettingsFromWorkspace(settings); }
+    catch (error) {
+      result.tagRules = [];
+      result.tagError = error instanceof Error ? error.message : String(error);
+    }
+  }
 
   const app: unknown = settings.app === undefined ? {} : settings.app;
   if (app === null || typeof app !== 'object' || Array.isArray(app)) {

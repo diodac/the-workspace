@@ -1,9 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { compileTagColorRules } from '../../shared/tag-colors';
-import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, type WorkspaceSettings } from '../../shared/workspace-settings';
+import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, defaultWorkspaceSettings as defaults, type WorkspaceSettings } from '../../shared/workspace-settings';
 import { displayError } from './display-error';
-
-const defaults: WorkspaceSettings = { tagRules: [], piScrollSensitivity: defaultPiScrollSensitivity, markdownTextWidthCh: defaultMarkdownTextWidthCh };
 
 export function useWorkspaceSettings(root?: string) {
   const [snapshot, setSnapshot] = useState<{ root: string; settings: WorkspaceSettings; fileError?: string }>();

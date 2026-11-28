@@ -9,6 +9,7 @@ const workspaceFiles = [
   ['tools/workspace-template/AGENTS.md', 'AGENTS.md'],
   ['tools/workspace-template/README.md', 'README.md'],
   ['tools/workspace-template/gitignore', '.gitignore'],
+  ['tools/workspace-template/settings.json', '.the-workspace/settings.json'],
   ['tools/workspace-template/the-workspace.code-workspace', 'the-workspace.code-workspace'],
   ['.agents/skills/the-workspace-app/SKILL.md', '.agents/skills/the-workspace-app/SKILL.md'],
   ...['SKILL.md', 'references/agents-patterns.md', 'references/close-task.md', 'references/commands.md',

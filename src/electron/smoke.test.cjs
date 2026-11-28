@@ -997,6 +997,12 @@ test('opens an initialized workspace and shows tasks created by the bundled CLI'
     page.setDefaultTimeout(6000);
     await openWorkspaceFromMenu(desktop);
     await page.getByText('No active tasks.', { exact: true }).waitFor();
+    const readSettings = () => page.evaluate(directory => window.workspace.getWorkspaceSettings(directory), root);
+    const settings = await readSettings();
+    assert.equal(settings.piScrollSensitivity, 6);
+    assert.equal(settings.tagRules.length, 6);
+    await rm(path.join(root, '.the-workspace/settings.json'));
+    assert.deepEqual(await readSettings(), settings, 'the app uses the same defaults without a settings file');
     await exec('bash', ['tools/run-with-node.sh', 'node', '.agents/skills/the-workspace/scripts/task.mjs',
       'create', 'fresh-task', '--title', 'Fresh task', '--goal', 'Verify the installed workspace.'], { cwd: root, env });
     await page.getByText('Fresh task', { exact: true }).waitFor();

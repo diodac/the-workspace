@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "app": {
+    "piScrollSensitivity": 6,
+    "markdownTextWidthCh": 80
+  },
+  "tagSettings": [
+    {
+      "pattern": "^status:(In Progress|In Review|Ready for Deployment)$",
+      "preset": "warning"
+    },
+    {
+      "pattern": "^status:Done$",
+      "preset": "success"
+    },
+    {
+      "pattern": "epic",
+      "priority": 100,
+      "background": "#581c87",
+      "text": "#f3e8ff",
+      "border": "#a855f7"
+    },
+    {
+      "pattern": "goal",
+      "priority": 100,
+      "background": "#581c87",
+      "text": "#f3e8ff",
+      "border": "#a855f7",
+      "icon": "trophy"
+    },
+    {
+      "pattern": "^ideas",
+      "preset": "pink",
+      "icon": "brain"
+    },
+    {
+      "pattern": "^monitoring$",
+      "preset": "danger",
+      "icon": "bug"
+    }
+  ]
+}

@@ -2,13 +2,25 @@
 
 Install Pi separately to open Pi terminals. See the [README](../README.md#set-up-on-macos) for desktop requirements.
 
+## Install optional Pi extensions
+
+With Pi 1.6.1 or newer and the Node version from the [setup guide](../README.md#set-up-on-macos), run this from any directory, even after creating a workspace or starting the app:
+
+```sh
+npx --yes --package='<installer .tgz URL or local path>' install-workspace-pi
+```
+
+Use the same `.tgz` as for [creating a workspace without a clone](../README.md#create-a-workspace-without-cloning-the-app). From a checkout, run `npm run pi:install` instead. The installer adds `quote-selection` (use `/quote-demo` to try it), `pi-web-access`, `rpiv-ask-user-question`, `rpiv-todo`, and `pi-image-paste` to your personal Pi installation. Use `--quote-only` to install just `quote-selection`. A file you already have at `extensions/quote-selection.ts` and package declarations you already use are kept. Run `/reload` in Pi or start a new session when installation finishes.
+
+Use `--with-mcp-adapter` if you also want the public `pi-mcp-adapter`. The installer does not replace an existing adapter checkout, change Pi’s built-in MCP settings, or add servers or credentials. Pi can skip built-in MCP when it sees the adapter’s `/mcp` command. If you want to make the switch explicit, disable built-in MCP in `pi config`. Embedding interactive MCP Apps still needs a compatible adapter build (see [MCP Apps](#mcp-apps-in-the-workspace)). The Workspace’s own extensions load automatically; extensions managed by other apps, including legacy Herdr add-ons, are not installed here.
+
 ## Terminal setup
 
 At startup the app checks `hc --version`. If Herdr Core is missing or unusable, the app offers an installation guide, a retry, or an exit. It looks for `hc` on `PATH`, in `~/.local/bin`, and in the usual Homebrew directories on macOS. For custom installs, launch the app with `WORKSPACE_HC_BIN` or `WORKSPACE_PI_BIN` pointing to the executable.
 
 The app attaches to terminals with `hc connect` and does not bypass Pi's project trust prompt.
 
-Set `app.piScrollSensitivity` in `.the-workspace/settings.json` to tune Pi scrolling (default `4`; accepts numbers between `0.25` and `20`). Edits apply to running terminals without reconnecting; shell scrolling is unchanged.
+Set `app.piScrollSensitivity` in `.the-workspace/settings.json` to tune Pi scrolling (default `6`; accepts numbers between `0.25` and `20`). Edits apply to running terminals without reconnecting; shell scrolling is unchanged.
 
 ## Sleep and resume
 

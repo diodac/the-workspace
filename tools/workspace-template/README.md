@@ -5,7 +5,7 @@ This directory is a local workspace. Application code lives in a separate checko
 - `tasks/` holds active tasks, briefings, and their Git worktrees.
 - `repos/` holds reference clones you add yourself.
 - `.agents/skills/` contains portable instructions and the task CLI.
-- `.the-workspace/` is created as needed for local state and archived tasks.
+- `.the-workspace/settings.json` holds editable display defaults. Local app state and archived tasks also live under `.the-workspace/`.
 
 Open this directory with **File → Open Workspace…** in the desktop app. You can also work without the app. From this directory, create a task and list the catalog:
 

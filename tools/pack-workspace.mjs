@@ -9,10 +9,10 @@ const destination = resolve(process.argv[2] ?? join(source, 'out/workspace-insta
 const staging = await mkdtemp(join(tmpdir(), 'workspace-installer-'));
 try {
   await copyWorkspaceFiles(source, staging, { keepTemplatePaths: true });
-  for (const file of ['tools/init-workspace.mjs', 'tools/workspace-files.mjs']) {
+  for (const file of ['tools/init-workspace.mjs', 'tools/workspace-files.mjs', 'tools/install-pi.mjs', 'tools/pi-extensions/quote-selection.ts']) {
     await copyRegularFile(join(source, file), join(staging, file));
   }
-  await chmod(join(staging, 'tools/init-workspace.mjs'), 0o755);
+  for (const bin of ['tools/init-workspace.mjs', 'tools/install-pi.mjs']) await chmod(join(staging, bin), 0o755);
   for (const file of ['package.json', 'README.md']) {
     await copyRegularFile(join(source, 'tools/workspace-package', file), join(staging, file));
   }

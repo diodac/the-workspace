@@ -13,6 +13,7 @@
     "test": "tsx --test src/backend/*.test.ts",
     "workspace:init": "node tools/init-workspace.mjs",
     "workspace:pack": "node tools/pack-workspace.mjs",
+    "pi:install": "node tools/install-pi.mjs",
     "package:mac": "node tools/package-mac.mjs",
     "test:workspace": "npm --prefix .agents/skills/the-workspace/scripts ci --ignore-scripts --no-audit --no-fund && npm --prefix .agents/skills/the-workspace/scripts test && node --test tools/*.test.mjs",
     "build": "npm run typecheck && electron-vite build",

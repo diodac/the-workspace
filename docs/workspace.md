@@ -36,9 +36,13 @@ Briefings, Markdown files, and Pi responses use the same Markdown preview. Set `
 
 Review is opt-in per view. Select text or click a Markdown block, or select a code range in Monaco. The selection menu offers **Comment on selection** and **Add selection to Pi draft**. The latter adds the quote at the end of the draft, focuses the existing Pi view if one is open, and leaves the cursor on a new line without submitting anything. Single quotes and review batches use Pi's `[Text note]` header and `{ source, quote }` JSON, with any comment as plain text below it. The review panel opens beside the preview and collects notes from different views of the same open task until the tab is closed. Notes keep their original quote when the source changes. **Add review to Pi draft** inserts the batch without submitting it. Both actions ask you to choose a Pi tab before writing to its draft. Each choice shows the tab title and a short identifier; hover or focus it to highlight that tab. There is no fallback to the last focused or a detached Pi.
 
+## Workspace settings
+
+New workspaces come with an editable `.the-workspace/settings.json`. If you open an existing workspace without that file, the app uses the built-in defaults without writing anything to disk. Local values override defaults. To replace the built-in tag styles, set `tagSettings` (or the older `tagColors` key); use an empty array to turn them off.
+
 ## Workspace status
 
-- Dashboard tag styles come from `.the-workspace/settings.json`, using legacy `tagSettings` or the older `tagColors` key. Pi turn completions send a native notification with sound when allowed by the OS. Pending questions stay visible until answered in Pi.
+- Pi turn completions send a native notification with sound when allowed by the OS. Pending questions stay visible until answered in Pi.
 - The bottom bar counts attached and detached Pi sessions observed in the current workspace, even when the performance monitor is hidden. Click **Pi sessions** to see detached sessions, their state, and resident memory (RSS) where available. Hidden but still connected terminal views count as attached.
 - The bottom bar also shows repository synchronization and performance. The app fetches `origin` on workspace open and once an hour; it only fast-forwards clean reference checkouts in `repos/` that track the default branch. It never advances task worktrees.
 
