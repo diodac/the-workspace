@@ -7,7 +7,7 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createServer } from '../backend/server';
+import { checkHerdrInstallation, createServer } from '../backend/server';
 import { channels, isAppTheme, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget } from '../shared/desktop-api';
 import { isPiLinkId, parsePiConversationLink, parsePiResponseLink } from '../shared/workspace-links';
 import { isMcpAppId } from '../shared/mcp-app';
@@ -213,7 +213,26 @@ async function readTerminalProfileId(profile: string): Promise<string | undefine
   }
 }
 
+const herdrInstallGuide = 'https://github.com/herdrdev/herdr-core#install';
+
+async function requireHerdr(): Promise<boolean> {
+  // UI fixtures that do not exercise terminals intentionally have no Herdr installation.
+  if (hiddenTestWindow && !process.argv.includes('--workspace-test-check-herdr')) return true;
+  for (;;) {
+    const installation = await checkHerdrInstallation();
+    if (installation === 'ready') return true;
+    const { response } = await dialog.showMessageBox({
+      type: 'warning', title: 'The Workspace', message: 'The Workspace requires Herdr Core',
+      detail: `${installation === 'missing' ? 'The Herdr Core command (hc) was not found.' : 'The command found for hc could not report a Herdr Core version.'}\n\nInstall or update Herdr Core, then choose Check Again. For a custom install, relaunch The Workspace with WORKSPACE_HC_BIN set to the full path to hc.`,
+      buttons: ['Installation Guide', 'Check Again', 'Quit'], defaultId: 1, cancelId: 2,
+    });
+    if (response === 2) return false;
+    if (response === 0) await shell.openExternal(herdrInstallGuide).catch(error => console.error('Could not open the Herdr Core installation guide:', error));
+  }
+}
+
 app.whenReady().then(async () => {
+  if (!await requireHerdr()) { app.quit(); return; }
   installGitViewer();
   const profile = app.getPath('userData');
   const terminalProfileId = await readTerminalProfileId(profile);

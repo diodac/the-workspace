@@ -16,7 +16,7 @@ To build the release asset from this checkout, run `bash tools/run-with-node.sh 
 
 ## Set up on macOS
 
-Install Git and [nvm](https://github.com/nvm-sh/nvm). In this application checkout, run `nvm install` to install the Node version pinned in `.nvmrc`, then:
+Install Git, [nvm](https://github.com/nvm-sh/nvm), and [Herdr Core (`hc`)](https://github.com/herdrdev/herdr-core#install). The desktop app checks that `hc --version` works before it opens a window. If the check fails, the app shows installation instructions and lets you retry or quit. In this application checkout, run `nvm install` to install the Node version pinned in `.nvmrc`, then:
 
 ```sh
 bash tools/run-with-node.sh npm ci
@@ -27,7 +27,7 @@ bash tools/run-with-node.sh npm start
 
 Choose a new or empty directory outside this checkout, under an existing parent. The initializer adds `tasks/`, `repos/`, generic skills and instructions, and installs the task CLI's locked dependencies. It leaves non-empty folders untouched and does not copy accounts, settings, existing tasks, or repositories. You can run it before installing the desktop app dependencies. For app development use `bash tools/run-with-node.sh npm run dev` instead of build and start.
 
-Choose **File → Open Workspace…** and select the new folder (or an existing trusted workspace). The app runs that folder’s `task.mjs` through its Node wrapper to read the catalog and briefings. See the generated `README.md` for creating your first task without the app. Install compatible `hc` (herdr-core) and Pi separately to use the embedded terminals; they are not needed to initialize a workspace or read the catalog. Jira and MCP integrations are optional and use settings you supply locally.
+Choose **File → Open Workspace…** and select the new folder (or an existing trusted workspace). The app runs that folder’s `task.mjs` through its Node wrapper to read the catalog and briefings. See the generated `README.md` for creating your first task without the app. The standalone installer and task CLI work without Herdr Core or Pi. Pi must be installed separately to use Pi terminals in the app. Jira and MCP integrations are optional and use settings you supply locally.
 
 ## Work with tasks
 
@@ -185,7 +185,7 @@ Use `peer` with a copied reference to an independent Workspace Pi on the same lo
 
 Both modes return reports without Electron. An idle sender starts a turn on receipt; a busy sender queues the report by default, unless steering was requested. Reloading, switching conversations, or exiting either Pi closes its pending channels; requests are not resumed.
 
-Install `hc` (herdr-core) and `pi` for terminal features. The app uses `hc connect` to attach, and does not bypass Pi's own project trust prompt. `WORKSPACE_HC_BIN` and `WORKSPACE_PI_BIN` can point to explicit executables.
+The app uses `hc connect` to attach to terminals, and does not bypass Pi's own project trust prompt. It looks for `hc` on `PATH`, in `~/.local/bin`, and in the usual Homebrew directories on macOS. For custom installs, launch the app with `WORKSPACE_HC_BIN` or `WORKSPACE_PI_BIN` pointing to the executable.
 
 - `src/client`: React renderer, task screens, and generic layout.
 - `src/electron`: desktop host, preload, and IPC wiring.

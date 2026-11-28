@@ -27,6 +27,8 @@ import { createInbox, inboxFile, readAgentInboxFields } from './inbox';
 import { createPiInboxSource } from './inbox-pi';
 import { createInboxConversations, inboxConversationDirectory } from './inbox-conversations';
 
+export { checkHerdrInstallation } from './terminal/herdr-installation';
+
 type AttachRequest = { root: string; context: TerminalContext; target: TerminalTarget; size: TerminalSize; colors: TerminalColors };
 
 type Commands = {

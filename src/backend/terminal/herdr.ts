@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { TerminalColors } from '../../shared/desktop-api';
-import { findExecutable } from './executable';
+import { resolveHerdrExecutable } from './herdr-installation';
 
 export const frame = { data: 0, credit: 1, close: 2, resize: 3, focus: 4, facts: 5 } as const;
 export const herdrDisplay = ({ foreground, background, cursor }: TerminalColors) => ({ fg: foreground, bg: background, cursor });
@@ -32,7 +32,7 @@ export class HerdrConnection {
   }
 
   static async connect(): Promise<HerdrConnection> {
-    const executable = await findExecutable('hc', process.env.WORKSPACE_HC_BIN);
+    const executable = await resolveHerdrExecutable();
     const connection = new HerdrConnection(executable);
     try {
       const hello = await connection.call('hello', { generation: 1, framed: true });
