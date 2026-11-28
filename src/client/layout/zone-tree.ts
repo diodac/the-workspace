@@ -1,7 +1,9 @@
 export type SplitDirection = 'side-by-side' | 'top-and-bottom';
 export type SplitPlacement = 'before' | 'after';
 
-export type ZoneModule<Module> = { id: string; value: Module; title?: string };
+type JsonValue = null | boolean | number | string | readonly JsonValue[] | ModuleState;
+export type ModuleState = { readonly [key: string]: JsonValue };
+export type ZoneModule<Module> = { id: string; value: Module; title?: string; state?: ModuleState };
 export type Zone<Module> = { kind: 'zone'; id: string; modules: ZoneModule<Module>[]; activeId: string | undefined; keepWhenEmpty?: true };
 export type ZoneTree<Module> =
   | Zone<Module>
@@ -45,6 +47,14 @@ export function renameModule<Module>(tree: ZoneTree<Module>, moduleId: string, t
     const module = zone.modules.find(({ id }) => id === moduleId);
     if (!module || module.title === title) return zone;
     return { ...zone, modules: zone.modules.map((entry) => entry === module ? { ...entry, title } : entry) };
+  });
+}
+
+export function setModuleState<Module>(tree: ZoneTree<Module>, moduleId: string, state?: ModuleState): ZoneTree<Module> {
+  return updateZones(tree, (zone) => {
+    const module = zone.modules.find(({ id }) => id === moduleId);
+    if (!module || module.state === state) return zone;
+    return { ...zone, modules: zone.modules.map((entry) => entry === module ? { ...entry, state } : entry) };
   });
 }
 

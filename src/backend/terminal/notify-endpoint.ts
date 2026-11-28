@@ -8,7 +8,11 @@ import { isTerminalKey } from '../../shared/desktop-api';
 
 export const notifyLocator = (profile: string) => join(profile, 'workspace-notify.json');
 
-export async function startNotifyEndpoint(locator: string, report: (token: string, input: AlertInput) => Promise<void>) {
+export async function startNotifyEndpoint(locator: string, handlers: {
+  reportAlert(token: string, input: AlertInput): Promise<void>;
+  addInboxCase(token: string, input: unknown): Promise<void>;
+  isPiAttended(token: string): boolean;
+}) {
   const directory = await mkdtemp('/tmp/workspace-notify-');
   const path = join(directory, 'notify.sock');
   const temporary = `${locator}.${randomUUID()}.tmp`;
@@ -23,18 +27,20 @@ export async function startNotifyEndpoint(locator: string, report: (token: strin
     socket.setEncoding('utf8');
     socket.on('data', function read(chunk: string) {
       input += chunk;
-      if (Buffer.byteLength(input) > 4096) { socket.destroy(); return; }
+      if (Buffer.byteLength(input) > 16 * 1024) { socket.destroy(); return; }
       if (!input.includes('\n')) return;
       socket.off('data', read);
-      void handle(input).then(() => socket.end('{"ok":true}'), (error: unknown) => {
-        socket.end(JSON.stringify({ error: error instanceof Error ? error.message : 'Could not deliver the alert.' }));
+      void handle(input).then(result => socket.end(JSON.stringify({ ok: true, ...result })),  (error: unknown) => {
+        socket.end(JSON.stringify({ error: error instanceof Error ? error.message : 'Could not complete the Workspace request.' }));
       });
     });
   });
   async function handle(input: string) {
     const request = JSON.parse(input);
-    if (!isTerminalKey(request?.token)) throw new Error('The alert source is not a Workspace Pi terminal.');
-    await report(request.token, readAlertInput(request.alert));
+    if (!isTerminalKey(request?.token)) throw new Error('The source is not a Workspace Pi terminal.');
+    if (request.attention === true) return { attended: handlers.isPiAttended(request.token) };
+    if (Object.hasOwn(request, 'inbox')) await handlers.addInboxCase(request.token, request.inbox);
+    else await handlers.reportAlert(request.token, readAlertInput(request.alert));
   }
   try {
     await new Promise<void>((resolve, reject) => {

@@ -37,8 +37,7 @@ async function openPilot(t) {
     if (!open.enabled) throw new Error('Open Workspace menu did not become enabled.');
     open.click({}, BrowserWindow.getAllWindows()[0], {});
   }, root);
-  await page.getByRole('button', { name: 'Add module', exact: true }).click();
-  await page.getByRole('button', { name: 'Show Inbox', exact: true }).click();
+  await page.getByRole('button', { name: 'Pin Inbox', exact: true }).click();
   const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
   const footer = page.getByRole('contentinfo', { name: 'Application status' });
   return { desktop, page, inbox, footer, add: button(inbox, 'Add'), addPanel: dialog(page, 'Add case') };
@@ -102,6 +101,8 @@ test('Inbox Button pilot preserves keyboard activation, selection, and focus', {
   await editPanel.waitFor({ state: 'hidden' });
   await expectFocus(edit);
 
+  const remove = button(row, 'Delete');
+  assert.equal(await remove.count(), 0, 'Only completed cases can be deleted');
   const done = button(row, 'Done');
   await expectIconButton(done, 'inbox-done');
   await done.press('Enter');
@@ -111,10 +112,24 @@ test('Inbox Button pilot preserves keyboard activation, selection, and focus', {
   await row.waitFor();
   assert.equal(await filter.getAttribute('aria-checked'), 'true');
   await expectButton(button(row, 'Reopen'), 'compact-outline', 'xs', 24);
-  await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('link');
-  await row.waitFor({ state: 'hidden' });
-  await inbox.getByRole('combobox', { name: 'Source filter' }).selectOption('manual');
+  await expectIconButton(remove, 'destructive');
+  const undoDelete = button(inbox, 'Undo deletion: Keyboard fixture');
+  const placeholder = inbox.getByRole('status').filter({ hasText: 'Removing “Keyboard fixture”…' });
+  await remove.press('Enter');
+  await placeholder.waitFor();
+  await row.waitFor({ state: 'detached' });
+  await expectFocus(undoDelete);
+  await page.waitForFunction(el => !el.hasAttribute('aria-disabled'), await undoDelete.elementHandle());
+  await page.keyboard.press('Enter');
   await row.waitFor();
+  await expectFocus(remove);
+  await page.waitForFunction(el => !el.hasAttribute('aria-disabled'), await remove.elementHandle());
+  await page.keyboard.press('Enter');
+  await placeholder.waitFor();
+  await placeholder.waitFor({ state: 'detached', timeout: 8_000 });
+  await inbox.getByRole('heading', { name: 'Nothing marked done' }).waitFor();
+  await page.reload();
+  await inbox.getByRole('heading', { name: 'Nothing marked done' }).waitFor();
 });
 
 test('Status Button pilot preserves popover keyboard behavior and disabled refresh', { timeout: 30_000 }, async t => {
@@ -162,8 +177,8 @@ test('Status Button pilot preserves popover keyboard behavior and disabled refre
 
 // The original Inbox palette from 1063594, including the action-specific hover colors.
 const palettes = {
-  light: { primary: ['214e97', 'ffffff'], primaryHover: '193f80', open: ['edf4ff', '204981', 'd7e5fa'], openHover: 'e1edff', doneHover: ['e8f6ef', '18593b'] },
-  dark: { primary: ['b9d4ff', '132a4d'], primaryHover: 'd4e5ff', open: ['20334d', 'c9dfff', '344b6c'], openHover: '2b4565', doneHover: ['20392e', 'b7eed1'] },
+  light: { primary: ['214e97', 'ffffff'], primaryHover: '193f80', link: 'rgb(32, 92, 166)', doneHover: ['e8f6ef', '18593b'] },
+  dark: { primary: ['b9d4ff', '132a4d'], primaryHover: 'd4e5ff', link: 'rgb(148, 198, 255)', doneHover: ['20392e', 'b7eed1'] },
 };
 
 async function expectColors(locator, ...colors) {
@@ -183,8 +198,9 @@ test('Preserve the Inbox palette in both themes and widths', { timeout: 30_000 }
   await button(addPanel, 'Save').click();
   const row = caseRow(inbox, 'Review onboarding checklist');
   await row.waitFor();
-  const open = button(row, 'Open link');
-  await expectButton(open, 'inbox-open', 'xs', 24);
+  const link = row.getByRole('link', { name: 'example.invalid' });
+  assert.equal(await link.getAttribute('href'), 'https://example.invalid/onboarding');
+  assert.equal(await button(row, 'Open link').count(), 0);
   const done = button(row, 'Done');
   const save = button(addPanel, 'Save');
   const repositories = button(footer, 'Repositories');
@@ -204,23 +220,10 @@ test('Preserve the Inbox palette in both themes and widths', { timeout: 30_000 }
       };
       await row.getByRole('heading').hover();
       await expectColors(add, ...palette.primary);
-      await expectColors(open, ...palette.open);
+      assert.deepEqual(await link.evaluate(el => [getComputedStyle(el).color, getComputedStyle(el).textDecorationLine]), [palette.link, 'underline']);
       const actions = row.getByRole('group');
-      const [footerColor, cardColor] = await actions.evaluate(footer => {
-        const canvas = document.createElement('canvas').getContext('2d');
-        return [footer, footer.closest('[data-slot="card"]')].map(element => {
-          canvas.clearRect(0, 0, 1, 1);
-          canvas.fillStyle = getComputedStyle(element).backgroundColor;
-          canvas.fillRect(0, 0, 1, 1);
-          return [...canvas.getImageData(0, 0, 1, 1).data];
-        });
-      });
-      assert.equal(footerColor[3], 255, 'The footer covers the next card without transparency');
-      assert.notDeepEqual(footerColor, cardColor, 'The footer is tinted relative to the card');
+      assert.equal(await actions.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
       await capture('inbox', actions);
-      await open.hover();
-      await expectColors(open, palette.openHover, ...palette.open.slice(1));
-      await capture('open-hover', row.getByRole('group'));
       await done.hover();
       await expectColors(done, ...palette.doneHover);
       await capture('done-hover', row.getByRole('group'));

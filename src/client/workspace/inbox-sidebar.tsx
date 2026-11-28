@@ -1,5 +1,6 @@
 import { Inbox } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from 'react';
+import type { InboxSnapshot } from '../../shared/inbox';
 import { TitlebarShortcut } from '../ui/titlebar-shortcut';
 import { InboxView } from './inbox';
 
@@ -12,7 +13,70 @@ function InboxWithDocuments() {
   </svg>;
 }
 
-export function useInboxSidebar(root: string | undefined, count: number) {
+const acknowledgeAfterMs = 3_000;
+
+function isInboxVisible(panel: HTMLElement | null) {
+  // Includes the CSS-only reveal while a control has keyboard focus or a popover is open.
+  return !document.hidden && !!panel?.getClientRects().length;
+}
+
+function useInboxBadge(root: string | undefined, snapshot: InboxSnapshot | undefined) {
+  const panelRef = useRef<HTMLElement>(null);
+  const observed = useRef<Map<string, string>>(undefined);
+  const pending = useRef(new Set<string>());
+  const [count, setCount] = useState(0);
+  const acknowledge = useCallback(() => {
+    pending.current.clear();
+    setCount(0);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!snapshot) return;
+    const hidden = !isInboxVisible(panelRef.current);
+    const previous = observed.current;
+    const seen = previous ?? new Map<string, string>();
+    const next = new Set<string>();
+    // The first snapshot is the baseline. Status, urgency and ordering changes are not new cases.
+    for (const { id, version, disposition } of snapshot.items) {
+      const known = seen.get(id) === version;
+      seen.set(id, version);
+      if (disposition.kind === 'active' && (known ? pending.current.has(id) : previous && hidden)) next.add(id);
+    }
+    observed.current = seen;
+    pending.current = next;
+    setCount(next.size);
+  }, [snapshot]);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    let visible = false;
+    let timer: number | undefined;
+    const update = () => {
+      const next = isInboxVisible(panel);
+      if (next === visible) return;
+      visible = next;
+      window.clearTimeout(timer);
+      if (visible) timer = window.setTimeout(() => {
+        if (isInboxVisible(panel)) acknowledge();
+      }, acknowledgeAfterMs);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(panel);
+    document.addEventListener('visibilitychange', update);
+    update();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', update);
+      window.clearTimeout(timer);
+    };
+  }, [root, acknowledge]);
+
+  return { count, panelRef, acknowledge };
+}
+
+export function useInboxSidebar(root: string | undefined, snapshot?: InboxSnapshot) {
+  const { count, panelRef, acknowledge } = useInboxBadge(root, snapshot);
   const id = useId();
   const key = `workspace-inbox-sidebar-pinned:v1:${root}`;
   const [pinned, setPinned] = useState(() => {
@@ -24,15 +88,17 @@ export function useInboxSidebar(root: string | undefined, count: number) {
     setPinned(!pinned);
     try { localStorage.setItem(key, String(!pinned)); } catch { /* Keep the current window preference. */ }
   }
-  const countLabel = count === 1 ? '1 case needs attention' : `${count} cases need attention`;
-  const shortcut = <TitlebarShortcut count={count} className="inbox-sidebar-toggle" aria-label="Pin Inbox" aria-pressed={pinned}
-    aria-controls={id} aria-description={countLabel} title={`${pinned ? 'Unpin' : 'Pin'} Inbox${count ? ` · ${countLabel}` : ''}`} onClick={togglePinned}>
+  const countLabel = count === 1 ? '1 new case' : `${count} new cases`;
+  const shortcut = <TitlebarShortcut count={count} className="inbox-sidebar-toggle" data-inbox-shortcut aria-label="Pin Inbox" aria-pressed={pinned}
+    aria-controls={id} aria-description={count ? countLabel : undefined} title={`${pinned ? 'Unpin' : 'Pin'} Inbox${count ? ` · ${countLabel}` : ''}`} onClick={togglePinned}>
     {count > 0 ? <InboxWithDocuments /> : <Inbox size={16} strokeWidth={1.8} aria-hidden="true" />}
   </TitlebarShortcut>;
-  return { shortcut, panel: <InboxSidebar id={id} root={root} pinned={pinned} /> };
+  return { shortcut, panel: <InboxSidebar id={id} root={root} pinned={pinned} panelRef={panelRef} acknowledge={acknowledge} /> };
 }
 
-function InboxSidebar({ id, root, pinned }: { id: string; root: string; pinned: boolean }) {
+function InboxSidebar({ id, root, pinned, panelRef, acknowledge }: {
+  id: string; root: string; pinned: boolean; panelRef: Ref<HTMLElement>; acknowledge(): void;
+}) {
   const slot = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number; next?: number } | undefined>(undefined);
   const widthKey = `workspace-inbox-sidebar-width:v1:${root}`;
@@ -71,12 +137,13 @@ function InboxSidebar({ id, root, pinned }: { id: string; root: string; pinned: 
     onPointerEnter={event => {
       if (!pinned && event.pointerType !== 'touch' && !event.buttons) setPeek(true);
     }} onPointerLeave={() => setPeek(false)}>
-    <aside id={id} aria-label="Workspace Inbox" className="inbox-sidebar" data-native-surface-overlay={!pinned || undefined}>
-      <InboxView moduleId="sidebar" />
+    <aside ref={panelRef} id={id} aria-label="Workspace Inbox" className="inbox-sidebar" data-native-surface-overlay={!pinned || undefined}
+      onClickCapture={acknowledge}>
+      <InboxView key={root} />
     </aside>
     <div role="separator" aria-label="Resize Inbox" aria-orientation="vertical" aria-controls={id} tabIndex={0}
       aria-valuemin={min} aria-valuemax={max} aria-valuenow={width} aria-valuetext={`${width} pixels`}
-      className="inbox-sidebar-divider"
+      className="inbox-sidebar-divider resize-divider resize-divider-columns"
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary) return;
         drag.current = { x: event.clientX, width };

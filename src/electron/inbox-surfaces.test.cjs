@@ -16,7 +16,7 @@ const items = [
   { provider: 'link', title: 'Read the release notes', editable: { url: 'https://example.invalid/notes' }, disposition: { kind: 'done' } },
 ].map((item, index) => ({ id: `case-${index}`, version: '1', addedAt: now - hour, disposition: { kind: 'active' }, ...item }));
 
-async function openInbox(t, { holdSnapshot = false, addModule = true } = {}) {
+async function openInbox(t, { holdSnapshot = false, pinned = true } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-inbox-surfaces-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -44,11 +44,14 @@ async function openInbox(t, { holdSnapshot = false, addModule = true } = {}) {
     const view = BrowserWindow.getAllWindows()[0].webContents;
     const send = view.send.bind(view);
     view.send = (channel, ...args) => { if (channel !== 'inbox:changed') send(channel, ...args); };
-    const snapshot = { root, items, revision: 1 };
-    const state = {};
-    const result = holdSnapshot ? new Promise((_, reject) => { state.reject = reject; }) : snapshot;
+    let snapshot = { root, items, revision: 1, nowLimit: 1 };
+    const state = { publish(items) {
+      snapshot = { ...snapshot, items, revision: snapshot.revision + 1 };
+      send('inbox:changed', snapshot);
+    } };
+    const result = holdSnapshot ? new Promise((_, reject) => { state.reject = reject; }) : undefined;
     ipcMain.removeHandler('inbox:get');
-    ipcMain.handle('inbox:get', () => result);
+    ipcMain.handle('inbox:get', () => result ?? snapshot);
     return state;
   }, { root, items, holdSnapshot });
   await desktop.evaluate(async ({ BrowserWindow, Menu }) => {
@@ -60,10 +63,7 @@ async function openInbox(t, { holdSnapshot = false, addModule = true } = {}) {
   });
   const shortcut = page.getByRole('button', { name: 'Pin Inbox', exact: true });
   await shortcut.waitFor();
-  if (addModule) {
-    await page.getByRole('button', { name: 'Add module', exact: true }).click();
-    await page.getByRole('button', { name: 'Show Inbox', exact: true }).click();
-  }
+  if (pinned) await shortcut.click();
   return { desktop, page, inbox: page.getByRole('region', { name: 'Inbox', exact: true }), request };
 }
 
@@ -74,11 +74,15 @@ async function expectFocus(locator) {
 }
 
 test('Inbox peeks over the active tab or pins beside it without navigating', { timeout: 30_000 }, async t => {
-  const { page, inbox } = await openInbox(t, { addModule: false });
+  const { page, inbox } = await openInbox(t, { pinned: false });
   const toggle = page.getByRole('button', { name: 'Pin Inbox', exact: true });
   const dashboard = page.getByRole('tab', { name: 'The Workspace', exact: true });
-  await toggle.locator('.titlebar-shortcut-count').getByText('3').waitFor();
-  assert.ok((await toggle.boundingBox()).x < (await dashboard.boundingBox()).x, 'Inbox is to the left of the tabs');
+  await page.getByText(items[0].title, { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await toggle.locator('.titlebar-shortcut-count').count(), 0, 'Existing cases do not count as new');
+  const shortcutShadow = () => toggle.evaluate(el => getComputedStyle(el).boxShadow);
+  await toggle.hover();
+  assert.equal(await shortcutShadow(), 'none', 'The empty Inbox shortcut has no frame on hover');
+  assert.ok((await toggle.boundingBox()).y < (await dashboard.boundingBox()).y, 'The Inbox shortcut stays in the title bar above the tabs');
   await inbox.waitFor({ state: 'hidden' });
 
   await page.getByRole('button', { name: 'New general tab', exact: true }).click();
@@ -87,13 +91,18 @@ test('Inbox peeks over the active tab or pins beside it without navigating', { t
   const planning = page.getByRole('tab', { name: 'Planning', selected: true });
   const content = page.getByRole('tabpanel', { name: 'Planning', exact: true });
   await planning.waitFor();
+  const sidebar = page.getByRole('complementary', { name: 'Workspace Inbox' });
+  const tabBar = page.locator('.screen-tabbar');
   const before = await content.boundingBox();
+  const fullTabBar = await tabBar.boundingBox();
   const edge = () => page.mouse.move(2, before.y + 20);
   const outside = () => page.mouse.move(before.x + before.width - 10, before.y + 20);
 
   await edge();
   await inbox.waitFor();
   assert.deepEqual(await content.boundingBox(), before);
+  assert.deepEqual(await tabBar.boundingBox(), fullTabBar, 'Peeking does not shift the tab bar');
+  assert.equal((await sidebar.boundingBox()).y, before.y, 'The overlay starts below the tab bar');
   assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
   await inbox.getByRole('button', { name: 'Add', exact: true }).click();
   const form = page.getByRole('dialog', { name: 'Add case' });
@@ -112,15 +121,23 @@ test('Inbox peeks over the active tab or pins beside it without navigating', { t
   assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
   const docked = await content.boundingBox();
   assert.ok(docked.x > before.x && docked.width < before.width);
+  const panel = await sidebar.boundingBox();
+  const dockedTabs = await tabBar.boundingBox();
+  assert.equal(dockedTabs.x, panel.x + panel.width, 'The tab bar starts at the right edge of the pinned Inbox');
+  assert.equal(dockedTabs.x, docked.x, 'The tabs and the view share the same left edge');
+  assert.equal(dockedTabs.y, panel.y, 'The pinned Inbox starts alongside the tab bar');
+  assert.equal(dockedTabs.x + dockedTabs.width, fullTabBar.x + fullTabBar.width);
   await planning.waitFor();
   await dashboard.click();
   await inbox.waitFor();
+  assert.equal(await shortcutShadow(), 'none', 'Pinning does not add a frame to the empty Inbox shortcut');
   await page.getByRole('tab', { name: 'Planning' }).click();
   assert.deepEqual(await content.boundingBox(), docked);
 
   await toggle.click();
   await inbox.waitFor({ state: 'hidden' });
   assert.deepEqual(await content.boundingBox(), before);
+  assert.deepEqual(await tabBar.boundingBox(), fullTabBar, 'Unpinning restores the full-width tab bar');
   await edge();
   await inbox.waitFor();
   await outside();
@@ -128,8 +145,59 @@ test('Inbox peeks over the active tab or pins beside it without navigating', { t
   await planning.waitFor();
 });
 
+test('The Inbox badge counts hidden arrivals and clears only after a sustained peek or a click', { timeout: 30_000 }, async t => {
+  const { page, inbox, request } = await openInbox(t, { pinned: false });
+  const toggle = page.getByRole('button', { name: 'Pin Inbox', exact: true });
+  const badge = toggle.locator('.titlebar-shortcut-count');
+  const content = await page.getByRole('tabpanel', { name: 'The Workspace', exact: true }).boundingBox();
+  const edge = () => page.mouse.move(2, content.y + 20);
+  const outside = () => page.mouse.move(content.x + content.width - 10, content.y + 20);
+  const publish = next => request.evaluate((state, items) => state.publish(items), next);
+  const newCase = (id, title) => ({ id, version: '1', title, provider: 'manual', addedAt: now, disposition: { kind: 'active' } });
+  const attached = title => page.getByText(title, { exact: true }).waitFor({ state: 'attached' });
+  await outside();
+  await inbox.waitFor({ state: 'hidden' });
+  await attached(items[0].title);
+
+  const woke = items.map(item => item.disposition.kind === 'snoozed'
+    ? { ...item, title: 'Existing case returned', disposition: { kind: 'active' } } : item);
+  await publish(woke);
+  await attached('Existing case returned');
+  assert.equal(await badge.count(), 0, 'Returning from Snoozed is not a new addition');
+
+  const hidden = [...woke, newCase('hidden-one', 'First hidden arrival'), newCase('hidden-two', 'Second hidden arrival')];
+  await publish(hidden);
+  await badge.getByText('2').waitFor();
+  assert.equal(await toggle.getAttribute('aria-description'), '2 new cases');
+  await edge();
+  await inbox.waitFor();
+  const duringPeek = [...hidden, newCase('visible', 'Arrival during a peek')];
+  await publish(duringPeek);
+  await inbox.getByRole('heading', { name: 'Arrival during a peek' }).waitFor();
+  await page.waitForTimeout(1_600);
+  assert.equal(await badge.textContent(), '2', 'A short peek and a visible arrival leave the badge unchanged');
+  await outside();
+  await inbox.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(100);
+  await edge();
+  await inbox.waitFor();
+  await page.waitForTimeout(1_600);
+  assert.equal(await badge.textContent(), '2', 'Separate peeks do not share the three-second timer');
+  await badge.waitFor({ state: 'detached' });
+
+  await outside();
+  await inbox.waitFor({ state: 'hidden' });
+  const next = [...duringPeek, newCase('hidden-three', 'Another hidden arrival')];
+  await publish(next);
+  await badge.getByText('1').waitFor();
+  await edge();
+  await inbox.waitFor();
+  await inbox.getByRole('radio', { name: /^Snoozed/ }).click();
+  assert.equal(await badge.count(), 0, 'An Inbox click clears the badge immediately');
+});
+
 test('Inbox width is adjustable in both modes and survives a reload', { timeout: 30_000 }, async t => {
-  const { desktop, page } = await openInbox(t, { addModule: false });
+  const { desktop, page } = await openInbox(t, { pinned: false });
   const window = await desktop.browserWindow(page);
   await window.evaluate(view => view.setContentSize(1100, 700));
   await page.waitForFunction(() => innerWidth === 1100);
@@ -137,6 +205,7 @@ test('Inbox width is adjustable in both modes and survives a reload', { timeout:
   const sidebar = page.getByRole('complementary', { name: 'Workspace Inbox' });
   const divider = page.getByRole('separator', { name: 'Resize Inbox' });
   const content = page.getByRole('tabpanel', { name: 'The Workspace', exact: true });
+  const tabBar = page.locator('.screen-tabbar');
   const width = async () => Number(await divider.getAttribute('aria-valuenow'));
   async function dragBy(delta) {
     const handle = await divider.boundingBox();
@@ -152,10 +221,12 @@ test('Inbox width is adjustable in both modes and survives a reload', { timeout:
   await toggle.click();
   const defaultWidth = await width();
   const before = await content.boundingBox();
+  const beforeTabs = await tabBar.boundingBox();
   await dragBy(80);
   assert.equal(await width(), defaultWidth + 80);
   assert.equal((await sidebar.boundingBox()).width, defaultWidth + 80);
   assert.equal((await content.boundingBox()).width, before.width - 80);
+  assert.equal((await tabBar.boundingBox()).x, beforeTabs.x + 80);
 
   await toggle.click();
   const full = await content.boundingBox();
@@ -180,7 +251,52 @@ test('Inbox width is adjustable in both modes and survives a reload', { timeout:
   await page.reload();
   await divider.waitFor();
   assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
-  assert.equal((await sidebar.boundingBox()).width, min + 16);
+  const restored = await sidebar.boundingBox();
+  assert.equal(restored.width, min + 16);
+  assert.equal((await tabBar.boundingBox()).x, restored.x + restored.width);
+});
+
+test('Inbox and zone resize handles share their styling in both themes without changing the focused zone accent', { timeout: 30_000 }, async t => {
+  const { desktop, page } = await openInbox(t, { pinned: false });
+  await page.getByRole('button', { name: 'Split side by side', exact: true }).click();
+  const pin = page.getByRole('button', { name: 'Pin Inbox', exact: true });
+  await pin.click();
+  const sidebar = page.getByRole('complementary', { name: 'Workspace Inbox' });
+  const add = sidebar.getByRole('button', { name: 'Add', exact: true });
+  const inboxDivider = page.getByRole('separator', { name: 'Resize Inbox' });
+  const zoneDivider = page.getByRole('separator', { name: 'Resize zones' });
+  const zone = page.locator('[data-zone-id]').filter({ has: page.getByRole('tab', { name: 'Tasks', exact: true }) });
+  const addModule = zone.getByRole('button', { name: 'Add module', exact: true });
+  const appearance = locator => locator.evaluate(el => {
+    const { backgroundColor, borderRadius, boxShadow, cursor, outlineColor, outlineStyle, outlineWidth, width } = getComputedStyle(el);
+    return { backgroundColor, borderRadius, boxShadow, cursor, outlineColor, outlineStyle, outlineWidth, width };
+  });
+
+  for (const [theme, accent] of [['light', 'rgb(33, 78, 151)'], ['dark', 'rgb(185, 212, 255)']]) {
+    await desktop.evaluate(({ Menu, BrowserWindow }, id) => {
+      Menu.getApplicationMenu().getMenuItemById(id).click({}, BrowserWindow.getAllWindows()[0], {});
+    }, `theme-${theme}`);
+    await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+    await page.waitForFunction(([button, color]) => getComputedStyle(button).backgroundColor === color, [await add.elementHandle(), accent]);
+    await addModule.focus();
+    assert.equal(await zone.evaluate(el => getComputedStyle(el).borderTopColor), accent);
+    await pin.hover();
+    const idle = await appearance(zoneDivider);
+    assert.deepEqual(await appearance(inboxDivider), idle);
+    await zoneDivider.hover();
+    const hovered = await appearance(zoneDivider);
+    assert.notEqual(hovered.backgroundColor, idle.backgroundColor);
+    await inboxDivider.hover();
+    assert.deepEqual(await appearance(inboxDivider), hovered);
+    await pin.hover();
+    await page.keyboard.press('Tab');
+    await zoneDivider.focus();
+    const focused = await appearance(zoneDivider);
+    assert.equal(focused.outlineWidth, '2px');
+    await inboxDivider.focus();
+    assert.deepEqual(await appearance(inboxDivider), focused);
+    await addModule.focus();
+  }
 });
 
 test('Inbox uses semantic cards and keeps a single keyboard-accessible status with scoped counts', { timeout: 30_000 }, async t => {
@@ -209,7 +325,11 @@ test('Inbox uses semantic cards and keeps a single keyboard-accessible status wi
   await expectFocus(snoozed);
   assert.deepEqual(await selected(), ['Needs attention 3']);
   await page.keyboard.press('Space');
-  await row(list, items[3].title).getByText(/^Returns /).waitFor();
+  const snoozedCase = row(list, items[3].title);
+  await snoozedCase.getByText(/^Returns /).waitFor();
+  const wake = await snoozedCase.getByRole('button', { name: 'Wake now', exact: true }).boundingBox();
+  const finish = await snoozedCase.getByRole('button', { name: 'Done', exact: true }).boundingBox();
+  assert.ok(finish.x >= wake.x + wake.width, 'Done is to the right of Wake now');
   assert.deepEqual(await selected(), ['Snoozed 1']);
   await page.keyboard.press('End');
   await expectFocus(done);
@@ -219,17 +339,14 @@ test('Inbox uses semantic cards and keeps a single keyboard-accessible status wi
   await page.keyboard.press('Enter');
   assert.deepEqual(await selected(), ['Done 1']);
   await page.keyboard.press('Tab');
-  const source = inbox.getByRole('combobox', { name: 'Source filter' });
-  await expectFocus(source);
-  await source.selectOption('manual');
-  await status.getByRole('radio', { name: 'Done 0', checked: true }).waitFor();
-  await inbox.locator('[data-slot="empty"]').getByRole('heading', { name: 'Nothing marked done' }).waitFor();
-  await status.getByRole('radio', { name: 'Needs attention 0' }).click();
-  await inbox.locator('[data-slot="empty"]').getByRole('heading', { name: 'No matching cases' }).waitFor();
-  assert.equal(await source.inputValue(), 'manual');
+  await expectFocus(inbox.getByRole('button', { name: 'Add', exact: true }));
+  assert.equal(await inbox.getByRole('combobox', { name: 'Source filter' }).count(), 0);
+  const card = row(list, items[4].title);
+  await card.getByRole('heading').locator('svg').waitFor();
+  assert.equal(await card.getByText('Web link', { exact: true }).count(), 0);
 });
 
-test('Inbox actions overlay the next case without shifting it and stay reachable by keyboard', { timeout: 30_000 }, async t => {
+test('Inbox actions stay visible inside each card and remain reachable by keyboard', { timeout: 30_000 }, async t => {
   const { page, inbox } = await openInbox(t);
   const current = row(inbox, items[1].title);
   const next = row(inbox, items[2].title);
@@ -243,49 +360,51 @@ test('Inbox actions overlay the next case without shifting it and stay reachable
   assert.equal(await move.locator('svg').count(), 1);
   const opacity = locator => locator.evaluate(el => getComputedStyle(el).opacity);
   await page.mouse.move(0, 0);
-  assert.equal(await opacity(footer), '0');
-  assert.equal(await opacity(edit), '1');
-  const corners = () => current.locator('[data-slot="card"]').evaluate(el => {
-    const style = getComputedStyle(el);
-    return [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
-  });
-  const restingCorners = await corners();
-  assert.ok(restingCorners.every(radius => parseFloat(radius) > 0));
+  assert.equal(await opacity(footer), '1');
+  const expectEditOpacity = async value => page.waitForFunction(([el, opacity]) => getComputedStyle(el).opacity === opacity,
+    [await edit.elementHandle(), value]);
+  await expectEditOpacity('0');
+  const border = () => move.evaluate(el => getComputedStyle(el).borderTopColor);
+  assert.equal(await border(), 'rgba(0, 0, 0, 0)');
   const cardBox = await current.boundingBox();
   const nextBox = await next.boundingBox();
   await current.getByRole('heading').hover();
-  assert.equal(await opacity(footer), '1');
-  assert.deepEqual(await corners(), [...restingCorners.slice(0, 2), '0px', '0px']);
+  await expectEditOpacity('1');
+  assert.notEqual(await border(), 'rgba(0, 0, 0, 0)');
   assert.deepEqual(await current.boundingBox(), cardBox);
   assert.deepEqual(await next.boundingBox(), nextBox);
   const actions = await footer.boundingBox();
-  assert.ok(actions.y >= cardBox.y + cardBox.height - 1 && actions.y < nextBox.y);
-  assert.ok(actions.y + actions.height > nextBox.y, 'The footer overlaps the next card');
-  await edit.hover();
-  assert.equal(await opacity(footer), '1', 'The footer stays visible when the pointer enters it');
+  const deadline = await current.locator('[data-tone="info"]').boundingBox();
+  const contentBottom = await current.locator('[data-slot="card"]').evaluate(el =>
+    el.getBoundingClientRect().bottom - parseFloat(getComputedStyle(el).borderBottomWidth));
+  assert.ok(Math.abs((actions.y - deadline.y - deadline.height) - (contentBottom - actions.y - actions.height)) < 1,
+    'The action row has equal space below the deadline and above the inner card edge');
+  assert.ok(actions.y + actions.height < nextBox.y, 'Actions do not overlap the next case');
   await edit.click();
   const editor = page.getByRole('dialog', { name: 'Edit case', exact: true });
   await editor.waitFor();
   await page.mouse.move(0, 0);
-  assert.equal(await opacity(footer), '1', 'An open popover keeps its trigger visible');
+  await expectEditOpacity('1');
   await page.keyboard.press('Escape');
   await expectFocus(edit);
   assert.equal(await opacity(footer), '1');
   await page.keyboard.press('Shift+Tab');
-  assert.equal(await opacity(footer), '0');
-  assert.deepEqual(await corners(), restingCorners);
+  await expectFocus(current.getByRole('link'));
+  await page.keyboard.press('Shift+Tab');
+  await expectEditOpacity('0');
+  await page.keyboard.press('Tab');
+  await expectFocus(current.getByRole('link'));
   await page.keyboard.press('Tab');
   await expectFocus(edit);
-  assert.equal(await opacity(footer), '1');
+  await expectEditOpacity('1');
   await page.keyboard.press('Shift+Tab');
 
   await inbox.evaluate(el => {
-    el.style.maxWidth = '190px';
+    el.style.maxWidth = '150px';
     el.style.maxHeight = '280px';
     el.scrollTop = el.scrollHeight;
   });
   const lastFooter = next.getByRole('group');
-  await next.getByRole('heading').hover();
   assert.equal(await opacity(lastFooter), '1');
   const narrow = await lastFooter.boundingBox();
   const view = await inbox.boundingBox();
@@ -323,9 +442,9 @@ test('Inbox action errors appear on the affected case, not in a banner', { timeo
 });
 
 const screenshots = process.env.WORKSPACE_TEST_INBOX_SURFACES_SCREENSHOTS;
-test('Capture Inbox cards and filtered empty state in both themes and widths', { timeout: 30_000, skip: !screenshots }, async t => {
+test('Capture active and completed Inbox cards in both themes and widths', { timeout: 30_000, skip: !screenshots }, async t => {
   const { desktop, page, inbox } = await openInbox(t);
-  const source = inbox.getByRole('combobox', { name: 'Source filter' });
+  const status = inbox.getByRole('radiogroup', { name: 'Inbox status' });
   const window = await desktop.browserWindow(page);
   await mkdir(screenshots, { recursive: true });
   for (const [width, height] of [[1100, 750], [720, 600]]) {
@@ -334,15 +453,15 @@ test('Capture Inbox cards and filtered empty state in both themes and widths', {
     for (const theme of ['light', 'dark']) {
       await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
       const capture = name => page.screenshot({ path: path.join(screenshots, `${name}-${theme}-${width}x${height}.png`), animations: 'disabled', scale: 'css' });
-      await source.selectOption('all');
+      await status.getByRole('radio', { name: /^Needs attention/ }).click();
       const github = row(inbox, items[1].title);
       await github.getByRole('heading').hover();
       assert.ok(await github.evaluate(li => [...li.querySelectorAll('button')].every(button => button.getBoundingClientRect().right <= li.getBoundingClientRect().right)));
       await capture('cards');
-      await source.selectOption('manual');
+      await status.getByRole('radio', { name: /^Done/ }).click();
       await page.mouse.move(0, 0);
-      await inbox.getByRole('heading', { name: 'No matching cases' }).waitFor();
-      await capture('empty');
+      await row(inbox, items[4].title).waitFor();
+      await capture('done');
     }
   }
 });

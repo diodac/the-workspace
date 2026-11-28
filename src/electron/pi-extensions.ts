@@ -7,6 +7,8 @@ import previewAsset from '../backend/terminal/pi-response-preview.ts?asset';
 import delegationAsset from '../backend/terminal/pi-delegation.ts?asset';
 import browserAsset from '../backend/terminal/pi-browser.ts?asset';
 import notifyAsset from '../backend/terminal/pi-notify.ts?asset';
+import hostRequestAsset from '../backend/terminal/pi-host-request.ts?asset';
+import inboxStateAsset from '../backend/terminal/pi-inbox-state.ts?asset';
 import launchAsset from '../backend/terminal/pi-launch.ts?asset';
 import { piProfileFile, type PiExtensionSpec, type PiLaunchProfile } from '../backend/terminal/pi-launch';
 
@@ -26,6 +28,8 @@ export async function installPiExtensions(profile: string): Promise<PiLaunchProf
   // Pi keeps its original -e paths for /reload even while new app builds replace bundled assets.
   await Promise.all([
     installAsset(restartAsset, join(directory, 'pi-app-restart.ts')),
+    installAsset(hostRequestAsset, join(directory, 'pi-host-request.ts')),
+    installAsset(inboxStateAsset, join(directory, 'pi-inbox-state.ts')),
     installAsset(launchAsset, join(directory, 'pi-launch.ts')),
   ]);
   await Promise.all(registry.map(({ file, asset }) => installAsset(asset, join(directory, file))));

@@ -3,6 +3,7 @@ import { createConnection } from 'node:net';
 import { dirname } from 'node:path';
 import { isPiLinkId, type PiResponseRef } from '../../shared/workspace-links';
 import { readMcpApps } from '../../shared/mcp-app';
+import { readPiSleepPoint, type PiSleepPoint } from './pi-sleep-store';
 
 const maxTextBytes = 48 * 1024;
 type PiTextCommand = 'insert-draft' | 'append-draft';
@@ -11,9 +12,10 @@ type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
   | { command: 'list-mcp-apps' } | { command: 'close-mcp-app'; id: string }
   | { command: 'snapshot-history'; sessionId: string; destination: string }
   | { command: 'append-history-draft'; sessionId: string; text: string }
-  | { command: 'manual-forwarding'; enabled?: boolean };
+  | { command: 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
+  | { command: 'prepare-sleep' } | ({ command: 'sleep' } & PiSleepPoint);
 
-type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown; saved?: unknown; forwarding?: unknown };
+type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown; saved?: unknown; forwarding?: unknown; sessionId?: unknown; point?: unknown; sleeping?: unknown };
 
 async function request(path: string, input: PiRequest, maxReplyBytes: number, timeout = 2000) {
   const folder = await lstat(dirname(path)).catch(() => null);
@@ -41,6 +43,20 @@ async function request(path: string, input: PiRequest, maxReplyBytes: number, ti
   });
 }
 
+export async function currentPiConversation(path: string) {
+  const reply = await request(path, { command: 'current-conversation' }, 1024);
+  return isPiLinkId(reply?.sessionId) ? reply.sessionId : undefined;
+}
+
+export async function preparePiSleep(path: string) {
+  return readPiSleepPoint((await request(path, { command: 'prepare-sleep' }, 16 * 1024))?.point);
+}
+
+export async function requestPiSleep(path: string, point: PiSleepPoint): Promise<boolean | undefined> {
+  const reply = await request(path, { ...point, command: 'sleep' }, 1024);
+  return typeof reply?.sleeping === 'boolean' ? reply.sleeping : undefined;
+}
+
 export async function subagentForwarding(path: string, enabled?: boolean): Promise<boolean> {
   const reply = await request(path, { command: 'manual-forwarding', enabled }, 1024);
   if (typeof reply?.forwarding !== 'boolean') throw new Error('Forwarding controls are unavailable in this session. Start a new subagent to use them.');
@@ -48,9 +64,11 @@ export async function subagentForwarding(path: string, enabled?: boolean): Promi
 }
 
 export async function readPiViewState(path: string) {
-  // Older extensions support the same request without the history field.
   const reply = await request(path, { command: 'list-mcp-apps' }, 32 * 1024);
-  return { apps: readMcpApps(reply?.apps), historySessionId: isPiLinkId(reply?.historySessionId) ? reply.historySessionId : null };
+  const historySessionId = isPiLinkId(reply?.historySessionId) ? reply.historySessionId : null;
+  // Older extensions only report the ID after compaction.
+  const sessionId = isPiLinkId(reply?.sessionId) ? reply.sessionId : historySessionId;
+  return { apps: readMcpApps(reply?.apps), sessionId, historySessionId };
 }
 
 export async function snapshotPiHistory(path: string, sessionId: string, destination: string): Promise<void> {

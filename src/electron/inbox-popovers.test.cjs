@@ -54,8 +54,7 @@ async function openInbox(t, { mockWallClock = false } = {}) {
     } while (Date.now() < deadline);
     throw new Error('Open Workspace menu did not become enabled.');
   });
-  await page.getByRole('button', { name: 'Add module', exact: true }).click();
-  await page.getByRole('button', { name: 'Show Inbox', exact: true }).click();
+  await page.getByRole('button', { name: 'Pin Inbox', exact: true }).click();
   const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
   const add = inbox.getByRole('button', { name: 'Add', exact: true });
   const addPanel = page.getByRole('dialog', { name: 'Add case', exact: true });
@@ -86,6 +85,7 @@ async function assertFocus(locator) {
 async function addCase({ inbox, add, addPanel }, name, fields = {}) {
   await add.click();
   await title(addPanel).fill(name);
+  if (fields.note) await addPanel.getByRole('textbox', { name: 'Note (optional)' }).fill(fields.note);
   if (fields.url) await link(addPanel).fill(fields.url);
   if (fields.due) await deadline(addPanel).fill(fields.due);
   await save(addPanel).click();
@@ -100,6 +100,9 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   const { page, inbox, add, addPanel, editPanel, snoozePanel } = fixture;
   await add.click();
   await assertFocus(title(addPanel));
+  const trigger = await add.boundingBox();
+  const popover = await addPanel.boundingBox();
+  assert.ok(Math.abs(popover.x - trigger.x) < 1, 'Add case aligns with the left edge of its trigger');
   await save(addPanel).click();
   assert.ok(await title(addPanel).evaluate(input => input.validity.valueMissing));
   await title(addPanel).fill('Never saved');
@@ -124,7 +127,7 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   const url = 'https://example.invalid/checklist';
   const row = await addCase(fixture, 'Review checklist', { url, due });
   await assertFocus(add);
-  await row.getByRole('button', { name: 'Open link' }).waitFor();
+  await row.getByRole('link', { name: 'example.invalid' }).waitFor();
   await row.locator('time').waitFor();
   await openEdit(row);
   await assertFocus(title(editPanel));
@@ -138,7 +141,7 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   await deadline(editPanel).fill('');
   await save(editPanel).click();
   await editPanel.waitFor({ state: 'hidden' });
-  await row.getByRole('button', { name: 'Open link' }).waitFor({ state: 'hidden' });
+  await row.getByRole('link').waitFor({ state: 'hidden' });
   await row.locator('time').waitFor({ state: 'hidden' });
 
   await row.hover();
@@ -170,6 +173,88 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   await row.waitFor({ state: 'hidden' });
   await inbox.getByRole('radio', { name: /^Snoozed/ }).click();
   await row.getByText(`Returns ${future} 16:35:00`).waitFor();
+});
+
+test('Inbox notes appear below the title and brighten on pointer or keyboard focus', { timeout: 30_000 }, async t => {
+  const fixture = await openInbox(t);
+  const { page, editPanel } = fixture;
+  const note = 'Compare with Tuesday.';
+  const row = await addCase(fixture, 'Review the rollout', { note });
+  const body = row.getByText(note, { exact: true });
+  const heading = row.getByRole('heading');
+  const color = locator => locator.evaluate(el => getComputedStyle(el).color);
+  await page.mouse.move(0, 0);
+  const muted = await color(body);
+  const foreground = await color(heading);
+  assert.notEqual(muted, foreground);
+  const bounds = await body.boundingBox();
+  const titleBounds = await heading.boundingBox();
+  assert.ok(bounds.y >= titleBounds.y + titleBounds.height);
+  const noteElement = await body.elementHandle();
+  const editButton = row.getByRole('button', { name: 'Edit', exact: true });
+  const timing = locator => locator.evaluate(el => {
+    const { transitionDuration, transitionTimingFunction } = getComputedStyle(el);
+    return [transitionDuration.split(',')[0], transitionTimingFunction.split(',')[0]];
+  });
+  assert.deepEqual(await timing(body), await timing(editButton));
+  const expectColor = expected => page.waitForFunction(([el, value]) => getComputedStyle(el).color === value, [noteElement, expected]);
+  await heading.hover();
+  await expectColor(foreground);
+  assert.deepEqual(await body.boundingBox(), bounds);
+  await page.mouse.move(0, 0);
+  await expectColor(muted);
+  await editButton.focus();
+  await expectColor(foreground);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await body.evaluate(el => getComputedStyle(el).transitionDuration), '0s');
+  await openEdit(row);
+  const editNote = editPanel.getByRole('textbox', { name: 'Note (optional)' });
+  assert.equal(await editNote.inputValue(), note);
+  await editNote.fill('');
+  await save(editPanel).click();
+  await body.waitFor({ state: 'detached' });
+});
+
+test('Now pins stay above incoming cases and follow the workspace limit in Settings', { timeout: 30_000 }, async t => {
+  const fixture = await openInbox(t);
+  const { desktop, inbox, page } = fixture;
+  const now = inbox.getByRole('region', { name: 'Now', exact: true });
+  const queue = inbox.getByRole('list', { name: 'Cases', exact: true });
+  const pin = row => row.getByRole('button', { name: 'Pin to Now', exact: true });
+  const first = await addCase(fixture, 'First task to focus on');
+  await pin(first).click();
+  await now.getByRole('heading', { name: 'First task to focus on' }).waitFor();
+  const second = await addCase(fixture, 'New case');
+  await pin(second).waitFor({ state: 'detached' });
+  assert.equal(await now.getByRole('listitem').count(), 1);
+  await now.getByRole('button', { name: 'Unpin from Now', exact: true }).click();
+  await pin(second).waitFor();
+  await pin(first).click();
+  await pin(second).waitFor({ state: 'detached' });
+
+  async function changeLimit(old, next) {
+    await desktop.evaluate(({ BrowserWindow, Menu }) => {
+      Menu.getApplicationMenu().getMenuItemById('open-settings').click({}, BrowserWindow.getAllWindows()[0], {});
+    });
+    await page.getByRole('dialog', { name: 'Jira Cloud' }).getByRole('button', { name: 'Inbox', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Inbox settings' });
+    const input = settings.getByRole('spinbutton', { name: 'Now limit' });
+    await input.waitFor();
+    await page.waitForFunction(([el, value]) => el.value === value, [await input.elementHandle(), String(old)]);
+    await input.fill(String(next));
+    await settings.getByRole('button', { name: 'Save Inbox settings' }).click();
+    await settings.waitFor({ state: 'hidden' });
+  }
+  await changeLimit(1, 2);
+  await pin(second).click();
+  await now.getByRole('heading', { name: 'New case', exact: true }).waitFor();
+  const third = await addCase(fixture, 'Another arrival');
+  await queue.getByRole('heading', { name: 'Another arrival' }).waitFor();
+  assert.deepEqual(await now.getByRole('heading', { level: 3 }).allTextContents(), ['First task to focus on', 'New case']);
+  await changeLimit(2, 0);
+  await now.waitFor({ state: 'hidden' });
+  await queue.getByRole('heading', { name: 'First task to focus on' }).waitFor();
+  assert.equal(await pin(third).count(), 0);
 });
 
 test('Inbox restores expired snoozes on system resume without waiting for the timer', { timeout: 30_000 }, async t => {

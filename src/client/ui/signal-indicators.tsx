@@ -1,4 +1,4 @@
-import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleQuestionMark, CircleX, LoaderCircle } from 'lucide-react';
+import { Circle, CircleAlert, CircleCheck, CircleDashed, CircleQuestionMark, CircleX, LoaderCircle, Moon } from 'lucide-react';
 
 const indicators = {
   'agent-working': { Icon: LoaderCircle, label: 'Agent working', spinning: true },
@@ -8,6 +8,7 @@ const indicators = {
   'agent-error': { Icon: CircleAlert, label: 'Agent error' },
   'agent-idle': { Icon: Circle, label: 'Agent idle' },
   'agent-unknown': { Icon: CircleDashed, label: 'Agent status unknown' },
+  'agent-sleeping': { Icon: Moon, label: 'Pi session sleeping' },
   'agent-exited': { Icon: CircleX, label: 'Agent exited' },
   'browser-loading': { Icon: LoaderCircle, label: 'Page loading', spinning: true, size: 14 },
 } satisfies Record<string, { Icon: typeof Circle; label: string; spinning?: boolean; size?: number }>;

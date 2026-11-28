@@ -20,9 +20,9 @@ const terminalColors = {
   light: { background: '#ffffff', foreground: '#0a0a0a', cursor: '#0a0a0a' },
 } satisfies Record<'dark' | 'light', TerminalColors>;
 
-type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' }>;
-export function TerminalView({ root, context, target, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, attachFromSource }: {
-  root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number;
+type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'conversation-source' }>;
+export function TerminalView({ root, context, target, visible, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
+  root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number; visible: boolean;
   onFocus?(): void;
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
   onImageActivate(image: ImageSource): void;
@@ -32,6 +32,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   onAttachmentChange(attachment?: string): void;
   onMcpApps?(snapshot: McpAppsSnapshot): void;
   onOpenHistory(ref: PiHistoryRef): void;
+  onPiConversationChange?(ref?: PiHistoryRef): void;
   attachFromSource?: SourceTarget;
 }) {
   const { kind: contextKind, id: contextId } = context;
@@ -48,6 +49,7 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   const focusHandled = useEffectEvent(onFocusHandled);
   const attachmentChanged = useEffectEvent(onAttachmentChange);
   const appsChanged = useEffectEvent((snapshot: McpAppsSnapshot) => onMcpApps?.(snapshot));
+  const conversationChanged = useEffectEvent((ref?: PiHistoryRef) => onPiConversationChange?.(ref));
   const getPiScrollSensitivity = useEffectEvent(() => piScrollSensitivity);
   // Apply to a new attachment only; focusing a live view should not reconnect its stream.
   const getAttachSource = useEffectEvent(() => attachFromSource);
@@ -60,6 +62,13 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
   const [historySessionId, setHistorySessionId] = useState<string | null>(null);
   const [state, setState] = useState<{ kind: 'connecting' | 'attached' | 'closed'; message?: string }>({ kind: 'connecting' });
 
+  useLayoutEffect(() => {
+    const attachment = current.current;
+    if (!visible || state.kind !== 'attached' || !attachment || program !== 'pi') return;
+    void window.workspace.setTerminalVisibility(attachment, true).catch(() => {});
+    return () => { void window.workspace.setTerminalVisibility(attachment, false).catch(() => {}); };
+  }, [program, state.kind, visible]);
+
   useEffect(() => {
     const element = host.current!;
     const api = window.workspace;
@@ -68,14 +77,19 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
     let linkRequest: AbortController | undefined;
     let appsTimer: ReturnType<typeof setTimeout> | undefined;
     let lastApps = '';
+    let lastSessionId: string | null | undefined;
 
     async function observePi(attachment: string) {
       const view = await api.getPiViewState(attachment).catch(() => undefined);
       if (!active || id !== attachment) return;
       if (view) {
-        const { apps, historySessionId } = view;
+        const { apps, historySessionId, sessionId } = view;
         const ids = apps.map(({ id }) => id).join(',');
         if (ids !== lastApps) { lastApps = ids; appsChanged({ attachment, apps }); }
+        if (sessionId !== lastSessionId) {
+          lastSessionId = sessionId;
+          conversationChanged(sessionId ? { attachment, sessionId } : undefined);
+        }
         setHistorySessionId(historySessionId);
       }
       appsTimer = setTimeout(() => void observePi(attachment), view ? 750 : 2500);
@@ -85,6 +99,8 @@ export function TerminalView({ root, context, target, actionsHost, piScrollSensi
       clearTimeout(appsTimer);
       if (id && lastApps) appsChanged({ attachment: id, apps: [] });
       lastApps = '';
+      lastSessionId = undefined;
+      if (program === 'pi') conversationChanged();
       setHistorySessionId(null);
     }
 

@@ -195,8 +195,13 @@ test('dialogs preserve validation, focus and dismissal, including a pending Jira
   await address.focus();
   await clickAppMenu(desktop, 'open-settings');
   await focused(cancel);
+  const inboxSettings = jira.getByRole('button', { name: 'Inbox', exact: true });
+  await page.keyboard.press('Tab');
+  await focused(inboxSettings);
   await page.keyboard.press('Tab');
   await focused(site);
+  await page.keyboard.press('Shift+Tab');
+  await focused(inboxSettings);
   await page.keyboard.press('Shift+Tab');
   await focused(cancel);
   assert.equal(await save.isDisabled(), true);

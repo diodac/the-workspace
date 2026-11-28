@@ -5,11 +5,12 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, MouseEventHandler, PointerEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { TabMenuAction } from '../../shared/desktop-api';
+import type { PiHistoryRef } from '../../shared/pi-history';
 import { SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 import { TabNameDialog } from '../ui/tab-name-dialog';
-import { ModuleReferenceContext, useModuleReferences } from './module-reference';
+import { ModuleReference, ModuleReferenceContext, useModuleReferences } from './module-reference';
 import { ZoneTabStrip } from './zone-tab-strip';
-import type { SplitDirection, SplitPlacement, ZoneModule, ZoneTree } from './zone-tree';
+import type { ModuleState, SplitDirection, SplitPlacement, ZoneModule, ZoneTree } from './zone-tree';
 
 type ModuleChoice<Module> = { value: Module; label: string };
 
@@ -29,11 +30,13 @@ interface ZoneLayoutProps<Module> {
   moduleTitle(module: Module, moduleId: string): string;
   renderTabIcon?(module: ZoneModule<Module>): ReactNode;
   showTabMenu(x: number, y: number, canDetach: boolean, attachment?: string): Promise<TabMenuAction | null>;
+  onOpenPiHistory?(moduleId: string, ref: PiHistoryRef): void;
   onRenameModule(moduleId: string, title?: string): void;
   moduleSignals?(module: ZoneModule<Module>): readonly ViewSignal[];
+  moduleReference?(module: Module): string | undefined;
   renderTabActions?(module: ZoneModule<Module>, zoneId: string): ReactNode;
   moduleHandlesClose?(module: Module): boolean;
-  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; actionsHost: HTMLElement; onAttachmentChange(attachment?: string): void }): ReactNode;
+  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; state?: ModuleState; actionsHost: HTMLElement; onAttachmentChange(attachment?: string): void }): ReactNode;
   renderEmpty(id: string): ReactNode;
 }
 
@@ -100,7 +103,7 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, onA
 
   return createPortal(<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-tab`} hidden={!selected} className="min-h-0 flex-1">
     <div className="zone-module-body">
-      {render(entry.value, { moduleId: entry.id, zoneId, selected, actionsHost, onAttachmentChange })}
+      {render(entry.value, { moduleId: entry.id, zoneId, selected, state: entry.state, actionsHost, onAttachmentChange })}
     </div>
   </div>, panelHost);
 }
@@ -148,7 +151,7 @@ function ZoneDivider({ direction, ratio, bounds, available, onResize }: {
   const axis = (event: PointerEvent) => columns ? event.clientX : event.clientY;
   return <div role="separator" aria-label="Resize zones" aria-orientation={columns ? 'vertical' : 'horizontal'}
     aria-valuemin={15} aria-valuemax={85} aria-valuenow={Math.round(ratio * 100)} tabIndex={0}
-    className={`absolute zone-divider ${columns ? 'zone-divider-columns' : 'zone-divider-rows'}`}
+    className={`absolute resize-divider ${columns ? 'resize-divider-columns' : 'resize-divider-rows'}`}
     style={position(bounds)}
     onPointerDown={(event) => {
       if (event.button !== 0 || !event.isPrimary) return;
@@ -182,8 +185,8 @@ const dropZone = (target: EventTarget | null) => target instanceof Element
   ? target.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
 
 export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
-  onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onRenameModule,
-  renderTabIcon, moduleSignals, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
+  onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule,
+  renderTabIcon, moduleSignals, moduleReference, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
   const prefix = useId();
   const { setHint, moduleId: referencedModule } = useModuleReferences();
   const panelId = (moduleId: string) => `${prefix}-module-${moduleId}`;
@@ -199,6 +202,9 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
       const action = await showTabMenu(x, y, canDetach, attachments.current.get(module.id));
       if (action === 'rename') setNameEditor({ id: module.id, title, customized: module.title !== undefined });
       else if (action === 'detach' && canDetach) onCloseModule(zoneId, module.id);
+      else if (typeof action === 'object' && action?.kind === 'open-pi-history' && action.ref.attachment === attachments.current.get(module.id)) {
+        onOpenPiHistory?.(module.id, action.ref);
+      }
     } catch { /* A workspace change may invalidate the menu. */ }
   }
 
@@ -279,7 +285,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
       </>;
       return <section key={`zone:${id}`} aria-label="Zone" inert={hidden} style={position(maximized ? fullBounds : entry.bounds)}
         data-zone-id={id} data-module-drop={target === id || undefined}
-        className={`${hidden ? 'invisible ' : ''}absolute flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border focus-within:border-ring focus-within:ring-1 focus-within:ring-ring`}>
+        className={`${hidden ? 'invisible ' : ''}absolute flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border focus-within:border-primary-action`}>
         <header className="zone-header">
           {/* Zone tabs select on roving keys, enter on click, and leave selection alone when a drag starts.
               Radix Tabs select on mouse-down and only couple roving to selection via focus in automatic mode. */}
@@ -294,7 +300,8 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                 const selected = module.id === activeId;
                 const indicatorId = signals?.length ? `${panel}-indicator` : undefined;
                 return <div key={module.id} className="zone-tab" data-active={selected}>
-                  <button type="button" id={triggerId} role="tab" aria-selected={selected} aria-controls={panel}
+                  <ModuleReference moduleId={moduleReference?.(module.value)}>{(reference) => <button {...reference}
+                    type="button" id={triggerId} role="tab" aria-selected={selected} aria-controls={panel}
                     aria-label={title} aria-describedby={indicatorId} aria-haspopup="menu"
                     tabIndex={selected ? 0 : -1} className="zone-tab-label" data-referenced={module.id === referencedModule || undefined} draggable title={title}
                     onClick={() => enterModule(module)}
@@ -328,7 +335,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                     {icon && <span aria-hidden="true" className="inline-flex shrink-0">{icon}</span>}
                     {indicatorId && <span id={indicatorId} className="inline-flex shrink-0"><SignalIndicators signals={signals} /></span>}
                     <span className="min-w-0 truncate">{title}</span>
-                  </button>
+                  </button>}</ModuleReference>
                   {renderTabActions?.(module, id)}
                   <span id={`${panel}-actions`} />
                   {!moduleHandlesClose?.(module.value) &&

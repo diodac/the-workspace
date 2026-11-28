@@ -1,13 +1,38 @@
+@layer utilities {
+  .inbox-card { --inbox-action-transition: 100ms ease-out; }
+  .inbox-note { transition: color var(--inbox-action-transition); }
+
+  @media (hover: hover) {
+    .inbox-actions button {
+      transition: opacity var(--inbox-action-transition), background-color var(--inbox-action-transition),
+        border-color var(--inbox-action-transition), color var(--inbox-action-transition);
+    }
+    .inbox-card:not(:hover, :focus-within, :has([aria-expanded='true'])) .inbox-actions {
+      button { border-color: transparent; background-color: transparent; }
+      .inbox-edit { opacity: 0; pointer-events: none; }
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .inbox-actions button, .inbox-note { transition: none; }
+  }
+}
+
 @layer components {
   .inbox-sidebar-toggle[aria-pressed='true'] {
-    @apply bg-accent text-accent-foreground ring-1 ring-inset ring-border;
+    @apply bg-accent text-accent-foreground;
   }
+  .inbox-sidebar-toggle[aria-pressed='true'][data-counted] {
+    @apply ring-1 ring-inset ring-border;
+  }
+  .inbox-sidebar-toggle:not([data-counted]):hover { box-shadow: none; }
   .inbox-sidebar-slot {
-    @apply relative flex min-h-0 shrink-0 flex-col;
-    width: var(--inbox-sidebar-width, min(25rem, 45%));
+    @apply relative flex min-h-0 flex-col;
+    grid-area: 1 / 1 / -1 / 2;
+    width: var(--inbox-sidebar-width, 25rem);
   }
   .inbox-sidebar-slot[data-mode='overlay'] {
     @apply absolute inset-y-0 left-0 z-30;
+    grid-area: 3 / 1 / -1 / -1;
     width: var(--inbox-sidebar-width, min(25rem, 65%));
     .inbox-sidebar { @apply shadow-xl; }
   }
@@ -18,13 +43,7 @@
   }
   .inbox-sidebar { @apply flex min-h-0 flex-1 flex-col border-r border-border bg-background; }
   .inbox-sidebar .inbox-inner { @apply px-3; }
-  .inbox-sidebar-divider {
-    @apply absolute inset-y-0 right-0 z-20 w-1.5 cursor-col-resize touch-none select-none;
-  }
-  .inbox-sidebar-slot[data-resizing] > .inbox-sidebar-divider,
-  .inbox-sidebar-divider:is(:hover, :focus-visible) {
-    @apply bg-accent outline-none shadow-[inset_-2px_0_var(--ring)];
-  }
+  .inbox-sidebar-divider { @apply absolute inset-y-0 right-0 z-20 w-2; }
 
   .inbox-view {
     @apply min-h-0 flex-1 overflow-y-auto bg-background;
@@ -34,34 +53,16 @@
     @apply mx-auto max-w-5xl px-4 py-3 sm:px-6;
     --inbox-card-inset: .875rem;
   }
-  .inbox-tab-icon { color: light-dark(#2f5eaa, #9bc3ff); }
-  .inbox-controls { @apply flex flex-wrap items-start gap-2.5 border-b border-border pb-2.5; }
+  .inbox-controls { @apply flex flex-wrap items-start gap-2.5 pb-2.5; }
   .inbox-toolbar-filters { @apply flex min-w-0 flex-1 flex-wrap items-center gap-2; }
   .inbox-list { @apply grid gap-2.5 pt-3; }
-  .inbox-source { @apply grid size-10 shrink-0 place-items-center rounded-lg; }
-  .inbox-source-pi { background: light-dark(#eeebff, #312653); color: light-dark(#5941a3, #d7c9ff); }
-  .inbox-source-slack { background: light-dark(#f9eaf3, #43243a); color: light-dark(#872d68, #f3bde1); }
-  .inbox-source-github, .inbox-source-manual { @apply bg-muted text-foreground; }
-  .inbox-source-link { background: light-dark(#e6f2fb, #20394c); color: light-dark(#245d87, #b6ddff); }
+  .inbox-source-pi { color: light-dark(#5941a3, #d7c9ff); }
+  .inbox-source-slack { color: light-dark(#872d68, #f3bde1); }
+  .inbox-source-github, .inbox-source-manual { @apply text-muted-foreground; }
+  .inbox-source-link { color: light-dark(#245d87, #b6ddff); }
   .inbox-stale {
     --inbox-stale-background: light-dark(#fff2d1, #422f12);
     --inbox-stale-foreground: light-dark(#7a5011, #f3d29a);
-  }
-  @media (hover: hover) {
-    .inbox-list { @apply pb-10; }
-    .inbox-card { @apply relative; }
-    .inbox-card-actions {
-      /* Hidden actions stay tabbable; focus reveals the whole footer. */
-      @apply pointer-events-none absolute inset-x-0 top-full -mt-px border shadow-md opacity-0;
-    }
-    .inbox-card:is(:hover, :focus-within, :has(.inbox-card-actions > [data-state='open'])) {
-      --inbox-card-bottom-radius: 0px;
-      .inbox-card-actions { @apply pointer-events-auto z-10 opacity-100; }
-    }
-    .inbox-card:hover .inbox-card-actions { @apply z-20; }
-    @container (width < 340px) {
-      .inbox-list { @apply pb-24; }
-    }
   }
   .inbox-empty { @apply mt-3 border border-border; }
   .inbox-popover.inbox-add-popover { @apply min-w-0 p-3.5; width: min(27.3rem, var(--radix-popover-content-available-width)); }

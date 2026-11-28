@@ -17,7 +17,7 @@ function priority({ question, state }: SessionActivity['activity']) {
   if (question) return 4;
   if (state === 'working' || state === 'blocked' || state === 'error') return 3;
   if (state === 'done') return 2;
-  return state === 'exited' ? 0 : 1;
+  return state === 'exited' ? -1 : state === 'sleeping' ? 0 : 1;
 }
 
 export function DashboardCard({task, rules, agents, pinned, togglePin, open}: Props) {
@@ -32,7 +32,7 @@ export function DashboardCard({task, rules, agents, pinned, togglePin, open}: Pr
         {!!task.tags.length && <span className="flex w-full min-w-0 flex-wrap gap-2 px-4 pt-1 pb-3"><TaskTags tags={task.tags} rules={rules} /></span>}
         {reported && <span className="mt-auto flex w-full min-w-0 items-center gap-2 rounded-b-xl border-t border-border bg-muted/30 px-4 py-3">
           <SignalIndicators signals={agentSignals(reported.activity)} />
-          <span className="text-xs font-medium">Pi <code className="rounded bg-muted px-1.5 py-0.5" title="Herdr terminal ID">{reported.address}</code> <span className="font-normal text-muted-foreground">· {reported.activity.state === 'exited' ? 'Session ended' : reported.activity.state === 'unknown' ? 'Session unconfirmed' : 'Live session'}</span></span>
+          <span className="text-xs font-medium">Pi {reported.activity.state !== 'sleeping' && <code className="rounded bg-muted px-1.5 py-0.5" title="Herdr terminal ID">{reported.address}</code>} <span className="font-normal text-muted-foreground">· {reported.activity.state === 'sleeping' ? 'Sleeping session' : reported.activity.state === 'exited' ? 'Session ended' : reported.activity.state === 'unknown' ? 'Session unconfirmed' : 'Live session'}</span></span>
         </span>}
       </Button>
       <Button type="button" variant="compact-ghost" size="icon-sm"

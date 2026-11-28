@@ -3,14 +3,23 @@ import { rmdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { dirname } from 'node:path';
+import { requestWorkspaceHost } from './pi-host-request';
+import { inboxPromptTitle, writeInboxConversation, type InboxConversation } from './pi-inbox-state';
 
-type Message = { role: string; content?: { type: string; text?: string }[] };
+type Message = { role: string; content?: string | { type: string; text?: string }[] };
 type Entry = { type: string; id: string; message?: Message; customType?: string; data?: { entryId?: string } };
-type Session = { getSessionId(): string; getEntry(id: string): Entry | undefined; getBranch(): Entry[]; getHeader(): unknown };
+type Session = { getSessionId(): string; getSessionFile(): string | undefined; getEntry(id: string): Entry | undefined; getBranch(): Entry[]; getHeader(): unknown;
+  getLeafId(): string | null; getEntries(): Entry[] };
 type Context = {
   sessionManager: Session;
   hasUI: boolean;
+  cwd: string;
+  isIdle(): boolean;
+  hasPendingMessages(): boolean;
+  shutdown(): void;
   ui: {
+    onTerminalInput(handler: (data: string) => void): () => void;
+    getEditorComponent(): unknown;
     getEditorText(): string;
     pasteToEditor(text: string): void;
     setEditorText(text: string): void;
@@ -24,8 +33,11 @@ type Pi = {
   events?: {
     on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void;
     emit(name: 'workspace:manual-forwarding:v1', request: { enabled?: boolean; current?: boolean }): void;
+    emit(name: 'workspace:can-sleep:v1', request: { allowed?: boolean }): void;
   };
-  on(name: 'session_start' | 'session_tree' | 'session_compact', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
+  on(name: 'session_start' | 'session_tree' | 'session_compact' | 'ui_prompt_start' | 'ui_prompt_end' | 'agent_start', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
+  on(name: 'input', handler: (event: { text: string; source: string; images?: unknown[] }, ctx: Context) => Promise<void>): void;
+  on(name: 'agent_settled', handler: (event: { aborted?: boolean }, ctx: Context) => Promise<void>): void;
   on(name: 'session_shutdown', handler: (event: { reason: string }) => void | Promise<void>): void;
   on(name: 'turn_end', handler: (event: Turn) => { entries: unknown[] } | undefined): void;
   registerMarkdownTransformer(transform: (markdown: string, info: { messageId?: string; isStreaming: boolean }) => string, options: { messageTypes: string[] }): void;
@@ -47,12 +59,53 @@ export function appendToDraft(draft: string, text: string): string {
 export default function installResponsePreview(pi: Pi): void {
   const socketPath = process.env.WORKSPACE_PI_PREVIEW_SOCKET;
   if (!socketPath || !process.stdout.isTTY) return;
+  const inbox = process.env.WORKSPACE_DELEGATION_ID ? undefined : process.env.WORKSPACE_INBOX_RESPONSES;
+  const taskId = process.env.WORKSPACE_INBOX_TASK || undefined;
+  const tabId = process.env.WORKSPACE_INBOX_TAB || undefined;
+  let latestTitle: string | undefined;
+
+  async function publish(ctx: Context, state: InboxConversation['state'], title: string) {
+    const sessionId = ctx.sessionManager.getSessionId();
+    const sessionFile = ctx.sessionManager.getSessionFile();
+    if (!inbox || !ctx.hasUI || !validId(sessionId) || !sessionFile) return;
+    try { await writeInboxConversation(inbox, { sessionId, sessionFile, taskId, tabId, title, state, version: randomUUID(), updatedAt: Date.now() }); }
+    catch { ctx.ui.setStatus('workspace-inbox', 'Could not update the Workspace Inbox'); }
+  }
   let session: Session | undefined;
   let insertDraft: ((text: string, append: boolean) => boolean) | undefined;
   let listening = false;
   let linked = new Set<string>();
   let historySessionId: string | null = null;
   const apps = new Map<string, AppView>();
+  let sleepContext: Context | undefined;
+  let stopWatchingInput: (() => void) | undefined;
+  let inputRevision = 0;
+  let startedAtRevision: number | undefined;
+  let safeAtRevision = 0;
+  let prompts = 0;
+  let shuttingDown = false;
+  pi.on('ui_prompt_start', () => { prompts++; });
+  pi.on('ui_prompt_end', () => { prompts = Math.max(0, prompts - 1); });
+  pi.on('agent_start', () => { startedAtRevision ??= inputRevision; });
+
+  function sleepPoint() {
+    const ctx = sleepContext;
+    if (!ctx || !session || !listening || shuttingDown || prompts || apps.size || inputRevision !== safeAtRevision
+      || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText() || ctx.ui.getEditorComponent()) return;
+    if (process.env.WORKSPACE_DELEGATION_PROFILE) {
+      const decision: { allowed?: boolean } = {};
+      pi.events?.emit('workspace:can-sleep:v1', decision);
+      if (decision.allowed !== true) return;
+    }
+    const sessionId = session.getSessionId();
+    const sessionFile = session.getSessionFile();
+    const leafId = session.getLeafId();
+    if (!validId(sessionId) || !sessionFile || !validId(leafId) || session.getEntries().at(-1)?.id !== leafId) return;
+    const user = session.getBranch().findLast(entry => entry.type === 'message' && entry.message?.role === 'user')?.message;
+    const text = typeof user?.content === 'string' ? user.content : user ? blocks(user).join(' ') : '';
+    return { sessionId, sessionFile, leafId, cwd: ctx.cwd, title: latestTitle ?? inboxPromptTitle(text) };
+  }
+
   pi.events?.on('workspace:mcp-apps:host:v1', (request) => {
     if (!listening || !session || request.open) return;
     request.open = (view) => {
@@ -87,8 +140,30 @@ export default function installResponsePreview(pi: Pi): void {
       socket.off('data', read);
       try {
         const request = JSON.parse(input);
+        if (request?.command === 'prepare-sleep') {
+          socket.end(JSON.stringify({ point: sleepPoint() }));
+          return;
+        }
+        if (request?.command === 'sleep') {
+          const point = sleepPoint();
+          if (!point || point.sessionId !== request.sessionId || point.sessionFile !== request.sessionFile || point.leafId !== request.leafId || point.cwd !== request.cwd) {
+            socket.end('{"sleeping":false}');
+            return;
+          }
+          // Check again in the final request, then enter Pi's normal shutdown synchronously.
+          shuttingDown = true;
+          sleepContext!.shutdown();
+          socket.end('{"sleeping":true}');
+          return;
+        }
+        if (shuttingDown) { socket.end('{"error":"shutting-down"}'); return; }
+        if (request?.command === 'current-conversation') {
+          socket.end(JSON.stringify({ sessionId: session?.getSessionId() }));
+          return;
+        }
         if (request?.command === 'list-mcp-apps') {
-          socket.end(JSON.stringify({ historySessionId, apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
+          socket.end(JSON.stringify({ sessionId: session?.getSessionId(), historySessionId,
+            apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
           return;
         }
         if (request?.command === 'manual-forwarding') {
@@ -112,13 +187,12 @@ export default function installResponsePreview(pi: Pi): void {
         if (request?.command === 'snapshot-history') {
           const current = session;
           const header = current?.getHeader();
-          const branch = current && request.sessionId === current.getSessionId() ? current.getBranch() : [];
-          if (!header || !branch.some(({ type }) => type === 'compaction') || typeof request.destination !== 'string') {
+          if (!current || !header || request.sessionId !== current.getSessionId() || typeof request.destination !== 'string') {
             socket.end('{"error":"history-unavailable"}');
             return;
           }
           // The on-disk last entry may be on a different branch after /tree navigation.
-          const snapshot = [header, ...branch].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
+          const snapshot = [header, ...current.getBranch()].map((entry) => JSON.stringify(entry)).join('\n') + '\n';
           socket.setTimeout(15_000);
           void writeFile(request.destination, snapshot, { flag: 'wx', mode: 0o600 }).then(
             () => socket.end('{"saved":true}'),
@@ -151,6 +225,11 @@ export default function installResponsePreview(pi: Pi): void {
   pi.on('session_start', async (_event, ctx) => {
     if (!ctx.hasUI) return;
     session = ctx.sessionManager;
+    latestTitle = undefined;
+    if (!process.env.WORKSPACE_DELEGATION_ID && typeof ctx.ui.onTerminalInput === 'function') {
+      sleepContext = ctx;
+      stopWatchingInput = ctx.ui.onTerminalInput(() => { inputRevision++; });
+    }
     insertDraft = (text, append) => {
       try {
         const before = ctx.ui.getEditorText();
@@ -170,6 +249,8 @@ export default function installResponsePreview(pi: Pi): void {
   });
   pi.on('session_shutdown', async ({ reason }) => {
     session = undefined;
+    sleepContext = undefined;
+    stopWatchingInput?.();
     historySessionId = null;
     insertDraft = undefined;
     await Promise.allSettled(Array.from(apps.values(), (app) => app.close()));
@@ -190,6 +271,23 @@ export default function installResponsePreview(pi: Pi): void {
     return href ? `${markdown}\n\n[${buttonLabel}](${href})` : markdown;
   }, { messageTypes: ['assistant'] });
 
+  pi.on('input', async ({ text, source, images }, ctx) => {
+    if (!inbox || source !== 'interactive' || (!text.trim() && !images?.length)) return;
+    latestTitle = inboxPromptTitle(text);
+    await publish(ctx, 'waiting', latestTitle);
+  });
+  pi.on('agent_settled', async (event, ctx) => {
+    // A selector or a terminal-only command opened by input after the turn began
+    // may have no durable state, even if the editor is empty.
+    if (!event.aborted && startedAtRevision === inputRevision) safeAtRevision = inputRevision;
+    startedAtRevision = undefined;
+    if (!inbox) return;
+    const user = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'message' && entry.message?.role === 'user')?.message;
+    const text = typeof user?.content === 'string' ? user.content : user ? blocks(user).join(' ') : '';
+    // When the app is closed or cannot confirm visibility, keep the completion in Inbox.
+    const attention = await requestWorkspaceHost({ attention: true }, 'Inbox attention', undefined, 400).catch(() => undefined);
+    await publish(ctx, attention?.attended ? 'attended' : 'ready', latestTitle ?? inboxPromptTitle(text));
+  });
   pi.on('turn_end', ({ messageEntryId, message, entries }) => {
     // Pi's live Markdown renderer has no message ID; the turn boundary can reference the actual saved entry.
     if (!link(messageEntryId) || message.role !== 'assistant' || !blocks(message).length) return;

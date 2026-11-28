@@ -12,8 +12,13 @@ const api: DesktopApi = {
   addInboxItem: (root, draft) => ipcRenderer.invoke(channels.inboxAdd, root, draft),
   editInboxItem: (root, edit) => ipcRenderer.invoke(channels.inboxEdit, root, edit),
   changeInbox: (root, change) => ipcRenderer.invoke(channels.inboxChange, root, change),
+  deleteInboxItem: (root, ref) => ipcRenderer.invoke(channels.inboxDelete, root, ref),
+  undoInboxDelete: (root, ref) => ipcRenderer.invoke(channels.inboxUndoDelete, root, ref),
+  setInboxNow: (root, change) => ipcRenderer.invoke(channels.inboxNow, root, change),
+  setInboxNowLimit: (root, limit) => ipcRenderer.invoke(channels.inboxNowLimit, root, limit),
   moveInboxToEnd: (root, ref) => ipcRenderer.invoke(channels.inboxMoveToEnd, root, ref),
   openInboxItem: (root, ref) => ipcRenderer.invoke(channels.inboxOpen, root, ref),
+  openPiConversation: (root, href) => ipcRenderer.invoke(channels.openPiConversation, root, href),
   onInboxChanged: listener => {
     const changed = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
     ipcRenderer.on(channels.inboxChanged, changed);
@@ -103,6 +108,7 @@ const api: DesktopApi = {
   writeTerminal: (id, text) => ipcRenderer.invoke(channels.writeTerminal, id, text),
   resizeTerminal: (id, size) => ipcRenderer.invoke(channels.resizeTerminal, id, size),
   updateTerminalColors: (id, colors) => ipcRenderer.invoke(channels.updateTerminalColors, id, colors),
+  setTerminalVisibility: (id, visible) => ipcRenderer.invoke(channels.terminalVisibility, id, visible),
   detachTerminal: (id) => ipcRenderer.invoke(channels.detachTerminal, id),
   endTerminal: (id) => ipcRenderer.invoke(channels.endTerminal, id),
   getRepositoryStatus: (root) => ipcRenderer.invoke(channels.repositoryStatus, root),

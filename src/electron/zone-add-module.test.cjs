@@ -93,7 +93,7 @@ for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and
     const picker = page.getByRole('dialog', { name: 'Add module', exact: true });
     const options = picker.getByRole('button');
     const tasks = picker.getByRole('button', { name: 'Show Tasks' });
-    const inbox = picker.getByRole('button', { name: 'Show Inbox' });
+    const files = picker.getByRole('button', { name: 'Browse files' });
     const focus = page.locator(':focus');
     const closed = () => picker.waitFor({ state: 'detached' });
     if (screenshots) await mkdir(screenshots, { recursive: true });
@@ -106,7 +106,7 @@ for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and
         await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
         await trigger.press('Enter');
         await tasks.and(focus).waitFor();
-        assert.deepEqual(await options.allTextContents(), ['Show Tasks', 'Show Inbox', 'Browse files']);
+        assert.deepEqual(await options.allTextContents(), ['Show Tasks', 'Browse files']);
         const panel = await picker.boundingBox();
         const anchor = await trigger.boundingBox();
         assert.ok(Math.abs(panel.y - (anchor.y + anchor.height + 4)) < 1, 'Picker opens 4px below the trigger');
@@ -117,7 +117,7 @@ for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and
         }
 
         await page.keyboard.press('Tab');
-        await inbox.and(focus).waitFor();
+        await files.and(focus).waitFor();
         await page.keyboard.press('Shift+Tab');
         await tasks.and(focus).waitFor();
         await page.keyboard.press('Escape');
@@ -136,11 +136,11 @@ for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and
     await trigger.press('Space');
     await tasks.and(focus).waitFor();
     await page.keyboard.press('Tab');
-    await inbox.and(focus).waitFor();
+    await files.and(focus).waitFor();
     await page.keyboard.press('Enter');
     await closed();
     await trigger.and(focus).waitFor();
-    await target.getByRole('tab', { name: 'Inbox', selected: true }).waitFor();
+    await target.getByRole('tab', { name: 'Files', selected: true }).waitFor();
     assert.equal(await target.getByRole('tab').count(), 1);
 
     await trigger.click();

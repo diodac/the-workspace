@@ -19,7 +19,7 @@ const closeApp = (snapshot: Snapshot, id: string) => 'attachment' in snapshot
 const moduleValue = (id: string): McpAppsModule => `mcp-apps:${id}`;
 
 export function useMcpAppModules<Module extends string>(tree: ZoneTree<Module | McpAppsModule>,
-  show: (source: string | undefined, value: McpAppsModule, automatic: boolean) => void, close: (moduleId: string) => void) {
+  show: (source: string | undefined, value: McpAppsModule, options: { automatic: boolean }) => void, close: (moduleId: string) => void) {
   const [snapshots, setSnapshots] = useState<Record<string, Snapshot>>({});
   const [closeError, setCloseError] = useState<string>();
   useEffect(() => {
@@ -39,7 +39,7 @@ export function useMcpAppModules<Module extends string>(tree: ZoneTree<Module | 
       delete next[value];
       return next;
     });
-    if (snapshot.apps.length) show(placement ? placement.anchor : source, value, true);
+    if (snapshot.apps.length) show(placement ? placement.anchor : source, value, { automatic: true });
   }
 
   function dismiss(zoneId: string, moduleId: string | undefined, done: () => void) {

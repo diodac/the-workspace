@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createInbox, inboxFile, inboxKey } from './inbox';
+import { createInbox, inboxFile, inboxKey, readAgentInboxFields } from './inbox';
 import { createPiInboxSource, type PiInboxObservation } from './inbox-pi';
 import type { InboxItem } from '../shared/inbox';
 
@@ -85,6 +85,112 @@ test('manual cases need a title but no link, survive a profile reload and can be
   } finally { inbox.close(); await rm(profile, { recursive: true, force: true }); }
 });
 
+test('deleting a completed manual case can be undone and otherwise frees its link after five seconds', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'workspace-inbox-delete-'));
+  const store = inboxFile(profile);
+  const root = '/workspace';
+  let clock = 100;
+  const inbox = createInbox(root, store, noop, () => clock);
+  try {
+    const draft = { title: 'Follow up', url: 'https://example.org/rollout', note: 'Old context' };
+    await inbox.add(draft, verifyTask);
+    const [item] = (await inbox.snapshot()).items;
+    await assert.rejects(inbox.delete(item), /Only completed cases/);
+    await inbox.moveToEnd(item);
+    const snoozed = { kind: 'snoozed', until: 1000 } as const;
+    await inbox.change(change(item, snoozed));
+    await assert.rejects(inbox.delete(item), /Only completed cases/);
+    await inbox.change(change({ ...item, disposition: snoozed }, done));
+    await inbox.delete(item);
+    const [placeholder] = (await inbox.snapshot()).items;
+    assert.equal(placeholder.deleting, true);
+    await assert.rejects(inbox.change(change(placeholder, active)), /Undo the deletion/);
+    await inbox.undoDelete(item);
+    assert.deepEqual((await inbox.snapshot()).items, [{ ...item, disposition: done }]);
+    await inbox.refresh();
+    await inbox.delete(item);
+    clock += 4_999;
+    await inbox.refresh();
+    assert.equal((await inbox.snapshot()).items[0].deleting, true);
+    clock++;
+    await inbox.refresh();
+    assert.deepEqual((await inbox.snapshot()).items, []);
+    await assert.rejects(inbox.undoDelete(item), /no longer waiting/);
+    const saved = await store.read(root);
+    assert.equal(saved.pendingDeletes, undefined);
+    assert.deepEqual({ links: saved.links, decisions: saved.decisions, queueTail: saved.queueTail }, { links: [], decisions: [], queueTail: [] });
+    assert.equal(saved.deletedSources, undefined, 'Manual cases do not need a deletion marker');
+    await inbox.add(draft, verifyTask);
+    assert.notEqual((await inbox.snapshot()).items[0].id, item.id);
+  } finally { inbox.close(); await rm(profile, { recursive: true, force: true }); }
+});
+
+test('a pending Pi deletion survives reload without affecting a newer occurrence', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'workspace-inbox-delete-pi-'));
+  const root = '/workspace';
+  let clock = 100;
+  const inbox = createInbox(root, inboxFile(profile), noop, () => clock);
+  const pi = createPiInboxSource();
+  try {
+    inbox.reconcile('pi', pi([question]));
+    const [item] = (await inbox.snapshot()).items;
+    await inbox.change(change(item, done));
+    await inbox.delete(item);
+    inbox.reconcile('pi', pi([{ ...question, questionId: 'q2' }]));
+    const [fresh] = (await inbox.snapshot()).items;
+    assert.equal(fresh.id, item.id);
+    assert.notEqual(fresh.version, item.version);
+    assert.deepEqual(fresh.disposition, active);
+    assert.equal(fresh.deleting, undefined);
+    await inbox.change(change(fresh, done));
+    inbox.close();
+
+    clock += 5_000;
+    const reopened = createInbox(root, inboxFile(profile), noop, () => clock);
+    try {
+      reopened.reconcile('pi', pi([question]));
+      assert.deepEqual((await reopened.snapshot()).items, []);
+      assert.equal(reopened.piSource(item.id, item.version), undefined);
+      await assert.rejects(reopened.destination(item), /no longer available/);
+      reopened.reconcile('pi', pi([{ ...question, questionId: 'q2' }]));
+      assert.deepEqual((await reopened.snapshot()).items, [{ ...fresh, addedAt: clock, disposition: done }]);
+      await assert.rejects(reopened.delete(item), /no longer available/);
+    } finally { reopened.close(); }
+  } finally { inbox.close(); await rm(profile, { recursive: true, force: true }); }
+});
+
+test('agent Inbox input converts an explicit deadline and cannot override task identity', () => {
+  assert.deepEqual(readAgentInboxFields({ title: ' Follow up ', note: ' context ', deadline: '2026-12-01T10:00:00+01:00' }),
+    { title: 'Follow up', note: 'context', deadlineAt: Date.UTC(2026, 11, 1, 9) });
+  assert.equal(readAgentInboxFields({ title: 'No deadline' }).deadlineAt, undefined);
+  for (const deadline of ['2026-12-01', '2026-12-01T10:00:00', '2026-02-30T10:00:00Z']) {
+    assert.throws(() => readAgentInboxFields({ title: 'Follow up', deadline }), /explicit UTC offset/);
+  }
+  assert.throws(() => readAgentInboxFields({ title: 'Follow up', taskId: 'other' }), /determined by the Pi session/);
+});
+
+test('notes persist, can be removed, and edits do not promote a case', async () => {
+  let clock = 100;
+  const file = inboxFile();
+  const inbox = createInbox('/workspace', file, noop, () => ++clock);
+  let reopened: typeof inbox | undefined;
+  try {
+    await assert.rejects(inbox.add({ title: 'Oversized', note: 'x'.repeat(1001) }, verifyTask), /up to 1000/);
+    await inbox.add({ title: 'First', note: '  First line\nSecond line  ', taskId: 'task', deadlineAt: 5_000_000 }, verifyTask);
+    const [first] = (await inbox.snapshot()).items;
+    assert.equal(first.note, 'First line\nSecond line');
+    await inbox.add({ title: 'Second' }, verifyTask);
+    await inbox.edit({ ...first, note: 'Updated context' });
+    inbox.close();
+    reopened = createInbox('/workspace', file, noop, () => ++clock);
+    const [second, updated] = (await reopened.snapshot()).items;
+    assert.equal(second.title, 'Second');
+    assert.deepEqual(updated, { ...first, note: 'Updated context' });
+    await reopened.edit({ ...updated, note: '   ' });
+    assert.equal((await reopened.snapshot()).items[1].note, undefined);
+  } finally { inbox.close(); reopened?.close(); }
+});
+
 test('Pi uses source identity and question occurrence independently of user decisions', async () => {
   const storage = inboxFile();
   const inbox = createInbox('/workspace', storage, noop);
@@ -92,16 +198,20 @@ test('Pi uses source identity and question occurrence independently of user deci
   inbox.reconcile('pi', pi([question]));
   const [original] = (await inbox.snapshot()).items;
   await inbox.change(change(original, done));
+  assert.deepEqual((await inbox.snapshot()).items[0].disposition, done);
+  await inbox.change(change((await inbox.snapshot()).items[0], active));
+  const snoozed = { kind: 'snoozed', until: Date.now() + 300_000 } as const;
+  await inbox.change(change(original, snoozed));
   inbox.reconcile('pi', pi([{ ...question, available: false, question: false }]));
   assert.equal((await inbox.snapshot()).items[0].stale, true);
   inbox.reconcile('pi', pi([question, { ...question, source: { ...question.source, address: 't10' } }]));
-  assert.deepEqual((await inbox.snapshot()).items.map(item => item.disposition), [active, done]);
+  assert.deepEqual((await inbox.snapshot()).items.map(item => item.disposition), [active, snoozed]);
   inbox.close();
   const reopened = createInbox('/workspace', storage, noop);
   try {
     const restoredPi = createPiInboxSource();
     reopened.reconcile('pi', restoredPi([question]));
-    assert.deepEqual((await reopened.snapshot()).items[0].disposition, done);
+    assert.deepEqual((await reopened.snapshot()).items[0].disposition, snoozed);
     reopened.reconcile('pi', restoredPi([{ ...question, questionId: 'q2' }]));
     const [fresh] = (await reopened.snapshot()).items;
     assert.equal(fresh.id, original.id);
@@ -154,6 +264,47 @@ test('editing manually entered cases preserves identity, task, state and queue p
   } finally { inbox.close(); await rm(profile, { recursive: true, force: true }); }
 });
 
+test('Now is scoped to one workspace, keeps pin order and never replaces a pin when full', async () => {
+  const file = inboxFile();
+  let clock = 100;
+  const inbox = createInbox('/workspace', file, noop, () => ++clock);
+  let restored: typeof inbox | undefined;
+  const other = createInbox('/elsewhere', file, noop);
+  try {
+    assert.equal((await inbox.snapshot()).nowLimit, 1);
+    await inbox.add({ title: 'First' }, verifyTask);
+    const [first] = (await inbox.snapshot()).items;
+    await inbox.setNow({ ...first, pinned: true });
+    await inbox.add({ title: 'Second' }, verifyTask);
+    const [pinned, second] = (await inbox.snapshot()).items;
+    assert.equal(pinned.id, first.id);
+    assert.equal(pinned.inNow, true);
+    await assert.rejects(inbox.setNow({ ...second, pinned: true }), /Now is full/);
+    await assert.rejects(inbox.setNowLimit(1.5), /whole number/);
+    await inbox.setNowLimit(2);
+    await inbox.setNow({ ...second, pinned: true });
+    inbox.close();
+    restored = createInbox('/workspace', file, noop, () => ++clock);
+    assert.equal((await restored.snapshot()).nowLimit, 2);
+    assert.deepEqual((await restored.snapshot()).items.filter(item => item.inNow).map(item => item.title), ['First', 'Second']);
+    assert.equal((await other.snapshot()).nowLimit, 1);
+    assert.deepEqual((await other.snapshot()).items, []);
+    await restored.setNowLimit(1);
+    assert.deepEqual((await restored.snapshot()).items.map(item => [item.title, !!item.inNow]), [['First', true], ['Second', false]]);
+    await restored.moveToEnd(first);
+    assert.deepEqual((await restored.snapshot()).items.map(item => [item.title, !!item.inNow]), [['Second', false], ['First', false]]);
+    await restored.setNow({ ...second, pinned: true });
+    await restored.change(change(second, { kind: 'snoozed', until: 1000 }));
+    clock = 1000;
+    assert.equal((await restored.snapshot()).items[0].inNow, undefined);
+    await restored.setNow({ ...second, pinned: true });
+    await restored.change(change(second, done));
+    assert.equal((await restored.snapshot()).items.find(item => item.id === second.id)?.inNow, undefined);
+    await restored.setNowLimit(0);
+    await assert.rejects(restored.setNow({ ...first, pinned: true }), /Enable Now/);
+  } finally { inbox.close(); restored?.close(); other.close(); }
+});
+
 test('moving an active case to the end persists the queue without changing its status', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'workspace-inbox-queue-'));
   let clock = 100;
@@ -183,6 +334,49 @@ test('moving an active case to the end persists the queue without changing its s
       await assert.rejects(restored.moveToEnd(first), /Only cases that need attention/);
     } finally { restored.close(); }
   } finally { inbox.close(); await rm(profile, { recursive: true, force: true }); }
+});
+
+test('deadline crossings bring cases to the front once, even after Move to end', async () => {
+  let clock = 1_000_000;
+  const inbox = createInbox('/workspace', inboxFile(), noop, () => clock);
+  const titles = async () => (await inbox.snapshot()).items.map(item => item.title);
+  const deadlineAt = clock + 4_000_000;
+  try {
+    await inbox.add({ title: 'Deadline', deadlineAt }, verifyTask);
+    await inbox.moveToEnd((await inbox.snapshot()).items[0]);
+    clock = deadlineAt - 3_600_001;
+    await inbox.add({ title: 'Fresh' }, verifyTask);
+    assert.deepEqual(await titles(), ['Fresh', 'Deadline']);
+    clock++;
+    assert.deepEqual(await titles(), ['Deadline', 'Fresh']);
+    clock++;
+    await inbox.add({ title: 'Newer' }, verifyTask);
+    assert.deepEqual(await titles(), ['Newer', 'Deadline', 'Fresh']);
+    clock = deadlineAt - 300_000;
+    assert.deepEqual(await titles(), ['Deadline', 'Newer', 'Fresh']);
+    await inbox.change(change((await inbox.snapshot()).items[0], { kind: 'snoozed', until: deadlineAt + 10 }));
+    clock = deadlineAt;
+    assert.deepEqual(await titles(), ['Newer', 'Fresh', 'Deadline']);
+    clock = deadlineAt + 10;
+    assert.deepEqual(await titles(), ['Deadline', 'Newer', 'Fresh']);
+    clock++;
+    await inbox.add({ title: 'Latest' }, verifyTask);
+    assert.deepEqual(await titles(), ['Latest', 'Deadline', 'Newer', 'Fresh']);
+  } finally { inbox.close(); }
+});
+
+test('a deadline crossing publishes the changed order without a source event', async () => {
+  const initial = Date.now();
+  let titles: string[] = [];
+  const inbox = createInbox('/workspace', inboxFile(), snapshot => { titles = snapshot.items.map(item => item.title); });
+  try {
+    await inbox.add({ title: 'Deadline', deadlineAt: initial + 3_600_100 }, verifyTask);
+    await inbox.moveToEnd((await inbox.snapshot()).items[0]);
+    await inbox.add({ title: 'Fresh' }, verifyTask);
+    assert.deepEqual(titles, ['Fresh', 'Deadline']);
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.deepEqual(titles, ['Deadline', 'Fresh']);
+  } finally { inbox.close(); }
 });
 
 test('snoozed cases publish a wake without a new source event', async () => {

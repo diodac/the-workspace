@@ -114,8 +114,8 @@ export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd }: {
         </div>
         {!opened ? <p role={fileLoad && 'error' in fileLoad ? 'alert' : undefined} className="p-4 text-sm text-muted-foreground">{fileLoad && 'error' in fileLoad ? fileLoad.error : selected ? 'Loading preview…' : 'Select a file to preview.'}</p>
           : <ReviewSurface key={opened.path} source={{ label: opened.path, text: opened.text }}>
-            {(onReviewTarget, markedTargets) => markdown && !source
-              ? <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview text={opened.text} label="Markdown preview" onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></div>
+            {(onReviewTarget, markedTargets, activeBlock) => markdown && !source
+              ? <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview text={opened.text} label="Markdown preview" onReviewTarget={onReviewTarget} markedTargets={markedTargets} activeBlock={activeBlock?.target} /></div>
               : <Suspense fallback={<p className="p-4 text-sm">Loading code preview…</p>}><CodePreview {...opened} onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></Suspense>}
           </ReviewSurface>}
       </div>

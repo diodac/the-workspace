@@ -1,18 +1,15 @@
-import { lstat, readFile } from 'node:fs/promises';
-import { createConnection } from 'node:net';
-import { dirname } from 'node:path';
+import { requestWorkspaceHost } from './pi-host-request';
 
-type Parameters = { level?: 'info' | 'warning' | 'critical'; title: string; message: string; key?: string };
-type Pi = { registerTool(tool: {
+type InboxParameters = { title: string; note?: string; url?: string; deadline?: string };
+type AlertParameters = { level?: 'info' | 'warning' | 'critical'; title: string; message: string; key?: string };
+type Pi = { registerTool<Parameters>(tool: {
   name: string; label: string; description: string; promptGuidelines: string[]; parameters: object;
   execute(id: string, args: Parameters, signal?: AbortSignal): Promise<{ content: { type: 'text'; text: string }[]; details: undefined }>;
 }): void };
 
 export default function install(pi: Pi) {
-  const locator = process.env.WORKSPACE_NOTIFY_ENDPOINT;
-  const token = process.env.WORKSPACE_NOTIFY_TOKEN;
-  if (!locator || !token) return;
-  pi.registerTool({
+  if (!process.env.WORKSPACE_NOTIFY_ENDPOINT || !process.env.WORKSPACE_NOTIFY_TOKEN) return;
+  pi.registerTool<AlertParameters>({
     name: 'workspace_notify', label: 'Notify in The Workspace',
     description: 'Report an update or problem to the user in The Workspace without waiting for a reply. The alert links to this Pi terminal. Info appears only in the alert list; warning surfaces a visible alert; critical may also play a sound.',
     promptGuidelines: ['Use workspace_notify for noteworthy updates during monitoring, not routine polls or every completed turn. Reserve critical for issues requiring prompt attention. Reuse a key for repeated observations of the same issue. Send a short summary without secrets or raw logs.'],
@@ -23,39 +20,23 @@ export default function install(pi: Pi) {
       key: { type: 'string', pattern: '^[a-zA-Z0-9_.:-]{1,80}$', description: 'Optional stable grouping key within this terminal.' },
     } },
     async execute(_id, args, signal) {
-      const endpoint = await readFile(locator, 'utf8').then(text => JSON.parse(text) as unknown).catch(() => undefined);
-      if (typeof endpoint !== 'string' || !/^\/tmp\/workspace-notify-[a-zA-Z0-9]{6}\/notify\.sock$/.test(endpoint)) throw new Error('The Workspace alert service is unavailable.');
-      const folder = await lstat(dirname(endpoint)).catch(() => undefined);
-      if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.()) throw new Error('The Workspace alert service is unavailable.');
-      await notify(endpoint, JSON.stringify({ token, alert: args }), signal);
+      await requestWorkspaceHost({ alert: args }, 'alert', signal);
       return { content: [{ type: 'text', text: 'Alert accepted by The Workspace.' }], details: undefined };
     },
   });
-}
-
-function notify(path: string, input: string, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  return new Promise<void>((resolve, reject) => {
-    const socket = createConnection(path);
-    const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
-    const abort = () => fail('Alert request cancelled.');
-    signal?.addEventListener('abort', abort, { once: true });
-    socket.once('close', () => signal?.removeEventListener('abort', abort));
-    socket.setTimeout(5000, () => fail('The Workspace did not confirm the alert. Check before retrying.'));
-    socket.on('error', () => fail('The Workspace alert service is unavailable.'));
-    socket.once('connect', () => socket.write(`${input}\n`));
-    let response = '';
-    socket.setEncoding('utf8');
-    socket.on('data', (chunk: string) => {
-      response += chunk;
-      if (response.length > 4096) fail('Invalid alert response.');
-    });
-    socket.once('end', () => {
-      try {
-        const reply = JSON.parse(response);
-        if (reply?.ok === true) resolve();
-        else fail(typeof reply?.error === 'string' ? reply.error : 'The Workspace did not confirm the alert.');
-      } catch { fail('The Workspace did not confirm the alert.'); }
-    });
+  pi.registerTool<InboxParameters>({
+    name: 'workspace_inbox_add', label: 'Add to Workspace Inbox',
+    description: 'Add a follow-up for the user to the Inbox sidebar. The app links it to this session’s task when applicable. Does not create a Workspace task or send a notification.',
+    promptGuidelines: ['Use workspace_inbox_add when the user asks you to add a follow-up or has authorized collecting these items for them. Do not duplicate Pi questions, completed turns, or existing cases. Use a short actionable title; avoid secrets and raw logs. Do not invent a deadline.'],
+    parameters: { type: 'object', additionalProperties: false, required: ['title'], properties: {
+      title: { type: 'string', minLength: 1, maxLength: 160 },
+      note: { type: 'string', maxLength: 1000, description: 'Optional plain-text context shown under the title.' },
+      url: { type: 'string', maxLength: 2048, description: 'Optional HTTP(S) link to the source.' },
+      deadline: { type: 'string', description: 'Optional ISO 8601 deadline with a time and explicit UTC offset, e.g. 2026-12-01T10:00:00+01:00. Omit if unknown.' },
+    } },
+    async execute(_id, args, signal) {
+      await requestWorkspaceHost({ inbox: args }, 'Inbox', signal);
+      return { content: [{ type: 'text', text: 'Added to the Workspace Inbox.' }], details: undefined };
+    },
   });
 }

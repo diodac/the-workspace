@@ -60,6 +60,9 @@ async function openFixture(t) {
     }));
   }, { root, taskId });
   await page.getByRole('button', { name: /^Form fixture/ }).click();
+  await page.getByRole('tab', { name: 'Briefing', exact: true, selected: true }).waitFor();
+  assert.equal(await page.getByRole('tab', { name: 'Inbox', exact: true }).count(), 0, 'The saved Inbox module is dropped without replacing the briefing');
+  await page.getByRole('button', { name: 'Pin Inbox', exact: true }).click();
   const inbox = page.getByRole('region', { name: 'Inbox', exact: true });
   const add = button(inbox, 'Add');
   const panel = page.getByRole('dialog', { name: 'Add case' });
@@ -84,12 +87,6 @@ async function openFixture(t) {
 
 test('Task Inbox forms preserve keyboard interaction and checked/unchecked submission', { timeout: 25_000 }, async t => {
   const { page, root, inbox, add, panel, title, associate } = await openFixture(t);
-  const source = inbox.getByRole('combobox', { name: 'Source filter' });
-  const scope = inbox.getByRole('combobox', { name: 'Task filter' });
-  for (const select of [source, scope]) {
-    assert.equal(await select.evaluate(el => el.tagName), 'SELECT');
-    assert.equal(await select.getAttribute('data-slot'), 'native-select');
-  }
   for (const [name, linked] of [['Linked case', true], ['Unlinked case', false]]) {
     await add.press('Space');
     await focused(title);
@@ -114,10 +111,6 @@ test('Task Inbox forms preserve keyboard interaction and checked/unchecked submi
     assert.equal(item.taskId, linked ? taskId : undefined);
     assert.equal(item.deadlineAt, undefined);
   }
-  assert.equal(await scope.inputValue(), 'workspace');
-  await scope.selectOption('task');
-  await inbox.getByRole('heading', { name: 'Unlinked case' }).waitFor({ state: 'hidden' });
-  await scope.selectOption('workspace');
   const linked = inbox.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Linked case', exact: true }) });
   const unlinked = inbox.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Unlinked case', exact: true }) });
   const move = button(unlinked, 'Move to end');
@@ -174,7 +167,6 @@ test('Capture task Inbox fields and the review composer', { timeout: 30_000, ski
           `${name} must fit within ${width}x${height}: ${JSON.stringify(box)}`);
         await page.screenshot({ path: path.join(screenshots, `${name}-${theme}-${width}x${height}.png`), animations: 'disabled', scale: 'css' });
       };
-      await page.getByRole('tab', { name: 'Inbox', exact: true }).click();
       await add.press('Enter');
       await focused(title);
       await capture('task-add', panel);

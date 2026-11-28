@@ -105,16 +105,23 @@ async function panelFor(tab) {
   return tab.page().locator(`[id="${id}"]`);
 }
 
-test('screen title bar preserves its appearance and drag regions in both themes and widths', { timeout: 30_000 }, async t => {
+test('screen tabs occupy a separate row below the draggable title bar in both themes and widths', { timeout: 30_000 }, async t => {
   const { desktop, page, list, resize, tab } = await openFixture(t, general('Planning', 'Release checklist', 'Notes'));
   const bar = page.locator('.window-titlebar');
+  const row = page.locator('.screen-tabbar');
   const dashboard = tab('The Workspace');
+  const panel = await panelFor(dashboard);
+  const planning = tab('Planning');
   const close = list.getByRole('button', { name: 'Close tab: Release checklist', exact: true });
-  const create = list.getByRole('button', { name: 'New general tab', exact: true });
+  const create = row.getByRole('button', { name: 'New general tab', exact: true });
+  assert.equal(await bar.getByRole('button', { name: 'Pin Inbox', exact: true }).count(), 1);
+  assert.equal(await bar.getByRole('button', { name: 'Agent alerts', exact: true }).count(), 1);
+  assert.equal(await bar.getByRole('tablist').count(), 0);
+  assert.equal(await list.getByRole('button', { name: 'New general tab', exact: true }).count(), 0);
   assert.equal(await bar.locator('..').getAttribute('data-slot'), 'tabs');
   assert.equal(await list.getAttribute('data-slot'), 'tabs-list');
   assert.equal(await dashboard.getAttribute('data-slot'), 'tabs-trigger');
-  assert.equal(await (await panelFor(dashboard)).getAttribute('data-slot'), 'tabs-content');
+  assert.equal(await panel.getAttribute('data-slot'), 'tabs-content');
   assert.equal(await create.getAttribute('data-slot'), 'button');
   assert.equal(await close.getAttribute('data-slot'), 'button');
   if (screenshots) await mkdir(screenshots, { recursive: true });
@@ -123,24 +130,53 @@ test('screen title bar preserves its appearance and drag regions in both themes 
     for (const theme of ['light', 'dark']) {
       await clickAppMenu(desktop, `theme-${theme}`);
       await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
-      assert.equal((await bar.boundingBox()).height, 40);
-      assert.equal((await close.boundingBox()).width, 20);
-      assert.equal((await close.boundingBox()).height, 20);
-      assert.equal((await create.boundingBox()).width, 42);
-      assert.equal((await create.boundingBox()).height, (await dashboard.boundingBox()).height);
+      const header = await bar.boundingBox();
+      const tabs = await row.boundingBox();
+      const active = await dashboard.boundingBox();
+      const add = await create.boundingBox();
+      assert.equal(header.height, 40);
+      assert.equal(tabs.y, header.y + header.height);
+      assert.equal(tabs.y + tabs.height, (await panel.boundingBox()).y);
+      assert.equal(active.x, tabs.x + 8, 'Dashboard starts the row at its left inset');
+      assert.equal(active.y, tabs.y, 'The active tab reaches the title bar separator');
+      assert.equal(active.height, tabs.height, 'The active tab fills the row and meets its view');
+      assert.equal(add.x + add.width, tabs.x + tabs.width - 8, 'Add stays at the right inset');
+      assert.equal(add.width, 42);
+      assert.equal(add.height, tabs.height);
+      for (const element of [dashboard.locator('svg'), planning.getByText('Planning'), close, create.locator('svg')]) {
+        const { y, height } = await element.boundingBox();
+        assert.equal(y + height / 2, tabs.y + tabs.height / 2, 'Tab bar items are centered vertically');
+      }
+      const appearance = el => {
+        const { backgroundColor, borderTopWidth, borderBottomWidth, boxShadow } = getComputedStyle(el);
+        return { backgroundColor, borderTopWidth, borderBottomWidth, boxShadow };
+      };
+      const titlebarStyle = await bar.evaluate(appearance);
+      const rowStyle = await row.evaluate(appearance);
+      const activeStyle = await dashboard.evaluate(appearance);
+      const viewBackground = await page.locator('.h-screen.bg-background').evaluate(el => getComputedStyle(el).backgroundColor);
+      assert.notEqual(titlebarStyle.boxShadow, 'none');
+      assert.equal(rowStyle.boxShadow, titlebarStyle.boxShadow, 'Both separators use the same color');
+      assert.equal(rowStyle.backgroundColor, titlebarStyle.backgroundColor);
+      assert.notEqual(rowStyle.backgroundColor, viewBackground);
+      assert.equal(activeStyle.backgroundColor, viewBackground);
+      assert.equal(activeStyle.borderTopWidth, '0px', 'Only the title bar draws the upper divider');
+      assert.equal(activeStyle.borderBottomWidth, '0px', 'No divider between the active tab and its view');
       assert.equal(await dashboard.getAttribute('draggable'), 'false');
-      assert.equal(await tab('Planning').getAttribute('draggable'), 'true');
+      assert.equal(await planning.getAttribute('draggable'), 'true');
       if (process.platform === 'darwin') {
         assert.equal(await bar.evaluate(el => getComputedStyle(el).webkitAppRegion), 'drag');
         assert.equal(await list.evaluate(el => getComputedStyle(el).webkitAppRegion), 'no-drag');
       }
-      if (screenshots) await bar.screenshot({ path: path.join(screenshots, `${theme}-${width}x${height}.png`), animations: 'disabled', scale: 'css' });
+      if (screenshots) await page.screenshot({ path: path.join(screenshots, `${theme}-${width}x${height}.png`),
+        clip: { x: tabs.x, y: header.y, width: tabs.width, height: tabs.y + tabs.height - header.y + 16 }, animations: 'disabled', scale: 'css' });
     }
   }
 });
 
 test('screen tabs keep manual activation, close focus, context menu, overflow and drag reorder', { timeout: 30_000 }, async t => {
-  const titles = ['Planning draft', 'Release checklist', 'Notes and scratchpad', 'Architecture decisions', 'Integration checklist', 'End of the tab list'];
+  const titles = ['Planning draft', 'Release checklist', 'Notes and scratchpad', 'Architecture decisions', 'Integration checklist',
+    'Local development notes', 'Production rollout checklist', 'End of the tab list'];
   const { desktop, page, list, resize, tab } = await openFixture(t, general(...titles));
   const dashboard = tab('The Workspace');
   const first = tab(titles[0]);
@@ -194,7 +230,7 @@ test('screen tabs keep manual activation, close focus, context menu, overflow an
   await selected('The Workspace').waitFor();
   await expectFocus(dashboard);
 
-  const create = list.getByRole('button', { name: 'New general tab', exact: true });
+  const create = page.getByRole('button', { name: 'New general tab', exact: true });
   for (const action of [close(titles[2]), create]) {
     await action.focus();
     assert.equal(await action.evaluate(el => {
@@ -209,9 +245,12 @@ test('screen tabs keep manual activation, close focus, context menu, overflow an
   await dialog.waitFor({ state: 'hidden' });
   await resize(664, 600);
   await list.evaluate(el => { el.scrollLeft = 0; });
+  const addBeforeScroll = await create.boundingBox();
   await dashboard.press('End');
   await expectFocus(last);
   await page.waitForFunction(el => el.scrollLeft > 0, await list.elementHandle());
+  assert.deepEqual(await create.boundingBox(), addBeforeScroll, 'Add stays fixed while the tabs scroll');
+  await create.click({ trial: true });
   await selected('The Workspace').waitFor();
   await page.keyboard.press('Home');
   await expectFocus(dashboard);

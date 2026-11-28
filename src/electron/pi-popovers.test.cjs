@@ -122,7 +122,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
     const modules = [{ id: terminalKey, value: 'pi' }];
     if (detachedSubagent) {
       modules.push({ id: crypto.randomUUID(), value: 'briefing', title: 'Release notes and rollout checklist' },
-        { id: crypto.randomUUID(), value: 'inbox', title: 'All open questions for this rollout' });
+        { id: crypto.randomUUID(), value: 'files', title: 'All open questions for this rollout' });
     }
     localStorage.setItem(key, JSON.stringify({ tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: terminalKey },
       seenSubagents: detachedSubagent ? [childId] : [] }));

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { isAppTheme, type ApplicationMenuCommand, type AppTheme, type DesktopApi, type JiraSyncUpdate, type OpenedWorkspace, type WorkspaceCatalog } from '../shared/desktop-api';
 import { displayError } from './workspace/display-error';
 import { StatusBar } from './workspace/status-bar';
+import { InboxSettingsDialog } from './workspace/inbox-settings-dialog';
 import { JiraSettingsDialog } from './workspace/jira-settings-dialog';
 import { WorkspaceView } from './workspace/workspace-view';
 import './styles.css';
@@ -43,7 +44,7 @@ function App() {
   const [catalog, setCatalog] = useState<OpenedWorkspace | null>(null);
   const [opening, setOpening] = useState(false);
   const [restoring, setRestoring] = useState(true);
-  const [showSettings, setShowSettings] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<'jira' | 'inbox'>();
   const [error, setError] = useState<string | null>(null);
   const openingUpdates = useRef<JiraTagUpdate[] | null>(null);
   const tagRevision = useRef(0);
@@ -60,7 +61,7 @@ function App() {
       case 'open-workspace': void chooseWorkspace(); break;
     }
   });
-  useEffect(() => window.workspace.onOpenSettings(() => setShowSettings(true)), []);
+  useEffect(() => window.workspace.onOpenSettings(() => setSettingsPage(current => current ?? 'jira')), []);
   useEffect(() => window.workspace.onApplicationMenuCommand((command) => runMenuCommand(command)), []);
   useEffect(() => {
     try { localStorage.setItem(performanceKey, String(showMetrics)); } catch { /* Keep the current window preference. */ }
@@ -180,7 +181,8 @@ function App() {
       />
       {error && <p role="alert" className="border-t border-border px-4 py-2 text-sm">{error}</p>}
       <StatusBar root={catalog?.root} backend={opening ? 'Opening workspace…' : statusText[status]} showMetrics={showMetrics} />
-      {showSettings && <JiraSettingsDialog onClose={() => setShowSettings(false)} />}
+      {settingsPage === 'jira' && <JiraSettingsDialog onClose={() => setSettingsPage(undefined)} onInbox={root ? () => setSettingsPage('inbox') : undefined} />}
+      {settingsPage === 'inbox' && root && <InboxSettingsDialog key={root} root={root} onClose={() => setSettingsPage(undefined)} onJira={() => setSettingsPage('jira')} />}
     </div>
   );
 }

@@ -12,7 +12,7 @@ const fieldClass = 'h-[34px] rounded-md border-border bg-background px-2 text-sm
 const labelClass = 'leading-5 font-normal';
 const blank: JiraSettings = { site: '', email: '', tokenType: 'scoped' };
 
-export function JiraSettingsDialog({ onClose }: { onClose(): void }) {
+export function JiraSettingsDialog({ onClose, onInbox }: { onClose(): void; onInbox?(): void }) {
   const cancel = useRef<HTMLButtonElement>(null);
   const fieldId = useId();
   const { rememberFocus, onCloseAutoFocus } = useDialogReturnFocus();
@@ -54,7 +54,10 @@ export function JiraSettingsDialog({ onClose }: { onClose(): void }) {
       }} onCloseAutoFocus={onCloseAutoFocus}>
       <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void apply(() => window.workspace.saveJiraSettings({ ...fields, apiToken: token })); }}>
         <div>
-          <p className="text-xs text-muted-foreground">Settings / Integrations</p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">Settings / Integrations</p>
+            {onInbox && <Button type="button" variant="link" size="xs" className="h-4 p-0 leading-none" disabled={busy} onClick={onInbox}>Inbox</Button>}
+          </div>
           <DialogTitle className="text-base/6 font-semibold">Jira Cloud</DialogTitle>
           <DialogDescription className="mt-1">Sync task status tags in the background. This does not change issues in Jira.</DialogDescription>
         </div>

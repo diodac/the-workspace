@@ -40,7 +40,7 @@ export function SnoozeButton({ title, disabled, snooze }: { title: string; disab
         <Clock3 aria-hidden="true" />
       </Button>
     </PopoverTrigger>
-    <PopoverContent unstyled className={`inbox-popover${custom ? ' inbox-snooze-custom' : ''}`} align="end" sideOffset={6} aria-label="Snooze until"
+    <PopoverContent unstyled className={`inbox-popover ${custom ? 'inbox-snooze-custom' : 'w-44'}`} side="bottom" align="start" sideOffset={6} aria-label="Snooze until"
       onOpenAutoFocus={event => { event.preventDefault(); firstOption.current?.focus(); }}>
       {custom ? <form className="inbox-form" onSubmit={submit} onChange={() => setError(undefined)}>
         <div className="flex items-center justify-between gap-2">

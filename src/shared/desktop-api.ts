@@ -8,7 +8,7 @@ import type { PiHistory, PiHistoryRef } from './pi-history';
 import type { ChangedRepo, PatchRequest } from './git-changes';
 import type { PiAlertNavigation, PiAlertsSnapshot, PiAlertsUpdate } from './pi-alerts';
 import type { BrowserCommand, BrowserOpenRequest, BrowserScope, BrowserState } from './browser';
-import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxRef, InboxSnapshot } from './inbox';
+import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxNowChange, InboxRef, InboxSnapshot } from './inbox';
 
 export type BackendStatus = { state: 'ready' };
 
@@ -33,10 +33,10 @@ export interface WorkspaceOperations {
   readTask(root: string, id: string): Promise<TaskDetail>;
 }
 
-export type AgentState = 'unknown' | 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'exited';
+export type AgentState = 'unknown' | 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'exited' | 'sleeping';
 export type AgentActivity = { state: AgentState; question: boolean; completionId?: string; questionId?: string };
 export type AgentSession = { kind: 'pi-session'; key: string; terminalKey?: string } | { kind: 'subagent'; id: string };
-export type SessionActivity = { context: TerminalContext; address: string; session: AgentSession; activity: AgentActivity };
+export type SessionActivity = { context: TerminalContext; address: string; session: AgentSession; activity: AgentActivity; sleepingTitle?: string };
 export type Subagent = { id: string; name: string; address: string; parent: string; parentKey?: string; parentTerminalKey?: string; activity: AgentActivity; supportsBrowser?: boolean; supportsPreview?: boolean };
 export type SubagentMcpApps = { subagentId: string; apps: McpApp[] | null };
 
@@ -53,7 +53,7 @@ type TerminalKeyTarget = { kind: 'terminal'; key: string };
 type PiSessionTarget = { kind: 'pi-session'; key: string };
 type SubagentTarget = { kind: 'subagent'; id: string };
 export type PiTarget = TerminalKeyTarget | PiSessionTarget | SubagentTarget;
-export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef);
+export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | { kind: 'conversation-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef);
 
 export function isPiTarget(value: unknown): value is PiTarget {
   if (!value || typeof value !== 'object') return false;
@@ -66,7 +66,7 @@ export function isTerminalTarget(value: unknown): value is TerminalTarget {
   const { kind, key, program, id, version } = value as Record<string, unknown>;
   return (kind === 'terminal' && isTerminalKey(key) && (program === 'pi' || program === 'shell'))
     || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id))
-    || (kind === 'alert-source' && isTerminalKey(key)) || (kind === 'inbox-source' && isPiSessionKey(id) && isPiSessionKey(version));
+    || ((kind === 'alert-source' || kind === 'conversation-source') && isTerminalKey(key)) || (kind === 'inbox-source' && isPiSessionKey(id) && isPiSessionKey(version));
 }
 
 export type TerminalContext = { kind: 'task' | 'workspace'; id: string };
@@ -87,10 +87,11 @@ export interface TerminalApi {
   resizeTerminal(id: string, size: TerminalSize): Promise<void>;
   updateTerminalColors(id: string, colors: TerminalColors): Promise<void>;
   detachTerminal(id: string): Promise<void>;
+  setTerminalVisibility(id: string, visible: boolean): Promise<void>;
   endTerminal(id: string): Promise<void>;
 }
 
-export type TabMenuAction = 'rename' | 'detach';
+export type TabMenuAction = 'rename' | 'detach' | { kind: 'open-pi-history'; ref: PiHistoryRef };
 
 export const appThemes = ['system', 'light', 'dark'] as const;
 export type AppTheme = typeof appThemes[number];
@@ -104,8 +105,13 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   addInboxItem(root: string, draft: InboxDraft): Promise<void>;
   editInboxItem(root: string, edit: InboxEdit): Promise<void>;
   changeInbox(root: string, change: InboxChange): Promise<void>;
+  deleteInboxItem(root: string, ref: InboxRef): Promise<void>;
+  undoInboxDelete(root: string, ref: InboxRef): Promise<void>;
+  setInboxNow(root: string, change: InboxNowChange): Promise<void>;
+  setInboxNowLimit(root: string, limit: number): Promise<void>;
   moveInboxToEnd(root: string, ref: InboxRef): Promise<void>;
   openInboxItem(root: string, ref: InboxRef): Promise<InboxDestination>;
+  openPiConversation(root: string, href: string): Promise<{ source: import('./pi-alerts').AlertSource; key: string }>;
   getPiAlerts(root: string): Promise<PiAlertsSnapshot>;
   onPiAlertsChanged(listener: (update: PiAlertsUpdate) => void): () => void;
   markPiAlertsRead(root: string): Promise<void>;
@@ -114,7 +120,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   onBrowserChanged(listener: (state: BrowserState) => void): () => void;
   onBrowserOpenRequest(listener: (request: BrowserOpenRequest) => void): () => void;
   previewPiResponse(attachment: string, href: string): Promise<string>;
-  getPiViewState(attachment: string): Promise<{ apps: McpApp[]; historySessionId: string | null }>;
+  getPiViewState(attachment: string): Promise<{ apps: McpApp[]; sessionId: string | null; historySessionId: string | null }>;
   openPiHistory(attachment: string, sessionId: string): Promise<void>;
   readPiHistory(ref: PiHistoryRef): Promise<PiHistory>;
   appendPiHistoryDraft(ref: PiHistoryRef, text: string): Promise<void>;
@@ -161,8 +167,13 @@ export const channels = {
   inboxAdd: 'inbox:add',
   inboxEdit: 'inbox:edit',
   inboxChange: 'inbox:change',
+  inboxDelete: 'inbox:delete',
+  inboxUndoDelete: 'inbox:undo-delete',
+  inboxNow: 'inbox:now',
+  inboxNowLimit: 'inbox:now-limit',
   inboxMoveToEnd: 'inbox:move-to-end',
   inboxOpen: 'inbox:open',
+  openPiConversation: 'pi:open-conversation',
   piAlerts: 'pi:alerts',
   piAlertsChanged: 'pi:alerts-changed',
   piAlertsRead: 'pi:alerts-read',
@@ -209,6 +220,7 @@ export const channels = {
   resizeTerminal: 'terminal:resize',
   updateTerminalColors: 'terminal:colors',
   detachTerminal: 'terminal:detach',
+  terminalVisibility: 'terminal:visibility',
   endTerminal: 'terminal:end',
   repositoryStatus: 'repositories:status',
   repositoryRefresh: 'repositories:refresh',

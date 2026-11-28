@@ -38,24 +38,37 @@ async function changes(cwd: string): Promise<ChangedFile[]> {
 export function createGitChanges(workspace: WorkspaceReader) {
   const files = createWorkspaceFiles(workspace);
   async function scope(root: string, id: string) {
-    const { directory, archived } = await workspace.readTask(root, id);
-    if (archived || !relative(root, directory).startsWith('tasks' + sep) || await realpath(directory) !== directory) throw new Error('Invalid Git task directory.');
-    return { directory, ids: await checkoutIds(directory) };
+    const { tasks } = await workspace.listTasks(root);
+    const activeTasks = tasks.filter(task => !task.archived && !task.error);
+    const directory = activeTasks.find(task => task.id === id)?.directory;
+    if (!directory || !relative(root, directory).startsWith('tasks' + sep) || await realpath(directory) !== directory) throw new Error('Invalid Git task directory.');
+
+    // Only physical descendants belong here, not tasks linked by briefing metadata.
+    const descendants = activeTasks.flatMap(({ directory: dir }) =>
+      dir && relative(directory, dir).startsWith('tasks' + sep) ? [dir] : []).sort();
+    const checkouts = new Map<string, string>();
+    for (const dir of [directory, ...descendants]) {
+      if (dir !== directory && await realpath(dir).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; }) !== dir) continue;
+      for (const repo of await checkoutIds(dir)) {
+        const cwd = join(dir, repo);
+        checkouts.set(relative(directory, cwd), cwd);
+      }
+    }
+    return checkouts;
   }
   return {
     async list(root: string, id: string): Promise<ChangedRepo[]> {
-      const { directory, ids } = await scope(root, id);
+      const checkouts = await scope(root, id);
       const result: ChangedRepo[] = [];
-      for (const repo of ids) {
-        try { result.push({ id: repo, files: await changes(join(directory, repo)) }); }
+      for (const [repo, cwd] of checkouts) {
+        try { result.push({ id: repo, files: await changes(cwd) }); }
         catch { result.push({ id: repo, files: [], error: 'Could not read Git status (8 s / 1 MiB limit).' }); }
       }
       return result;
     },
     async patch(root: string, id: string, request: PatchRequest) {
-      const { directory, ids } = await scope(root, id);
-      if (!ids.includes(request.repo)) throw new Error('Unknown task checkout.');
-      const cwd = join(directory, request.repo);
+      const cwd = (await scope(root, id)).get(request.repo);
+      if (!cwd) throw new Error('Unknown task checkout.');
       const entry = (await changes(cwd)).find(item => item.path === request.path);
       if (!entry || entry[request.side] === ' ') throw new Error('Change no longer present. Refresh the list.');
       if (entry.working === '?') {

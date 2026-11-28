@@ -28,7 +28,10 @@ type PiEvents = {
   message_end: { message: Message };
 };
 type Pi = {
-  events?: { on(name: 'workspace:manual-forwarding:v1', handler: (request: { enabled?: boolean; current?: boolean }) => void): void };
+  events?: {
+    on(name: 'workspace:manual-forwarding:v1', handler: (request: { enabled?: boolean; current?: boolean }) => void): void;
+    on(name: 'workspace:can-sleep:v1', handler: (request: { allowed?: boolean }) => void): void;
+  };
   on<Name extends keyof PiEvents>(name: Name, handler: (event: PiEvents[Name], ctx: Context) => void | Promise<void>): void;
   registerTool<Request>(tool: { name: string; label: string; description: string; parameters: object; execute(id: string, request: Request, signal: AbortSignal | undefined, update: unknown, ctx: Context): Promise<ToolResult> }): void;
   sendMessage(message: { customType: string; content: string; display: boolean; details: object }, options: { triggerTurn: boolean; deliverAs: Delivery }): void;
@@ -260,6 +263,7 @@ function receivePeerRequests(pi: Pi, path: string, terminal: string) {
       if (reason === 'quit') await rmdir(dirname(path)).catch(() => {});
     }
   });
+  return () => !pending && !promptOpen && connections.size === 0;
 }
 
 function validTask(task: unknown): task is string {
@@ -423,11 +427,14 @@ export default function workspaceDelegation(pi: Pi) {
   const profileDirectory = dirname(fileURLToPath(import.meta.url));
   const notifyEndpoint = process.env.WORKSPACE_NOTIFY_ENDPOINT;
   const inbox = preview && peerSocket(dirname(preview).split('/').pop());
-  if (inbox && preview === join(dirname(inbox), 'pi.sock')) receivePeerRequests(pi, inbox, parent);
+  const peerIdle = inbox && preview === join(dirname(inbox), 'pi.sock') ? receivePeerRequests(pi, inbox, parent) : undefined;
 
   const peerConnections = new Set<Socket>();
   let closed = false;
   const jobs = new Map<string, Job>();
+  pi.events?.on('workspace:can-sleep:v1', (decision) => {
+    decision.allowed = !closed && jobs.size === 0 && peerConnections.size === 0 && peerIdle?.() === true;
+  });
   let mailbox: Promise<{ directory: string; socket: string; close: () => void }> | undefined;
   function finish(id: string, assignmentId: string, report: Report) {
     const job = jobs.get(id);

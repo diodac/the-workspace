@@ -7,9 +7,10 @@ import { ModuleReference } from '../layout/module-reference';
 import { formatTextNote } from '../../shared/text-note';
 import { SelectionMenu, type SelectionAnchor } from './selection-menu';
 
-export type ReviewTarget = { start: number; end: number; quote: string; location?: string };
+export type ReviewTarget = { start: number; end: number; quote: string; location?: string; kind?: 'block' };
 export type OnReviewTarget = (target: ReviewTarget | undefined, anchor?: SelectionAnchor) => void;
 export type ReviewSource = { label: string; text: string };
+type ReviewFocus = { identity: object; source: ReviewSource; target: ReviewTarget };
 type Note = { id: string; source: string; version: string; target: ReviewTarget; line: number; column: number; comment: string };
 type Delivery = { insert(text: string): Promise<void>; appendSelection(text: string): Promise<void> };
 type Recipient = Delivery & { moduleId: string; label: string };
@@ -57,7 +58,7 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
   source?: ReviewSource;
   delivery?: Recipient;
   selectionOnly?: boolean;
-  children(onTarget?: OnReviewSurfaceTarget, markedTargets?: readonly ReviewTarget[]): ReactNode;
+  children(onTarget?: OnReviewSurfaceTarget, markedTargets?: readonly ReviewTarget[], activeBlock?: Pick<ReviewFocus, 'source' | 'target'>): ReactNode;
 }) {
   const batch = useContext(ReviewContext);
   const recipients = delivery ? [delivery, ...(batch?.recipients.filter(to => to.moduleId !== delivery.moduleId) ?? [])] : batch?.recipients;
@@ -67,8 +68,8 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
   const defaultSource = useMemo(() => label !== undefined && text !== undefined ? { label, text } : undefined, [label, text]);
   const identity = useMemo(() => ({}), [defaultSource]);
   const viewport = useRef<HTMLDivElement>(null);
-  const [selection, setSelection] = useState<{ identity: object; source: ReviewSource; target: ReviewTarget; anchor: SelectionAnchor }>();
-  const [composer, setComposer] = useState<{ source: ReviewSource; target: ReviewTarget }>();
+  const [selection, setSelection] = useState<ReviewFocus & { anchor: SelectionAnchor }>();
+  const [composer, setComposer] = useState<ReviewFocus>();
   const [comment, setComment] = useState('');
   const [showNotes, setShowNotes] = useState(false);
   const [currentVersion, setCurrentVersion] = useState<{ identity: object; value: string }>();
@@ -80,6 +81,8 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
     setSelection(target && anchor && selectedSource ? { identity, source: selectedSource, target, anchor } : undefined);
   }, [identity, defaultSource]);
   const selected = selection?.identity === identity ? selection : undefined;
+  const focused = composer ?? selected;
+  const activeBlock = focused?.identity === identity && focused.target.kind === 'block' ? focused : undefined;
   const checkVersion = defaultSource && batch?.notes.some((note) => note.source === defaultSource.label);
   useEffect(() => {
     if (!checkVersion || !defaultSource) return;
@@ -94,6 +97,7 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
   function cancelComment() {
     setComposer(undefined);
     setComment('');
+    dismiss();
   }
 
   async function save() {
@@ -139,10 +143,11 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
     {toolbar ? <>{toolbar(notesButton)}{feedback}</> : (canReview || status) && <div className="flex shrink-0 items-center justify-end gap-2 border-b border-border p-1 text-xs">{feedback}{notesButton}</div>}
     <div className="flex min-h-0 min-w-0 flex-1">
       <div ref={viewport} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        {children(recipients ? onTarget : undefined, markedTargets)}
+        {children(recipients ? onTarget : undefined, markedTargets, activeBlock)}
         {recipients && selected && !busy && !composer && <SelectionMenu anchor={selected.anchor} viewport={viewport} onDismiss={dismiss}>
           {canReview && <button className="action" type="button" onClick={() => {
-            setComposer({ source: selected.source, target: selected.target }); setShowNotes(true); setStatus(undefined); dismiss();
+            const { source, target } = selected;
+            setComposer({ identity, source, target }); setShowNotes(true); setStatus(undefined); dismiss();
           }}>Comment on selection</button>}
           <DraftAction label="Add selection to Pi draft" recipients={recipients} onChoose={to => insertSelection(selected, to)} />
         </SelectionMenu>}

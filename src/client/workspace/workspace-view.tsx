@@ -79,9 +79,9 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   function openTask(id: string) { openTab({ kind: 'task', id }); }
 
   const root = catalog?.root;
+  const activeTask = opened.find(tab => tab.kind === 'task' && screenTabKey(tab) === selected);
   const inboxState = useInboxSnapshot(root);
-  const needsAttention = inboxState.snapshot?.items.filter(item => item.disposition.kind === 'active').length ?? 0;
-  const inboxSidebar = useInboxSidebar(root, needsAttention);
+  const inboxSidebar = useInboxSidebar(root, inboxState.snapshot);
   const openLinkedTask = useCallback(async (id: string, signal?: AbortSignal) => {
     const request = ++navigation.current;
     const cancelled = () => signal?.aborted || request !== navigation.current;
@@ -126,18 +126,29 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     const result = await window.workspace.openInboxItem(root, ref);
     if (request !== navigation.current) return;
     if (result.kind === 'web') return window.workspace.openWebLink(result.url);
-    const { source } = result;
+    await openPiSource(request, result.source, { kind: 'inbox-source', ...ref });
+  }
+
+  async function openConversation(href: string) {
+    if (!root) return;
+    const request = ++navigation.current;
+    const { source, key } = await window.workspace.openPiConversation(root, href);
+    if (request !== navigation.current) return;
+    await openPiSource(request, source, { kind: 'conversation-source', key });
+  }
+
+  async function openPiSource(request: number, source: PiSourceNavigation['source'], target: PiSourceNavigation['target']) {
     const { context } = source;
     if (context.kind === 'workspace') {
       const tab = opened.find(entry => entry.kind === 'general' && entry.id === context.id);
-      setPiDestination({ source, target: { kind: 'inbox-source', ...ref }, live: true });
+      setPiDestination({ source, target, live: true });
       openTab(tab ?? { kind: 'general', id: context.id, title: 'Recovered Pi' });
       return;
     }
     const task = currentTasks.current.get(context.id) ?? (await refreshCatalog())?.tasks.find(task => task.id === context.id);
     if (request !== navigation.current) return;
     if (!task || task.archived || task.error) throw new Error('The task for this Pi session is no longer available.');
-    setPiDestination({ source, target: { kind: 'inbox-source', ...ref }, live: true });
+    setPiDestination({ source, target, live: true });
     openTask(task.id);
   }
 
@@ -177,10 +188,10 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   }
 
   return <TaskLinkNavigation value={root ? openLinkedTask : null}>
-    <InboxContext value={{ root, ...inboxState, taskTitles: tasks, open: openCase }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
+    <InboxContext value={{ root, ...inboxState, taskTitles: tasks, taskId: activeTask && tasks.has(activeTask.id) ? activeTask.id : undefined, open: openCase, openConversation }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
       <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab}
         leadingToolbar={inboxSidebar.shortcut} sidebar={inboxSidebar.panel}
-        toolbar={<div className="mb-1 ml-auto flex shrink-0 items-center gap-1">{alerts.bell}</div>} afterHeader={alerts.content}
+        toolbar={<div className="ml-auto flex shrink-0 items-center gap-1">{alerts.bell}</div>} afterHeader={alerts.content}
         tabs={screens.map(({ tab, key }) => {
           if (tab.kind === 'dashboard') return { key, title: 'The Workspace', tooltip: 'Dashboard', pinned: true,
             icon: <LayoutDashboard aria-hidden="true" className="size-4" /> };
@@ -190,7 +201,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
             : { key, signals, title: tasks.get(tab.id)?.title || tab.id, tooltip: tab.id };
         })}
         actions={catalog && <Button type="button" variant="compact-ghost" size="icon-sm" title="New general tab" aria-label="New general tab"
-          className="screen-tab h-auto w-auto rounded-none rounded-t-md px-3 pt-[9px] pb-1.5 text-xs hover:text-accent-foreground focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
+          className="screen-tab h-full w-auto rounded-none border-y-0 px-3 text-xs hover:bg-transparent hover:text-accent-foreground focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
           onClick={() => setNameEditor({ kind: 'create' })}><Plus aria-hidden="true" className="size-4" /></Button>}>
         {screens.map(({ tab, key }) => {
           const active = selected === key;

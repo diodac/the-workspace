@@ -45,9 +45,8 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, leadi
 
   function clearDrag() { setDragged(undefined); setDrop(undefined); }
 
-  return <Tabs unstyled value={selected} onValueChange={select} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
-    <header className={`window-titlebar ${navigator.userAgent.includes('Macintosh') ? 'window-titlebar-mac' : ''}`}>
-      {leadingToolbar && <div className="mr-1.5 mb-1 shrink-0">{leadingToolbar}</div>}
+  const tabBar = (
+    <div className="screen-tabbar col-start-2 row-start-1">
       <TabsList unstyled ref={tabList} aria-label="Workspace screens" className="screen-tabs">
         {tabs.map(({ key, title, tooltip, icon, pinned, signals, onContextMenu }, index) => (
           <div key={key} role="presentation" className={pinned ? 'shrink-0' : 'closable-screen-tab'} data-drop={drop?.key === key ? (drop.after ? 'after' : 'before') : undefined}
@@ -97,14 +96,21 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, leadi
             </Button>}
           </div>
         ))}
-        {actions}
       </TabsList>
+      {actions}
+    </div>
+  );
+
+  return <Tabs unstyled value={selected} onValueChange={select} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
+    <header className={`window-titlebar ${navigator.userAgent.includes('Macintosh') ? 'window-titlebar-mac' : ''}`}>
+      {leadingToolbar}
       {toolbar}
     </header>
-    {afterHeader}
-    <div className="relative flex min-h-0 flex-1">
+    <div className="screen-layout">
+      {tabBar}
+      <div className="col-start-2 row-start-2">{afterHeader}</div>
       {sidebar}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+      <div className="col-start-2 row-start-3 flex min-h-0 min-w-0 flex-col">{children}</div>
     </div>
   </Tabs>;
 }

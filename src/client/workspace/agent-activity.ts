@@ -43,8 +43,9 @@ export function agentSignals(activity: AgentActivity | undefined): readonly View
 
 export function screenAgentSignals(agents?: readonly SessionActivity[]): readonly ViewSignal[] {
   if (!agents?.length) return [];
-  const live = agents.filter(({ activity }) => activity.state !== 'exited');
-  const signals = new Set((live.length ? live : agents).flatMap(({ activity }) => agentSignals(activity)));
+  const running = agents.filter(({ activity }) => activity.state !== 'exited' && activity.state !== 'sleeping');
+  const sleeping = agents.filter(({ activity }) => activity.state === 'sleeping');
+  const signals = new Set((running.length ? running : sleeping.length ? sleeping : agents).flatMap(({ activity }) => agentSignals(activity)));
   if (signals.has('agent-question')) signals.delete('agent-blocked');
   if (signals.size > 1) signals.delete('agent-idle');
   return [...signals];

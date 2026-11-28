@@ -184,7 +184,7 @@ test('Dashboard Card keeps separate keyboard and pointer actions over the whole 
 
   await button(page, 'Split top and bottom').click();
   const emptyZone = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
-  assert.deepEqual(await emptyZone.locator('[data-slot="empty"] button').allTextContents(), ['Show Tasks', 'Show Inbox', 'Browse files']);
+  assert.deepEqual(await emptyZone.locator('[data-slot="empty"] button').allTextContents(), ['Show Tasks', 'Browse files']);
   await button(emptyZone, 'Show Tasks').press('Enter');
   await emptyZone.getByRole('list', { name: 'Workspace tasks' }).waitFor();
 });

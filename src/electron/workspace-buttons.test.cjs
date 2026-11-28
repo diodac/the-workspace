@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, realpath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -13,7 +13,7 @@ const button = (within, name) => within.getByRole('button', { name, exact: true 
 const region = (within, name) => within.getByRole('region', { name, exact: true });
 const focus = (target) => target.and(target.page().locator(':focus')).waitFor();
 
-async function openFixture(t) {
+async function openFixture(t, values = ['files', 'git', 'pi', 'pi-response', 'image-preview']) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-actions-')));
   const root = path.join(scratch, 'workspace');
   const task = path.join(root, 'tasks', taskId);
@@ -40,25 +40,36 @@ async function openFixture(t) {
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(6000);
   const win = await desktop.browserWindow(page);
-  const fixture = await desktop.evaluateHandle(async ({ BrowserWindow, dialog, ipcMain, Menu }, root) => {
+  const fixture = await desktop.evaluateHandle(async ({ BrowserWindow, dialog, ipcMain, Menu }, { root, taskId }) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
-    const counters = { gitReads: 0, historyReads: 0, exports: 0 };
+    const counters = { gitReads: 0, historyReads: 0, exports: 0, attachments: 0, sessionId: 'fixture-session' };
     const mock = (channel, reply) => { ipcMain.removeHandler(channel); ipcMain.handle(channel, reply); };
+    let agents = [];
+    mock('agent:activity', () => agents);
+    counters.reportActivity = reports => {
+      agents = reports.map(({ terminalKey, address, activity }) => ({ context: { kind: 'task', id: taskId },
+        session: { kind: 'pi-session', terminalKey }, address, activity: { question: false, ...activity } }));
+      BrowserWindow.getAllWindows()[0].webContents.send('agent:activity-changed');
+    };
     mock('workspace:git-changes', async () => {
       if (++counters.gitReads === 2) await new Promise(resolve => { counters.finishGitRefresh = resolve; });
       return [{ id: 'fixture-repo', files: [{ path: 'notes.md', index: ' ', working: 'M' }] }];
     });
     mock('workspace:git-patch', () => '@@ -1 +1 @@\n-before\n+after\n');
-    mock('terminal:attach', () => 'fixture-pi');
+    mock('terminal:attach', () => `fixture-pi-${++counters.attachments}`);
     mock('terminal:read', () => new Promise(() => {}));
     for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
-    mock('pi:view-state', () => ({ apps: [], historySessionId: 'fixture-session' }));
-    mock('pi:read-history', (_event, { sessionId }) => ({ sessionId, items: [{
-      kind: 'message', id: 'fixture-turn', role: 'assistant', timestamp: '2030-01-02T11:00:00Z',
-      text: `Fixture response (read ${++counters.historyReads})`,
-      images: counters.historyReads > 2 ? [{ mimeType: 'image/png',
-        data: 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAMElEQVR42u3OMQkAAAwDsPo33ZkouwIRkDTZ6EaEhISEhISEhISEhISEhISEhD5DB6UT93mdqcouAAAAAElFTkSuQmCC' }] : [],
-    }] }));
+    mock('pi:view-state', () => ({ apps: [], sessionId: counters.sessionId, historySessionId: counters.sessionId }));
+    mock('pi:read-history', (_event, { attachment, sessionId }) => {
+      counters.historyReads++;
+      counters.lastHistoryRead = { attachment, sessionId };
+      return { sessionId, items: counters.historyItems ?? [{
+        kind: 'message', id: 'fixture-turn', role: 'assistant', timestamp: '2030-01-02T11:00:00Z',
+        text: `Fixture response (read ${counters.historyReads})`,
+        images: counters.historyReads > 2 ? [{ mimeType: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAMElEQVR42u3OMQkAAAwDsPo33ZkouwIRkDTZ6EaEhISEhISEhISEhISEhISEhD5DB6UT93mdqcouAAAAAElFTkSuQmCC' }] : [],
+      }] };
+    });
     mock('pi:open-history', async () => {
       counters.exports++;
       await new Promise(resolve => { counters.finishExport = resolve; });
@@ -69,11 +80,11 @@ async function openFixture(t) {
     if (!open.enabled) throw new Error('Open Workspace menu did not become enabled.');
     open.click({}, BrowserWindow.getAllWindows()[0], {});
     return counters;
-  }, root);
+  }, { root, taskId });
   const card = page.getByRole('button', { name: /^Action fixture/ });
   await card.waitFor();
-  await page.evaluate(async ({ root, taskId, markdown }) => {
-    const modules = ['files', 'git', 'pi', 'pi-response', 'image-preview'].map(value => ({ id: crypto.randomUUID(), value }));
+  const modules = await page.evaluate(async ({ root, taskId, markdown, values }) => {
+    const modules = values.map(value => ({ id: crypto.randomUUID(), value }));
     const key = `workspace-task-layout:v1:${JSON.stringify([root, taskId, false])}`;
     localStorage.setItem(key, JSON.stringify({ tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: modules[0].id } }));
     const canvas = document.createElement('canvas');
@@ -100,9 +111,10 @@ async function openFixture(t) {
         tx.onerror = () => reject(tx.error);
       };
     });
-  }, { root, taskId, markdown });
+    return modules;
+  }, { root, taskId, markdown, values });
   await card.click();
-  return { page, win, fixture };
+  return { page, win, fixture, modules, root };
 }
 
 function openModule(page, name) {
@@ -124,6 +136,127 @@ async function releaseRequest(fixture, counter, expected, releaseKey) {
     return state[counter];
   }, { counter, releaseKey }), expected);
 }
+
+test('hovering Pi History highlights only its source tab in another zone', { timeout: 20_000 }, async t => {
+  const { page } = await openFixture(t, ['pi', 'pi']);
+  const piTabs = page.getByRole('tab', { name: taskId, exact: true });
+  const source = piTabs.first();
+  const other = piTabs.last();
+  await button(source.locator('..'), 'Open full conversation history').click();
+  const historyTab = page.getByRole('tab', { name: 'Pi History', exact: true });
+  const history = region(page, 'Pi conversation history');
+  await history.getByText('Fixture response (read 1)', { exact: true }).waitFor();
+  await other.click();
+
+  const hints = page.locator('[data-referenced]');
+  await historyTab.hover();
+  await source.and(hints).waitFor();
+  assert.equal(await hints.count(), 1);
+  assert.equal(await source.getAttribute('aria-selected'), 'false');
+  assert.equal(await other.getAttribute('aria-selected'), 'true');
+  assert.equal(await historyTab.getAttribute('aria-selected'), 'true');
+
+  await button(history, 'Refresh history').hover();
+  await hints.waitFor({ state: 'detached' });
+});
+
+test('Pi History opens at the newest message and follows updates only from the end', { timeout: 20_000 }, async t => {
+  const { page, fixture, modules } = await openFixture(t, ['pi', 'pi']);
+  const item = (id, text) => ({ kind: 'message', id, role: 'assistant', timestamp: '2030-01-02T11:00:00Z', text, images: [] });
+  const items = [{ kind: 'compaction', id: 'summary', summary: 'Older context summary' },
+    ...Array.from({ length: 40 }, (_, index) => item(`answer-${index}`, `Earlier answer ${index}`)),
+    item('latest-answer', `Start of the latest answer\n\n${'Long answer paragraph.\n\n'.repeat(40)}End of the latest answer`)];
+  const piTabs = page.getByRole('tab', { name: taskId, exact: true });
+  const source = piTabs.first();
+  const other = piTabs.last();
+  const report = (tab, state, completionId) => ({ terminalKey: modules[tab].id, address: `t${tab}`, activity: { state, completionId } });
+  await fixture.evaluate((state, items) => { state.historyItems = items; }, items);
+  await button(source.locator('..'), 'Open full conversation history').click();
+  const history = region(page, 'Pi conversation history');
+  const inHistoryViewport = locator => locator.evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    const viewport = el.closest('.overflow-auto').getBoundingClientRect();
+    return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+  });
+  assert.equal(await inHistoryViewport(history.getByText('Start of the latest answer', { exact: true })), true);
+  assert.equal(await inHistoryViewport(history.getByText('End of the latest answer', { exact: true })), false);
+  await history.getByText('Conversation context compacted', { exact: true }).click();
+  const earlier = await history.getByText('Earlier answer 12', { exact: true }).elementHandle();
+  const scrollTop = await earlier.evaluate(el => {
+    const scroller = el.closest('.overflow-auto');
+    scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 40;
+    return scroller.scrollTop;
+  });
+  assert.ok(scrollTop > 0);
+
+  await fixture.evaluate((state, { items, agents }) => {
+    state.historyItems = items;
+    state.reportActivity(agents);
+  }, { items: [...items, item('new-answer', 'Fresh Pi answer')], agents: [report(0, 'working'), report(1, 'done', 'other-turn')] });
+  await source.getByText('Agent working', { exact: true }).waitFor();
+  await other.getByText('Turn complete', { exact: true }).waitFor();
+  assert.equal(await fixture.evaluate(state => state.historyReads), 1);
+
+  await fixture.evaluate((state, agents) => state.reportActivity(agents), [report(0, 'done', 'source-turn')]);
+  await history.getByText('Fresh Pi answer', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(await fixture.evaluate(state => state.historyReads), 2);
+  assert.equal(await earlier.evaluate(el => el.closest('.overflow-auto')?.scrollTop), scrollTop);
+  assert.ok(await earlier.evaluate(el => el.isConnected), 'Earlier Markdown remains mounted');
+  assert.equal(await history.getByText('Older context summary', { exact: true }).isVisible(), true);
+
+  await earlier.evaluate(el => {
+    const scroller = el.closest('.overflow-auto');
+    scroller.scrollTop = scroller.scrollHeight;
+  });
+  await fixture.evaluate((state, { newest, agents }) => {
+    state.historyItems = [...state.historyItems, newest];
+    state.reportActivity(agents);
+  }, {
+    newest: item('followed', `${'Next long answer paragraph.\n\n'.repeat(40)}End of the new answer`),
+    agents: [report(0, 'done', 'next-source-turn')],
+  });
+  assert.equal(await inHistoryViewport(history.getByText('End of the new answer', { exact: true })), true);
+  assert.equal(await fixture.evaluate(state => state.historyReads), 3);
+
+  await earlier.evaluate(el => { el.closest('.overflow-auto').scrollTop = 0; });
+  await fixture.evaluate((state, newest) => { state.historyItems = [...state.historyItems, newest]; }, item('reopened', 'Newest on reopen'));
+  await button(source.locator('..'), 'Open full conversation history').click();
+  assert.equal(await inHistoryViewport(history.getByText('Newest on reopen', { exact: true })), true);
+});
+
+test('a general screen restores its history tab but waits for the same Pi conversation', { timeout: 25_000 }, async t => {
+  const { page, fixture, root } = await openFixture(t, ['pi']);
+  await button(page, 'New general tab').click();
+  const create = page.getByRole('dialog', { name: 'New general tab' });
+  await create.getByLabel('Tab name').fill('History workspace');
+  await button(create, 'Create tab').click();
+  await button(page, 'Open full conversation history').click();
+  const history = region(page, 'Pi conversation history');
+  await history.getByText('Fixture response (read 1)', { exact: true }).waitFor();
+  const original = await fixture.evaluate(state => state.lastHistoryRead);
+  const saved = await page.evaluate(root => {
+    const prefix = `workspace-general-layout:v1:${JSON.stringify([root]).slice(0, -1)},`;
+    const key = Object.keys(localStorage).find(key => key.startsWith(prefix));
+    return JSON.parse(localStorage.getItem(key));
+  }, root);
+  const savedModule = saved.tree.second.modules[0];
+  assert.match(savedModule.value, /^pi-history:/);
+  assert.deepEqual(savedModule.state, { sessionId: original.sessionId });
+  assert.ok(!JSON.stringify(savedModule).includes(original.attachment));
+  assert.match(await readFile(path.join(root, '.the-workspace/app/open-tabs.json'), 'utf8'), /History workspace/);
+
+  await fixture.evaluate(state => { state.sessionId = 'another-conversation'; });
+  await page.reload();
+  await history.getByText('The source Pi is showing a different conversation.', { exact: true }).waitFor();
+  assert.equal(await button(history, 'Refresh history').isDisabled(), true);
+  assert.equal(await fixture.evaluate(state => state.historyReads), 1);
+
+  await fixture.evaluate(state => { state.sessionId = 'fixture-session'; });
+  await history.getByText('Fixture response (read 2)', { exact: true }).waitFor();
+  const restored = await fixture.evaluate(state => state.lastHistoryRead);
+  assert.equal(restored.sessionId, original.sessionId);
+  assert.notEqual(restored.attachment, original.attachment);
+});
 
 test('Workspace actions retain preview, keyboard and busy behavior', { timeout: 45_000 }, async t => {
   const { page, win, fixture } = await openFixture(t);

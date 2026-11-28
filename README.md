@@ -2,23 +2,35 @@
 
 Electron and React app for file-based The Workspace tasks. The dashboard is always the first tab and cannot be closed. It starts with a **Tasks** module, available only on the dashboard. You can split the dashboard into zones and move modules between them, just as on task and general tabs.
 
-From this checkout:
+## Set up on macOS
+
+Install Git and [nvm](https://github.com/nvm-sh/nvm). In this application checkout, run `nvm install` to install the Node version pinned in `.nvmrc`, then:
 
 ```sh
-npm ci
-npm run dev
+bash tools/run-with-node.sh npm ci
+bash tools/run-with-node.sh npm run workspace:init -- "$HOME/My Workspace"
+bash tools/run-with-node.sh npm run build
+bash tools/run-with-node.sh npm start
 ```
 
-Choose **File → Open Workspace…** and select a trusted root folder. The app runs that folder’s `task.mjs` through its Node wrapper to read the catalog and briefings. Select a task card in **Tasks** to open or activate its tab. New active task tabs start Pi in the task directory through herdr-core. Choose **+** in a zone header to see the modules available on that screen. To view modules side by side instead, split the zone first. Each new Pi or Shell module starts its own process. A subagent module attaches to the existing child instead. On a terminal module, **×** (**End session**) stops the process and closes the module after you confirm. Right-click the terminal module tab and choose **Detach Session** to remove the module but leave its process running in Herdr. Closing the whole screen tab still detaches its terminal views without stopping them. If a terminal loses its connection, **Reconnect** can start a replacement for a regular Pi or Shell module, but never reruns a subagent.
+Choose a new or empty directory outside this checkout, under an existing parent. The initializer adds `tasks/`, `repos/`, generic skills and instructions, and installs the task CLI's locked dependencies. It leaves non-empty folders untouched and does not copy accounts, settings, existing tasks, or repositories. You can run it before installing the desktop app dependencies. For app development use `bash tools/run-with-node.sh npm run dev` instead of build and start.
+
+Choose **File → Open Workspace…** and select the new folder (or an existing trusted workspace). The app runs that folder’s `task.mjs` through its Node wrapper to read the catalog and briefings. See the generated `README.md` for creating your first task without the app. Install compatible `hc` (herdr-core) and Pi separately to use the embedded terminals; they are not needed to initialize a workspace or read the catalog. Jira and MCP integrations are optional and use settings you supply locally.
+
+## Work with tasks
+
+Select a task card in **Tasks** to open or activate its tab. New active task tabs start Pi in the task directory through herdr-core. Choose **+** in a zone header to see the modules available on that screen. To view modules side by side instead, split the zone first. Each new Pi or Shell module starts its own process. A subagent module attaches to the existing child instead. On a terminal module, **×** (**End session**) stops the process and closes the module after you confirm. Right-click the terminal module tab and choose **Detach Session** to remove the module but leave its process running in Herdr. Closing the whole screen tab still detaches its terminal views without stopping them. If a terminal loses its connection, **Reconnect** can start a replacement for a regular Pi or Shell module, but never reruns a subagent.
 
 Use **View → Theme** to follow the system appearance or switch to light or dark. **View → Show Performance** toggles the performance monitor in the status bar. Both preferences are saved in the local profile.
 
-Use **+** in the window title bar to create a named general tab without a task. It starts Pi in the workspace root, and you can add Shell or Files from the zone menu. There is no briefing, tag editor, or Jira toolbar. As on a task tab, each Pi module shows its own status and the general tab shows one icon per distinct status. On screen tabs, idle appears only when there is no other status to show. To change the name, right-click the tab and choose **Rename Tab…** from the native context menu. Closing a general tab removes it from the list without ending its terminal processes.
+Use **+** at the right end of the tab bar to create a named general tab without a task. It starts Pi in the workspace root, and you can add Shell or Files from the zone menu. There is no briefing, tag editor, or Jira toolbar. As on a task tab, each Pi module shows its own status and the general tab shows one icon per distinct status. On screen tabs, idle appears only when there is no other status to show. To change the name, right-click the tab and choose **Rename Tab…** from the native context menu. Closing a general tab removes it from the list without ending its terminal processes.
 
 The app saves each screen’s layout in the local Electron profile: splits, sizes, modules, selected tabs within zones, and the maximized zone. It restores open file, Pi response, and image previews, but does not save review notes. Reopening a task restores its saved layout and reconnects its terminal modules to their original processes if those are still running. On restart, the app restores the window bounds and its maximized or full-screen mode. It restores open tabs, general tab names, their order, and the last selected tab from `.the-workspace/app/open-tabs.json`. If the selected tab is no longer available, the app opens the dashboard. It reconnects terminals for the selected screen; other screens wait until you select them. The dashboard shows activity and pending questions for recovered task Pi sessions. Showing a task’s Pi or subagent terminal clears that turn’s completion indicator in the zone, task tab, and dashboard, even across restarts. Unselected modules and zones hidden by maximization keep their unread completions. The app does not take over sessions started outside it.
 
+**Sleeping Pi sessions.** A task’s main Pi can exit normally after at least 15 minutes both idle and detached. A hidden tab with an attached terminal is not detached. Pi stays running if the app cannot verify the saved conversation and its current branch, or if there is a draft, pending work, an open prompt or MCP App, or a live child terminal. Shells, general tabs and subagents are not put to sleep. A sleeping module in the saved task layout resumes its exact conversation when the task reopens. If you removed the module with **Detach Session**, use **Resume Pi** in that task. The terminal redraws the conversation; it does not restore the old scroll position or terminal-only output. Existing Pi processes need the updated integration (use `/reload` after updating the app).
+
 - The dashboard and open briefings refresh when active tasks or their briefings change on disk, including nested tasks. The app does not watch the archive or scan worktrees for changes.
-- Choose **View Git changes** in an active task to inspect its checkouts, including `worktrees/<space>/<repo>`. Select a staged, unstaged, or untracked file to see its local patch; use **Refresh** after editing. The checkout selector keeps identically named files in different worktrees separate. The tree and formatted patch run in a sandboxed frame with local assets, no network access and no desktop bridge; **Text view** switches back to the plain list and raw patch. In either view, select patch text to comment in the task’s review notes or add just the quote to a Pi draft. The note identifies the checkout, path, staged or working-tree change, and old/new file lines (patch lines for headers). Selecting text never sends it to Pi. This view does not stage, discard, or commit anything.
+- Choose **View Git changes** in an active task to inspect its checkouts and those of any active nested tasks, including `worktrees/<space>/<repo>` in each task. The checkout selector shows paths relative to the open task (for example, `tasks/<child>/<repo>`), so checkouts with the same name stay separate. Select a staged, unstaged, or untracked file to see its local patch; use **Refresh** after editing. The tree and formatted patch run in a sandboxed frame with local assets, no network access and no desktop bridge; **Text view** switches back to the plain list and raw patch. In either view, select patch text to comment in the task’s review notes or add just the quote to a Pi draft. The note identifies the checkout, path, staged or working-tree change, and old/new file lines (patch lines for headers). Selecting text never sends it to Pi. This view does not stage, discard, or commit anything.
 - Use **Browse files** for a read-only preview. It starts in the task directory on a task tab, or at the workspace root on the dashboard and on general tabs. Markdown opens rendered; **Source** and other text files open in Monaco. The selected file reloads when it changes on disk, except for files in the archive. The directory list still uses **Refresh files**. Symlinks, Git metadata, binary files, and files over 512 KiB are excluded from preview.
 - In a Pi 1.6 terminal started by this build on macOS or Linux, click **Open in Workspace** beside an answer to open a read-only Markdown preview with tables and clickable web links. Copy selected text into a rich-text editor to keep its links, or use **Copy Markdown** to copy the original answer, including link destinations. This also works when you `/resume` a conversation that predates the preview extension. Pi extensions are installed in the app profile at stable paths so `/reload` keeps working after a rebuild. Existing Pi processes started without the extension must be relaunched; resuming does not require rewriting the conversation.
 - When a screen has exactly two zones side by side, opening a Pi answer or terminal image from the left selects its preview tab in the right zone without shifting keyboard focus to it. Outside that layout, a new preview opens beside the source. If the preview is already open, the app selects it where it is.
@@ -29,27 +41,27 @@ The app saves each screen’s layout in the local Electron profile: splits, size
 - When you open or switch to a task or general tab, the first visible Pi terminal gets keyboard focus. The app does not select hidden module tabs or change the layout.
 - The split buttons add a zone to the right or below. Hold **Ctrl** while clicking to add it to the left or above instead. A zone created this way stays open after you close its last module. Use **Close zone** in its empty header to remove it.
 - Use **Maximize zone** to fill the screen’s layout area and **Restore layout** to bring back the other modules at their previous sizes. Hidden modules keep their state and terminal connections.
-- Right-click any module tab and choose **Rename Tab…** to change its label without restarting the module. Choose **Use default name** in the same dialog to undo a rename. Names are saved with the screen layout. Live MCP Apps and Pi History views are not restored.
+- Right-click any module tab and choose **Rename Tab…** to change its label without restarting the module. Choose **Use default name** in the same dialog to undo a rename. Names are saved with the screen layout. Live MCP Apps are not restored.
 - Drag a module by its tab into another zone. Drop it on an occupied zone to group the modules into tabs, or on an empty zone to move it there. The source zone stays in place, even if it becomes empty. Moving and switching tabs preserves their state.
 - When some tabs do not fit in a zone, **+N** shows how many are partly or fully out of view. Click it to see all tabs in that zone and switch directly to one.
-- Drag split dividers to resize zones, and drag screen tabs in the window title bar to reorder them. The dashboard stays first. Zone actions stay on the right and appear when you hover over the header or focus a control. Pin a task from its dashboard card to keep it at the top in this workspace and profile.
+- Drag split dividers to resize zones. Drag screen tabs in the row below the title bar to reorder them. The dashboard stays first. Zone actions stay on the right and appear when you hover over the header or focus a control. Pin a task from its dashboard card to keep it at the top in this workspace and profile.
 - Dashboard tag styles come from `.the-workspace/settings.json`, using legacy `tagSettings` or the older `tagColors` key. Pi turn completions send a native notification with sound when allowed by the OS. Pending questions stay visible until answered in Pi.
 - The bottom bar counts attached and detached Pi sessions observed in the current workspace, even when the performance monitor is hidden. Click **Pi sessions** to see detached sessions, their state, and resident memory (RSS) where available. Hidden but still connected terminal views count as attached.
 - The bottom bar also shows repository synchronization and performance. The app fetches `origin` on workspace open and once an hour; it only fast-forwards clean reference checkouts in `repos/` that track the default branch. It never advances task worktrees.
 
 ### Inbox
 
-Move the pointer to the left edge below the title bar to peek at the workspace Inbox over the current tab. Click **Pin Inbox** on the left of the title bar to keep it open beside your tabs; click again to return to edge reveal. Drag the panel’s right edge to resize it in either mode, or focus the divider and use the left and right arrows. The app remembers the width and whether the panel is pinned for each workspace. The badge counts all cases that need attention, regardless of the current filters.
+Move the pointer to the left edge below the tab bar to peek at the workspace Inbox over the current tab. Click **Pin Inbox** on the left of the title bar to dock it beside the tab bar and the current view. Click again to return to edge reveal without shifting the tabs. Drag the panel’s right edge to resize it in either mode, or focus the divider and use the left and right arrows. The app remembers the width and whether the panel is pinned for each workspace. Inbox lives only in this sidebar and shows cases across the workspace, regardless of the active tab. The title-bar badge counts new cases that appeared while the Inbox was hidden. It clears after three consecutive seconds with the Inbox visible, or as soon as you click inside it. A brief peek leaves the badge unchanged.
 
-You can still add **Show Inbox** from any zone’s **+** menu. The sidebar and each Inbox module remember their own source and status filters. An Inbox module in a task tab shows that task’s cases by default; switch to **All workspace** to see the rest.
+- **Open in Pi** goes to the exact agent or subagent waiting for an answer. Opening the terminal does not clear the question. Answer it in Pi or mark the Inbox case done; Done does not answer the question.
+- A main Pi agent’s completed turn adds or replaces one case per saved conversation. The card title uses up to eight full words from your message; the note shows the task title when there is one. The title links to the original Pi conversation, which resumes if it is not open. Opening the link does not clear the case. **Done** or sending another message removes it from the active list. A completed turn does not add a case if that conversation is visible in the focused Workspace window. Switching away afterward does not create a case retroactively. Inbox does not copy agent answers. Existing Pi terminals with Inbox enabled can pick up this behavior through `/reload`.
+- **Add** saves a reminder or a link to follow up on. From a task tab, you can link the case to that task. Add or change its optional note in **Add** or **Edit**. The note appears below the title in smaller text and brightens when you hover over the card or focus an action. There’s no live sync with Slack or GitHub.
+- Ask Pi to put a follow-up in Inbox, for example: “Add ‘Check the rollout’ to my Inbox with a note to compare with Tuesday’s baseline.” `workspace_inbox_add` takes a title, optional note, HTTP(S) link and deadline (ISO 8601 with a UTC offset). The app links the case to the calling session’s task, if it has one. This requires the app to be running with the session’s workspace open. Use `/reload` in an existing Pi that already has `workspace_notify` to load the updated extension.
+- **Pin to Now** keeps a case above the active queue so new and urgent cases do not displace it. Set the limit in **Settings → Inbox → Now limit** (default: 1; 0 turns it off). If Now is full, the pin action is hidden on other cases until you unpin one or raise the limit. Lowering the limit keeps the earliest pins; the rest return to the queue. Snoozing, completing or moving a case to the end unpins it.
+- New cases move to the front, as do active cases when they cross the one-hour, five-minute or overdue deadline threshold. The deadline tag explains the urgency. **Move to end** puts a case at the bottom until it crosses another threshold or returns from a snooze.
+- **Snooze** hides a case until the chosen time. **Done** completes a case in Inbox without updating its source. Use **Undo**, **Wake now**, or **Reopen** to reverse a manual status change. In **Done**, **Delete** replaces the case with an **Undo** button for five seconds. If you don’t undo, the case is permanently removed from Inbox without changing its source.
 
-- **Open in Pi** takes you to the exact terminal that is waiting for an answer. Opening it does not clear the case. The case disappears when Pi reports the question is no longer pending. If an existing Pi was started by an older build, `/reload` loads the updated question extension for future questions.
-- **Add** opens a small form with a required title and an optional link. Use it for a reminder or to save a Slack message, GitHub PR, or another web link for follow-up. Add it from a task tab to link it to that task. There’s no live sync with Slack or GitHub. Hover over a manually added case or focus its controls to reveal **Edit**. You can change the title, link, or optional deadline without changing the case’s status, task, or place in the queue. The deadline tag is blue above one hour, yellow from one hour down to five minutes, and red for the last five minutes and after it’s overdue.
-- **Snooze** takes a case off the active list for 30 minutes, 1 hour, 3 hours, until tomorrow or next Monday at 07:00, or until a custom date and time in the next 30 days. **Done** removes it from the active list without changing anything at the source. Use **Undo**, **Wake now**, or **Reopen** to bring it back. These actions apply in every inbox view.
-
-- **Move to end** puts a case at the bottom of **Needs attention** without snoozing or completing it. New cases appear ahead of cases you’ve moved. The order applies in every Inbox view and survives a restart.
-
-Manual cases and your decisions stay in your local app profile, separately for each workspace. The app restores Pi questions from the session provider; it does not store their text.
+Cases, decisions and Pi conversation metadata are kept in the local application profile, separately for each workspace. Pi stores the original conversation. The app restores Pi questions from the session provider and does not store their text.
 
 ### Agent alerts
 
@@ -87,9 +99,9 @@ The app stores encrypted credentials in its Electron profile. Electron keeps the
 
 ### Full conversation history in Pi
 
-After Pi compacts the active conversation branch, a history icon appears next to the close button on that Pi tab. Click it to open **Pi History** alongside the terminal. The view includes messages from before compaction, with tool activity and compaction summaries collapsed. Click **Refresh history** to read new messages.
+Right-click a Pi tab and choose **Open Conversation History** to open **Pi History** alongside the terminal, even before compaction. After Pi compacts the active conversation branch, a history icon next to the tab’s close button opens the same view. It opens at the newest message and includes messages from before compaction, with tool activity and compaction summaries collapsed. Hover over the **Pi History** tab to highlight the Pi tab it came from without switching tabs. While the history is open, it updates when its Pi finishes a turn. If you’re at the end, the view follows new messages; if you’ve scrolled up, it keeps your place. Use **Refresh history** to update it on demand. After a restart, the history tab stays in its zone and reloads once its Pi terminal reconnects to the same conversation.
 
-Select text and choose **Source Pi** to quote it into the originating draft without sending it, or choose another open Pi in the same task. In a task, you can also add it to the shared review notes. **Export HTML** opens the native Pi export in your browser; the local file is removed when Workspace quits. In a Pi session that was already running when you updated Workspace, run `/reload` before quoting from history.
+Select text and choose **Source Pi** to quote it into the originating draft without sending it, or choose another open Pi in the same task. In a task, you can also add it to the shared review notes. **Export HTML** opens the native Pi export in your browser; the local file is removed when Workspace quits. If the Pi session was already running before the Workspace update, run `/reload` to load the latest history support.
 
 ### Inline images in Pi
 
@@ -127,20 +139,13 @@ The toolbar shows whether the app is loading, waiting for a tool result, or has 
 
 MCP Apps run in the adapter's sandbox; a view that requests tool access asks for consent inside the module. Sign-in and OAuth are unchanged.
 
-This feature uses the local fork `pi-mcp-adapter` on branch `workspace/mcp-apps`, based on upstream `v7.0.1`. Install its dependencies from that checkout:
+Embedding requires a compatible `pi-mcp-adapter` build that supports the Workspace MCP viewer extension. It is not bundled with the app. If you have a compatible checkout, install its dependencies there and use its own absolute path in Pi's `packages` settings in place of `npm:pi-mcp-adapter`. Leave other package entries untouched. The standard viewer can still be used without this integration.
 
-```sh
-cd /path/to/pi-mcp-adapter
-npm ci
-```
-
-In the Pi agent directory's `settings.json` (normally `~/.pi/agent/settings.json`), replace the `npm:pi-mcp-adapter` package entry with `"/path/to/pi-mcp-adapter"` (use your absolute path). If you used the earlier patched copy, remove both its package entry and the disabled npm entry. Leave other `packages` entries untouched.
-
-The fork only embeds views in Pi terminals that load Workspace's extension; other Pi terminals retain their usual viewer. Reload Pi (`/reload`) after launching the updated Workspace build. Leave `openUi` enabled for each server whose views you want to use. To revert, restore the npm package entry in place of the local path.
+Reload Pi (`/reload`) after launching the updated Workspace build. Leave `openUi` enabled for each server whose views you want to use. To revert, restore the npm package entry in place of the local path.
 
 ### Restart the app from Pi
 
-In a built app started with `npm start`, ask Pi to restart The Workspace. If you changed the app, build it first with `npm run build`. The `app_restart` tool asks for confirmation after Pi finishes responding. It does not build, commit, or publish anything. If Pi was already open when you installed this update, run `/reload` in that terminal to load the tool.
+In a built app started with `npm start`, ask Pi to restart The Workspace. If you changed the app, build it first with `bash tools/run-with-node.sh npm run build`. The `app_restart` tool asks for confirmation after Pi finishes responding. It does not build, commit, or publish anything. If Pi was already open when you installed this update, run `/reload` in that terminal to load the tool.
 
 Only Electron restarts. Pi and Shell keep running in Herdr. If a task or general tab was selected, the app returns to it and reconnects to its terminals. The tool is not available in `npm run dev`.
 
@@ -180,8 +185,9 @@ Install `hc` (herdr-core) and `pi` for terminal features. The app uses `hc conne
 Use the Node wrapper from this checkout:
 
 ```sh
-npm test
-npm run test:electron
+bash tools/run-with-node.sh npm test
+bash tools/run-with-node.sh npm run test:workspace
+bash tools/run-with-node.sh npm run test:electron
 ```
 
 `test:electron` builds once and runs `src/electron/*.test.cjs` sequentially in separate Node processes. Node expands the quoted glob, not the shell. Fixtures use disposable workspaces and Electron profiles, hidden windows, and intercept any test notifications. The existing build and fixtures still need Bash, `cp`, Git, and an Electron-capable desktop session (on Linux, provide a display such as Xvfb). The glob works without POSIX shell expansion; this does not imply native Windows support for the fixtures.
@@ -202,4 +208,4 @@ Use [`Button`](src/client/ui/shadcn/button.tsx) (shadcn/ui Radix Nova) for actio
 
 Pair a popover trigger with `<PopoverTrigger asChild><Button … /></PopoverTrigger>` to keep its ref, keyboard behavior and ARIA on one native button. Let `size` define dimensions and `variant` define color and interactive states; use `className` for local toolbar geometry rather than changing shared variants.
 
-Migration boundaries: keep native menus and native select behavior (`NativeSelect` for Git checkout, Jira and Inbox). The Git **Split / Stacked** switch is a controlled single-selection `ToggleGroup`; arrows move focus and Enter or Space selects, with no empty state. The sandboxed Git renderer is independent of the app's shadcn controls. Zone tabs and their drag and overflow behavior are not part of this pass.
+Migration boundaries: keep native menus and native select behavior (`NativeSelect` for Git checkout, and Jira). The Git **Split / Stacked** switch is a controlled single-selection `ToggleGroup`; arrows move focus and Enter or Space selects, with no empty state. The sandboxed Git renderer is independent of the app's shadcn controls. Zone tabs and their drag and overflow behavior are not part of this pass.

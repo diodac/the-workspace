@@ -32,7 +32,15 @@ test('Pi history keeps the raw branch chronology and groups tool calls with thei
   assert.deepEqual(items[3], { kind: 'compaction', id: 'compact', timestamp: '', summary: 'Checkpoint' });
 });
 
-test('Pi history rejects stale session IDs and unavailable compaction', async () => {
+test('Pi history works before compaction, including an empty conversation', async () => {
+  const question = message('first', { role: 'user', content: 'First question' });
+  assert.deepEqual(await parsePiHistory(transcript(header, question), 'history-fixture'), {
+    sessionId: 'history-fixture', items: [{ kind: 'message', id: 'first', role: 'user', timestamp, text: 'First question', images: [] }],
+  });
+  assert.deepEqual(await parsePiHistory(transcript(header), 'history-fixture'), { sessionId: 'history-fixture', items: [] });
+});
+
+test('Pi history rejects stale session IDs and missing transcripts', async () => {
   await assert.rejects(parsePiHistory(transcript(header, compaction), 'other'), /different conversation/);
-  await assert.rejects(parsePiHistory(transcript(header), 'history-fixture'), /No compacted conversation/);
+  await assert.rejects(parsePiHistory(transcript(), 'history-fixture'), /did not return a conversation/);
 });

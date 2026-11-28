@@ -9,7 +9,7 @@ import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServer } from '../backend/server';
 import { channels, isAppTheme, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget } from '../shared/desktop-api';
-import { isPiLinkId, parsePiResponseLink } from '../shared/workspace-links';
+import { isPiLinkId, parsePiConversationLink, parsePiResponseLink } from '../shared/workspace-links';
 import { isMcpAppId } from '../shared/mcp-app';
 import { alertPresentation, type PiAlertsUpdate } from '../shared/pi-alerts';
 import type { ApplicationMenuCommand, ApplicationMenuState, OpenedWorkspace, TabMenuAction, TerminalColors, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
@@ -237,7 +237,9 @@ app.whenReady().then(async () => {
     decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
   });
   server = createServer(undefined, { profile, terminalProfileId, readJiraCredentials: jira.readCredentials,
-    jiraRequest: (input, init) => net.fetch(input, init), piExtensions });
+    jiraRequest: (input, init) => net.fetch(input, init), piExtensions,
+    isWindowAttentive: () => rendererReady && !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized() && window.isFocused(),
+  });
   const alertEndpoint = await server.startNotifyEndpoint().catch((error: unknown) => {
     console.error('Could not enable workspace_notify:', error);
     return undefined;
@@ -314,19 +316,22 @@ app.whenReady().then(async () => {
     try { await tabs.save(activeRoot, entries, selectedTab); }
     finally { tabWrites--; }
   });
-  ipcMain.handle(channels.tabMenu, (event, root: unknown, x: unknown, y: unknown, canDetach: unknown, attachment: unknown) => {
+  ipcMain.handle(channels.tabMenu, async (event, root: unknown, x: unknown, y: unknown, canDetach: unknown, attachment: unknown): Promise<TabMenuAction | null> => {
     const owner = requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)
       || typeof canDetach !== 'boolean' || (attachment !== undefined && !isTerminalKey(attachment))) {
       throw new Error('Invalid tab menu request.');
     }
-    return new Promise<TabMenuAction | null>((resolve) => {
+    const livePiReference = () => attachment && root === activeRoot ? server.terminal.livePiReference(root, attachment) : undefined;
+    const action = await new Promise<'rename' | 'detach' | 'open-pi-history' | null>((resolve) => {
       const items: MenuItemConstructorOptions[] = [{
         label: 'Rename Tab…', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('pencil') : undefined,
         click: () => resolve('rename'),
       }];
-      const livePiReference = () => attachment && root === activeRoot ? server.terminal.livePiReference(root, attachment) : undefined;
       if (livePiReference()) items.push({
+        label: 'Open Conversation History', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('clock.arrow.circlepath') : undefined,
+        click: () => resolve('open-pi-history'),
+      }, {
         label: 'Copy Pi Session Reference', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('doc.on.doc') : undefined,
         click: () => {
           const ref = livePiReference();
@@ -344,6 +349,16 @@ app.whenReady().then(async () => {
       menu.popup({ window: owner, x: Math.min(width - 1, Math.max(0, Math.round(x * zoom))),
         y: Math.min(height - 1, Math.max(0, Math.round(y * zoom))), callback: () => resolve(null) });
     });
+    if (action !== 'open-pi-history') return action;
+    if (!attachment || !livePiReference()) return null;
+    const view = await server.getPiViewState(attachment).catch(() => undefined);
+    if (!livePiReference() || owner.isDestroyed()) return null;
+    if (view?.sessionId) return { kind: 'open-pi-history', ref: { attachment, sessionId: view.sessionId } };
+    await dialog.showMessageBox(owner, {
+      message: 'Conversation history is unavailable in this Pi session.',
+      detail: 'Run /reload in the Pi terminal and try again.',
+    });
+    return null;
   });
   ipcMain.handle(channels.listTasks, (event, root: unknown) => {
     requireApplicationWindow(event);
@@ -457,6 +472,11 @@ app.whenReady().then(async () => {
     }
     if (context.kind === 'task') browser.attachPi(owner, activeRoot, context.id, id);
     return id;
+  });
+  ipcMain.handle(channels.terminalVisibility, (event, id: unknown, visible: unknown) => {
+    requireApplicationWindow(event);
+    if (typeof visible !== 'boolean') throw new Error('Invalid terminal visibility.');
+    server.terminal.setViewVisibility(attachmentId(id), visible);
   });
   ipcMain.handle(channels.readTerminal, (event, id: unknown) => {
     requireApplicationWindow(event);
@@ -595,8 +615,17 @@ app.whenReady().then(async () => {
   ipcMain.handle(channels.inboxAdd, (event, root: unknown, input: unknown) => server.addInboxItem(validateActiveRoot(event, root), input));
   ipcMain.handle(channels.inboxEdit, (event, root: unknown, input: unknown) => server.editInboxItem(validateActiveRoot(event, root), input));
   ipcMain.handle(channels.inboxChange, (event, root: unknown, input: unknown) => server.changeInbox(validateActiveRoot(event, root), input));
+  ipcMain.handle(channels.inboxDelete, (event, root: unknown, ref: unknown) => server.deleteInboxItem(validateActiveRoot(event, root), ref));
+  ipcMain.handle(channels.inboxUndoDelete, (event, root: unknown, ref: unknown) => server.undoInboxDelete(validateActiveRoot(event, root), ref));
+  ipcMain.handle(channels.inboxNow, (event, root: unknown, input: unknown) => server.setInboxNow(validateActiveRoot(event, root), input));
+  ipcMain.handle(channels.inboxNowLimit, (event, root: unknown, input: unknown) => server.setInboxNowLimit(validateActiveRoot(event, root), input));
   ipcMain.handle(channels.inboxMoveToEnd, (event, root: unknown, ref: unknown) => server.moveInboxToEnd(validateActiveRoot(event, root), ref));
   ipcMain.handle(channels.inboxOpen, (event, root: unknown, ref: unknown) => server.openInboxItem(validateActiveRoot(event, root), ref));
+  ipcMain.handle(channels.openPiConversation, (event, root: unknown, href: unknown) => {
+    const id = typeof href === 'string' && parsePiConversationLink(href);
+    if (!id) throw new Error('Invalid Pi conversation link.');
+    return server.openPiConversation(validateActiveRoot(event, root), id);
+  });
   server.onInboxChanged(snapshot => {
     if (activeRoot === snapshot.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
       window.webContents.send(channels.inboxChanged, snapshot);

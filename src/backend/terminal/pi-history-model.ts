@@ -66,6 +66,6 @@ export async function parsePiHistory(lines: AsyncIterable<string>, sessionId: st
       }
     }
   }
-  if (!hasHeader || !items.some(({ kind }) => kind === 'compaction')) throw new Error('No compacted conversation is available.');
+  if (!hasHeader) throw new Error('Pi did not return a conversation.');
   return { sessionId, items };
 }

@@ -4,7 +4,7 @@ import type { AlertSource } from '../../shared/pi-alerts';
 import { activateModule, addModule, findZone, type ZoneModule } from '../layout/zone-tree';
 import type { ZoneLayoutState } from '../layout/use-zone-layout';
 
-export type PiSourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' }>;
+export type PiSourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'conversation-source' }>;
 export type PiSourceNavigation = { source: AlertSource; target: PiSourceTarget; live: boolean };
 type Destination<Module> = { matches(entry: ZoneModule<Module>): boolean; create(): ZoneModule<Module> };
 

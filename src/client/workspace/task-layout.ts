@@ -4,12 +4,12 @@ import { createZone, findZone, type ZoneTree } from '../layout/zone-tree';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { isMcpAppsModule, type McpAppsModule } from './mcp-apps';
-import { isPiHistoryModule, type PiHistoryModule } from './pi-history';
+import { decodePiHistoryState, isPiHistoryModule, type PiHistoryModule } from './pi-history';
 
 export type SubagentModule = `subagent:${string}`;
 export type ParentModule = `parent:${string}`;
 export type TaskPreviewModule = 'pi-response' | 'image-preview';
-export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'inbox' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule;
+export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule;
 export const isSubagentModule = (value: unknown): value is SubagentModule => typeof value === 'string' && value.startsWith('subagent:') && isTerminalKey(value.slice(9));
 export const isParentModule = (value: unknown): value is ParentModule => typeof value === 'string' && value.startsWith('parent:') && isPiSessionKey(value.slice(7));
 export const isLeadPiModule = (value: TaskModule) => value === 'pi' || isParentModule(value);
@@ -41,8 +41,8 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
     const value = localStorage.getItem(key);
     if (value && value.length <= 256 * 1024) {
       const { tree: saved, maximizedZone, seenSubagents, browserUrls, filePreviews } = JSON.parse(value);
-      const tree = decodeZoneTree(saved, isTerminalKey, (value): value is TaskModule => value === 'files' || value === 'briefing' || value === 'inbox' || isPreviewModule(value)
-        || (canRun && (value === 'pi' || value === 'shell' || value === 'git' || value === 'browser' || isSubagentModule(value) || isParentModule(value))));
+      const tree = decodeZoneTree(saved, isTerminalKey, (value): value is TaskModule => value === 'files' || value === 'briefing' || isPreviewModule(value)
+        || (canRun && (value === 'pi' || value === 'shell' || value === 'git' || value === 'browser' || isSubagentModule(value) || isParentModule(value) || isPiHistoryModule(value))), 'inbox', decodePiHistoryState);
       if (tree) return { tree, browserUrls: readBrowserUrls(tree, browserUrls), filePreviews: readFilePreviews(tree, filePreviews),
         maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id,
         seenSubagents: Array.isArray(seenSubagents) ? seenSubagents.filter(isTerminalKey) : [] };
@@ -52,8 +52,8 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
 }
 
 export function saveTaskLayout(key: string, layout: TaskLayout) {
-  // Persist Browser destinations, never its session or Pi grants. Live Pi views are transient.
-  const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && !isPiHistoryModule(value));
+  // Persist destinations, not live Browser sessions, Pi grants, or MCP Apps.
+  const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value));
   localStorage.setItem(key, JSON.stringify({ ...saved, seenSubagents: layout.seenSubagents, browserUrls: readBrowserUrls(saved.tree, layout.browserUrls),
     filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
 }

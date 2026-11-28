@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { webUrl } from '../../shared/web-url';
@@ -34,7 +34,7 @@ function reviewSelection(host: HTMLElement, onTarget: OnReviewTarget, clicked?: 
   const quote = (range?.toString() ?? start.innerText).trim();
   const captured = range?.cloneRange();
   const anchor = () => start.isConnected ? captured?.getClientRects()[0] ?? start.getBoundingClientRect() : undefined;
-  onTarget(quote && last > first ? { start: first, end: last, quote } : undefined, anchor);
+  onTarget(quote && last > first ? { start: first, end: last, quote, kind: range ? undefined : 'block' } : undefined, anchor);
 }
 
 function previewComponents(openLink: (href: string) => void, codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>): Components {
@@ -79,7 +79,7 @@ function previewComponents(openLink: (href: string) => void, codeBlockRenderers?
   };
 }
 
-export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copyMarkdown, codeBlockRenderers, onReviewTarget, markedTargets, compact, toolbarEnd }: {
+export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copyMarkdown, codeBlockRenderers, onReviewTarget, markedTargets, activeBlock, compact, toolbarEnd }: {
   text: string;
   label: string;
   copyMarkdown?: boolean;
@@ -88,6 +88,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
   codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>;
   onReviewTarget?: OnReviewTarget;
   markedTargets?: readonly ReviewTarget[];
+  activeBlock?: ReviewTarget;
 }) {
   const host = useRef<HTMLElement>(null);
   const [copyStatus, setCopyStatus] = useState('');
@@ -116,6 +117,12 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
       node.classList.toggle('review-mark', markedTargets?.some((target) => start >= target.start && end <= target.end) ?? false);
     }
   }, [markedTargets, components, text]);
+  useLayoutEffect(() => {
+    if (!activeBlock) return;
+    const node = host.current?.querySelector(`[data-review-start="${activeBlock.start}"][data-review-end="${activeBlock.end}"]`);
+    node?.setAttribute('data-review-active', '');
+    return () => node?.removeAttribute('data-review-active');
+  }, [activeBlock, components, text]);
   return <>
     {copyMarkdown && <div className={toolbarEnd
       ? 'sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background px-2 py-1'
@@ -125,7 +132,8 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
       {toolbarEnd}
     </div>}
     {linkError && <p role="alert" className="px-5 pt-3 text-sm">{linkError}</p>}
-    <article ref={host} aria-label={label} className={compact ? 'markdown-preview history-markdown' : 'markdown-preview p-5'} tabIndex={onReviewTarget ? 0 : undefined}
+    <article ref={host} aria-label={label} className={compact ? 'markdown-preview history-markdown' : 'markdown-preview p-5'}
+      data-review-enabled={onReviewTarget ? '' : undefined} tabIndex={onReviewTarget ? 0 : undefined}
       onMouseUp={onReviewTarget && ((event) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('button'))) reviewSelection(event.currentTarget, onReviewTarget, event.target); })}
       onKeyUp={onReviewTarget && ((event) => { if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key)) reviewSelection(event.currentTarget, onReviewTarget); })}>
       <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}

@@ -1,0 +1,12 @@
+.DS_Store
+/tasks/
+/repos/
+/.the-workspace/
+/.pi/
+/.mcp.json
+/.vscode/
+/*.code-workspace
+/.idea/
+**/.env
+**/.env.*
+node_modules/

@@ -1,0 +1,42 @@
+import { lstat, readFile } from 'node:fs/promises';
+import { createConnection } from 'node:net';
+import { dirname } from 'node:path';
+
+// Shared by installed Pi extensions. The locator can change when Electron restarts.
+export async function requestWorkspaceHost(fields: object, subject: string, signal?: AbortSignal, timeout = 5000) {
+  signal?.throwIfAborted();
+  const locator = process.env.WORKSPACE_NOTIFY_ENDPOINT;
+  const token = process.env.WORKSPACE_NOTIFY_TOKEN;
+  const unavailable = `The Workspace ${subject} service is unavailable.`;
+  if (!locator || !token) throw new Error(unavailable);
+  const endpoint = await readFile(locator, 'utf8').then(text => JSON.parse(text) as unknown).catch(() => undefined);
+  if (typeof endpoint !== 'string' || !/^\/tmp\/workspace-notify-[a-zA-Z0-9]{6}\/notify\.sock$/.test(endpoint)) throw new Error(unavailable);
+  const folder = await lstat(dirname(endpoint)).catch(() => undefined);
+  if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.()) throw new Error(unavailable);
+  signal?.throwIfAborted();
+
+  return new Promise<{ attended?: boolean }>((resolve, reject) => {
+    const socket = createConnection(endpoint);
+    const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
+    const notConfirmed = `The Workspace did not confirm the ${subject} request.`;
+    const abort = () => fail(`${subject} request cancelled.`);
+    signal?.addEventListener('abort', abort, { once: true });
+    socket.once('close', () => signal?.removeEventListener('abort', abort));
+    socket.setTimeout(timeout, () => fail(`${notConfirmed} Check before retrying.`));
+    socket.on('error', () => fail(unavailable));
+    socket.once('connect', () => socket.write(`${JSON.stringify({ ...fields, token })}\n`));
+    let response = '';
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk: string) => {
+      response += chunk;
+      if (response.length > 4096) fail(`Invalid ${subject} response.`);
+    });
+    socket.once('end', () => {
+      try {
+        const reply = JSON.parse(response);
+        if (reply?.ok === true) resolve({ attended: reply.attended === true });
+        else fail(typeof reply?.error === 'string' ? reply.error : notConfirmed);
+      } catch { fail(notConfirmed); }
+    });
+  });
+}

@@ -1,0 +1,14 @@
+{
+  "name": "the-workspace-skill",
+  "version": "1.0.0",
+  "description": "Agent helpers for task lifecycle and structure validation",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "comment-json": "^4.2.5",
+    "yaml": "^2.9.0"
+  },
+  "private": true
+}

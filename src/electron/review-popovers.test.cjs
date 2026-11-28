@@ -39,7 +39,7 @@ async function openFixture(t) {
   });
   await Promise.all([scripts, path.join(root, 'tools'), path.dirname(path.join(root, file))].map(dir => mkdir(dir, { recursive: true })));
   await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
-  await writeFile(path.join(root, file), '# Fixture notes\n\nA paragraph to review.\n');
+  await writeFile(path.join(root, file), '# Fixture notes\n\nA paragraph to review.\n\nA link to [example](https://example.com).\n\n- Outer item\n  - Inner item\n');
   const task = { id: taskId, title: 'Review fixture', path: path.join(root, 'tasks', taskId), tags: [], archived: false, error: null };
   await writeFile(path.join(scripts, 'task.mjs'), `
     const task = ${JSON.stringify(task)};
@@ -107,14 +107,15 @@ function focused(locator) {
   return locator.and(locator.page().locator(':focus')).waitFor();
 }
 
-async function selectText(files) {
-  await files.getByRole('article', { name: 'Markdown preview' }).getByText('A paragraph to review.', { exact: true }).evaluate(node => {
+async function selectText(files, length) {
+  await files.getByRole('article', { name: 'Markdown preview' }).getByText('A paragraph to review.', { exact: true }).evaluate((node, length) => {
     const range = document.createRange();
     range.selectNodeContents(node);
+    if (length !== undefined) range.setEnd(node.firstChild, length);
     window.getSelection().removeAllRanges();
     window.getSelection().addRange(range);
     node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-  });
+  }, length);
 }
 
 async function addNote(files) {
@@ -178,6 +179,60 @@ test('Recent previews restores focus on dismissal and same-kind selection, but n
   await outside.click();
   await dialog.waitFor({ state: 'detached' });
   await focused(button(files, 'Show file list'));
+});
+
+test('Markdown review highlights the hovered block and keeps it active through the comment composer', { timeout: 25_000 }, async t => {
+  const { page, files } = await openFixture(t);
+  const markdown = files.getByRole('article', { name: 'Markdown preview' });
+  const heading = markdown.getByRole('heading', { name: 'Fixture notes' });
+  const paragraph = markdown.getByText('A paragraph to review.', { exact: true });
+  const link = markdown.getByRole('link', { name: 'example' });
+  const inner = markdown.locator('li li');
+  const outer = markdown.locator('li').filter({ hasText: 'Outer item' });
+  const menu = files.getByRole('group', { name: 'Selection actions' });
+  const comment = files.getByRole('textbox', { name: 'Review comment' });
+  const active = markdown.locator('[data-review-active]');
+  const outline = locator => locator.evaluate(node => {
+    const { outlineStyle, outlineWidth } = getComputedStyle(node);
+    return outlineStyle === 'none' ? '0px' : outlineWidth;
+  });
+
+  await inner.hover();
+  assert.equal(await outline(inner), '1px');
+  assert.equal(await outline(outer), '0px', 'Only the block that would be commented on is highlighted');
+  await link.hover();
+  assert.equal(await outline(markdown.getByText('A link to example.')), '0px', 'Links are not comment targets');
+
+  await heading.hover();
+  assert.equal(await outline(heading), '1px');
+  await heading.click();
+  await menu.waitFor();
+  await heading.and(active).waitFor();
+  assert.equal(await outline(heading), '2px');
+  await inner.hover();
+  assert.equal(await outline(heading), '2px');
+  assert.equal(await outline(inner), '1px');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'detached' });
+  await active.waitFor({ state: 'detached' });
+  assert.equal(await outline(heading), '0px');
+
+  await paragraph.click();
+  await button(menu, 'Comment on selection').click();
+  await focused(comment);
+  await paragraph.and(active).waitFor();
+  await comment.fill('Check this block.');
+  await comment.press('Enter');
+  await active.waitFor({ state: 'detached' });
+  await paragraph.and(markdown.locator('.review-mark')).waitFor();
+
+  await selectText(files, 'A paragraph'.length);
+  await button(menu, 'Comment on selection').click();
+  await focused(comment);
+  assert.equal(await active.count(), 0, 'An exact text selection does not activate the whole block');
+  assert.equal(await files.locator('form blockquote').textContent(), 'A paragraph');
+  await comment.press('Escape');
+  await comment.waitFor({ state: 'detached' });
 });
 
 test('Review draft picker keeps keyboard and selection behavior and routes to the chosen recipient', { timeout: 25_000 }, async t => {

@@ -15,6 +15,14 @@ export function parseTaskLink(href: string | undefined): string | undefined {
   if (isTaskId(id)) return id;
 }
 
+export const piConversationLink = (id: string) => `workspace://pi/conversation/${id}`;
+
+export function parsePiConversationLink(href: string) {
+  const prefix = 'workspace://pi/conversation/';
+  const id = href.startsWith(prefix) ? href.slice(prefix.length) : undefined;
+  return isPiLinkId(id) ? id : undefined;
+}
+
 export function parsePiResponseLink(href: string): PiResponseRef | undefined {
   const match = /^workspace:\/\/pi\/response\/([a-zA-Z0-9_.-]{1,128})\/([a-zA-Z0-9_.-]{1,128})$/.exec(href);
   if (match?.[0] === href) return { sessionId: match[1], entryId: match[2] };
