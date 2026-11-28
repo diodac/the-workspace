@@ -11,6 +11,14 @@ bash tools/run-with-node.sh npm ci
 bash tools/run-with-node.sh npm run dev
 ```
 
+## Build the macOS app
+
+Run `bash tools/run-with-node.sh npm run package:mac` on a Mac. It builds `The Workspace.app` for the current architecture under `out/macos/The Workspace-darwin-<arch>/`. The bundle has a local ad-hoc signature, not a Developer ID signature or notarization.
+
+Quit the `npm start` or dev instance before opening the bundle. Both use the same application profile so existing settings and terminal references stay in place. macOS may ask for permission to access the Keychain again after switching bundles.
+
+To smoke-test the bundle with an isolated profile, set `WORKSPACE_TEST_MAC_APP` to the `.app` path and `WORKSPACE_TEST_HC_BIN` to an installed `hc`, then run `bash tools/run-with-node.sh node --test src/electron/packaged-mac.test.cjs`.
+
 ## Package the standalone installer
 
 Run `bash tools/run-with-node.sh npm run workspace:pack`. Upload the resulting `out/workspace-installer/diodac-create-the-workspace-*.tgz` to a GitHub release. To try it before uploading, pass the local `.tgz` path to `npx --package` as shown in the [README](../README.md#create-a-workspace-without-cloning-the-app). The archive contains the installer and workspace template, not the desktop app.

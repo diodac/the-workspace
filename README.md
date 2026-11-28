@@ -12,8 +12,8 @@ cd the-workspace
 nvm install
 npm ci
 npm run workspace:init -- "$HOME/My Workspace"
-npm run build
-npm start
+npm run package:mac
+open "out/macos/The Workspace-darwin-$(node -p process.arch)/The Workspace.app"
 ```
 
 In the app, choose **File → Open Workspace…**. If you already have a workspace, skip `workspace:init` and select that folder. For a new workspace, choose a new or empty folder outside the app checkout.

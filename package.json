@@ -13,6 +13,7 @@
     "test": "tsx --test src/backend/*.test.ts",
     "workspace:init": "node tools/init-workspace.mjs",
     "workspace:pack": "node tools/pack-workspace.mjs",
+    "package:mac": "node tools/package-mac.mjs",
     "test:workspace": "npm --prefix .agents/skills/the-workspace/scripts ci --ignore-scripts --no-audit --no-fund && npm --prefix .agents/skills/the-workspace/scripts test && node --test tools/*.test.mjs",
     "build": "npm run typecheck && electron-vite build",
     "test:electron": "npm run build && node --test --test-isolation=process --test-concurrency=1 \"src/electron/*.test.cjs\""
@@ -36,9 +37,12 @@
     "shiki": "4.4.1",
     "zod": "^4.6.5"
   },
-  "overrides": { "@shikijs/vscode-textmate": "10.0.2" },
+  "overrides": {
+    "@shikijs/vscode-textmate": "10.0.2"
+  },
   "devDependencies": {
     "@babel/parser": "^7.29.15",
+    "@electron/packager": "20.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",

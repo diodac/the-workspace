@@ -1,7 +1,8 @@
-import { Menu } from 'electron';
+import { app, Menu } from 'electron';
 import type { MenuItemConstructorOptions } from 'electron';
 import { appThemes, type ApplicationMenuCommand, type ApplicationMenuState } from '../shared/desktop-api';
 
+const displayName = 'The Workspace';
 const themeLabels = { system: 'System', light: 'Light', dark: 'Dark' };
 const themeId = (theme: string) => `theme-${theme}`;
 
@@ -51,16 +52,19 @@ export function installApplicationMenu(openSettings: () => void, clearBrowserDat
   const template: MenuItemConstructorOptions[] = [file, { role: 'editMenu' }, view, {
     label: 'Browser', submenu: [{ id: 'clear-browser-data', label: 'Clear browsing data…', click: clearBrowserData }],
   }, { role: 'windowMenu' }];
-  if (mac) template.unshift({ role: 'appMenu', submenu: [
-    { role: 'about' },
-    { type: 'separator' },
-    settings,
-    { type: 'separator' },
-    { role: 'services' },
-    { type: 'separator' },
-    { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
-    { type: 'separator' },
-    { role: 'quit' },
-  ] });
+  if (mac) {
+    app.setAboutPanelOptions({ applicationName: displayName });
+    template.unshift({ role: 'appMenu', label: displayName, submenu: [
+      { role: 'about', label: `About ${displayName}` },
+      { type: 'separator' },
+      settings,
+      { type: 'separator' },
+      { role: 'services' },
+      { type: 'separator' },
+      { role: 'hide', label: `Hide ${displayName}` }, { role: 'hideOthers' }, { role: 'unhide' },
+      { type: 'separator' },
+      { role: 'quit', label: `Quit ${displayName}` },
+    ] });
+  }
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
