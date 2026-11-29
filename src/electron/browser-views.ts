@@ -205,7 +205,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   function revoke() {
     const previous = grant;
     grant = undefined;
-    previous?.controller.abort();
+    previous?.controller.abort(new Error('This Pi no longer has browser access.'));
     if (previous) clearPointer();
     if (state.sharedAttachment) { delete state.sharedAttachment; send(); }
   }
@@ -342,7 +342,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
           delete shared.automation.screenshot;
           return await open(shared, browserUrl(action.url)!, signal);
         }
-        return await automateBrowser(contents, shared.origin, action, shared.automation, check);
+        return await automateBrowser(contents, shared.origin, action, shared.automation, check, signal);
       } finally { busy = false; }
     },
     async command(command: BrowserCommand) {

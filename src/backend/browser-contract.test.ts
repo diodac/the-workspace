@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { browserAddress, browserUrl, isLocalBrowserUrl, readBrowserToolAction } from '../shared/browser';
+import { browserAddress, browserUrl, browserWaitDefault, browserWaitLimit, isLocalBrowserUrl, readBrowserToolAction } from '../shared/browser';
 
 test('Browser accepts HTTP(S) without credentials and distinguishes loopback origins', () => {
   for (const input of ['http://localhost:3000', 'http://127.0.0.1', 'https://[::1]:8000/ui']) assert.equal(isLocalBrowserUrl(browserUrl(input)!), true);
@@ -40,4 +40,37 @@ test('Browser tool commands restrict operations and bound inputs', () => {
   assert.throws(() => readBrowserToolAction({ action: 'open', url: 'file:///tmp/private' }));
   assert.throws(() => readBrowserToolAction({ action: 'open', url: 'google.pl' }));
   assert.deepEqual(readBrowserToolAction({ action: 'open', url: 'https://example.test' }), { action: 'open', url: 'https://example.test' });
+});
+
+test('Browser scopes use a form or dialog name or DOM id, not a selector', () => {
+  assert.deepEqual(readBrowserToolAction({ action: 'snapshot' }), { action: 'snapshot' });
+  for (const scope of [{ type: 'form', name: 'Study details' }, { type: 'dialog', id: 'edit:dialog-1' }]) {
+    assert.deepEqual(readBrowserToolAction({ action: 'snapshot', scope }), { action: 'snapshot', scope });
+  }
+  for (const scope of [null, 'form', [], { type: 'body', id: 'root' }, { type: 'form' }, { type: 'form', name: '\t' },
+    { type: 'form', id: '#form' }, { type: 'dialog', id: 'a'.repeat(161) }, { type: 'dialog', name: 'a'.repeat(161) },
+    { type: 'form', id: 'edit', name: 'Edit' }, { type: 'form', name: 'Edit', code: 'document' }]) {
+    assert.throws(() => readBrowserToolAction({ action: 'snapshot', scope }), /browser scope/);
+    assert.throws(() => readBrowserToolAction({ action: 'wait', scope, until: { kind: 'element-gone', id: 'spinner' } }), /browser scope/);
+  }
+});
+
+test('Browser wait bounds time and validates the target for each condition', () => {
+  for (const until of [{ kind: 'text-present', text: 'Changes saved' }, { kind: 'text-absent', text: 'Saving…' },
+    { kind: 'element-gone', id: 'save-spinner' }, { kind: 'control-ready', label: 'Save' }]) {
+    assert.deepEqual(readBrowserToolAction({ action: 'wait', until }), { action: 'wait', until, timeoutMs: browserWaitDefault });
+    const scoped = { action: 'wait', until, timeoutMs: browserWaitLimit, scope: { type: 'form', id: 'edit' } };
+    assert.deepEqual(readBrowserToolAction(scoped), scoped);
+  }
+  const valid = { action: 'wait', until: { kind: 'control-ready', label: 'Save' } };
+  for (const timeoutMs of [-1, 0, 1.5, browserWaitLimit + 1, '5000', NaN, Infinity, null]) {
+    assert.throws(() => readBrowserToolAction({ ...valid, timeoutMs }), /timeoutMs/);
+  }
+  assert.throws(() => readBrowserToolAction({ ...valid, ref: 'not used' }), /Unexpected/);
+  for (const until of [undefined, null, [], { kind: 'evaluate', text: 'true' }, { kind: 'text-present', text: ' ' },
+    { kind: 'text-absent', text: 'x'.repeat(513) }, { kind: 'element-gone', id: '.wrapper > #spinner' },
+    { kind: 'control-ready', ref: 'not used' }, { kind: 'control-ready', label: 'a'.repeat(161) },
+    { kind: 'element-gone', id: 'spinner', code: 'document' }]) {
+    assert.throws(() => readBrowserToolAction({ action: 'wait', until }), /wait condition/);
+  }
 });

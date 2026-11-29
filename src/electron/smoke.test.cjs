@@ -3,6 +3,7 @@ const { execFile } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { createServer: createHttpServer } = require('node:http');
+const { createServer: createNetServer } = require('node:net');
 const { mkdir, mkdtemp, readFile, realpath, rename: movePath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -10,6 +11,7 @@ const { test } = require('node:test');
 const electron = require('electron');
 const { _electron } = require('playwright');
 const { browserInputRoutes, checkBrowserInputs } = require('./fixtures/browser-input.cjs');
+const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
 
 const appDir = path.resolve(__dirname, '../..');
 const exec = promisify(execFile);
@@ -2799,14 +2801,24 @@ test('Workspace Browser opens beside Pi and keeps manual and agent access separa
 
 test('Workspace Browser selects custom options and accepts keyboard and screenshot input', { timeout: 45_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkInputs: true }));
 
-async function runBrowserFixture({ checkInputs = false } = {}) {
+test('Workspace Browser fills, saves, waits, and verifies scoped forms', { timeout: 60_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkForms: true }));
+
+async function runBrowserFixture({ checkInputs = false, checkForms = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
   const wrapper = path.join(scratch, 'pi-fixture');
   const extension = path.join(scratch, 'fixture.ts');
+  const fakeParentPath = path.join(scratch, 'fake-parent.sock');
   const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
-  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID']) delete env[key];
+  if (checkForms) Object.assign(env, {
+    WORKSPACE_DELEGATION_ID: randomUUID(), WORKSPACE_DELEGATION_REPLY: fakeParentPath, WORKSPACE_DELEGATION_FIXTURE_SENTINEL: 'fake-only',
+    HC_SOCKET: fakeParentPath, HC_TERMINAL_ID: 't999', HC_TERMINAL_SOCKET: fakeParentPath,
+  });
+  // A fixture can itself be launched inside a delegated Pi. Neither the test core nor its desktop/Pi may inherit that identity.
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('WORKSPACE_DELEGATION_') || ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'WORKSPACE_PI_PREVIEW_SOCKET'].includes(key)) delete env[key];
+  }
   for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
   const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
   const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -2822,6 +2834,10 @@ async function runBrowserFixture({ checkInputs = false } = {}) {
     visited.push(request.url);
     const inputRoute = inputRoutes?.get(request.url);
     if (inputRoute) { response.writeHead(200, { 'content-type': inputRoute.mime }).end(inputRoute.body); return; }
+    if (checkForms && request.url === '/form') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(formPage);
+      return;
+    }
     if (request.url === '/slow-page') {
       finishSlowPage = () => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
       return;
@@ -2832,9 +2848,17 @@ async function runBrowserFixture({ checkInputs = false } = {}) {
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
   });
+  let parentConnections = 0;
+  const fakeParent = checkForms ? createNetServer((socket) => {
+    parentConnections++;
+    socket.on('error', () => {});
+    socket.once('data', () => socket.end('{"ok":true}\n'));
+    socket.setTimeout(1000, () => socket.destroy());
+  }) : undefined;
   let desktop;
   let coreStarted = false;
   try {
+    if (fakeParent) await new Promise((resolve, reject) => fakeParent.listen(fakeParentPath, resolve).once('error', reject));
     await new Promise((resolve, reject) => site.listen(0, '127.0.0.1', resolve).once('error', reject));
     const origin = `http://127.0.0.1:${site.address().port}`;
     await Promise.all([createFixture(root), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
@@ -2844,6 +2868,9 @@ async function runBrowserFixture({ checkInputs = false } = {}) {
       import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
       export default function(pi) {
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        pi.on('agent_settled', ({ aborted }) => {
+          if (${checkForms} && aborted) writeFileSync(join(${JSON.stringify(scratch)}, 'wait-cancelled'), '');
+        });
         pi.on('tool_result', (event) => {
           if (event.toolName === 'workspace_browser') writeFileSync(join(${JSON.stringify(scratch)}, event.toolCallId + '.json'), JSON.stringify(event));
         });
@@ -2925,7 +2952,7 @@ async function runBrowserFixture({ checkInputs = false } = {}) {
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs) {
+    if (!checkInputs && !checkForms) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -2933,17 +2960,36 @@ async function runBrowserFixture({ checkInputs = false } = {}) {
     const stop = browser.getByRole('button', { name: 'Stop sharing' });
     await terminal.locator('.xterm-rows').getByText('offline-test', { exact: false }).waitFor();
     let serial = 0;
-    async function tool(args, inputPage = page, zone = terminal) {
+    const probes = () => desktop.evaluate(() => globalThis.browserFixtureProbes);
+    async function until(predicate, message) {
+      const deadline = Date.now() + 3500;
+      while (!await predicate()) {
+        assert.ok(Date.now() < deadline, message);
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+    }
+    async function tool(args, inputPage = page, zone = terminal, whileRunning) {
       const id = `fixture-${++serial}`;
       const activePanel = zone.getByRole('tabpanel');
       const terminalInput = activePanel.locator('[data-terminal-input]');
+      const resultPath = path.join(scratch, `${id}.json`);
+      const previousProbes = whileRunning ? await probes() : undefined;
+      let cancelled = false;
       await terminalInput.focus();
       await inputPage.keyboard.insertText(JSON.stringify({ id, ...args }));
       await terminalInput.press('Enter');
-      const rows = activePanel.locator('.xterm-rows');
-      try { await rows.getByText(`Browser fixture done ${id}`, { exact: true }).waitFor(); }
-      catch (error) { throw new Error(`Browser tool did not finish: ${await rows.innerText()}`, { cause: error }); }
-      return JSON.parse(await readFile(path.join(scratch, `${id}.json`), 'utf8'));
+      if (whileRunning) {
+        await until(async () => (await probes()) > previousProbes, 'Browser wait must run at least one unmet probe');
+        await whileRunning(async () => { cancelled = true; await terminalInput.press('Escape'); });
+      }
+      if (cancelled) {
+        await until(() => readFile(path.join(scratch, 'wait-cancelled')).then(() => true, () => false), 'Pi must settle the cancelled turn');
+      } else {
+        const rows = activePanel.locator('.xterm-rows');
+        try { await rows.getByText(`Browser fixture done ${id}`, { exact: true }).waitFor(); }
+        catch (error) { throw new Error(`Browser tool did not finish: ${await rows.innerText()}`, { cause: error }); }
+      }
+      return JSON.parse(await readFile(resultPath, 'utf8'));
     }
     const readGuest = () => desktop.evaluate(async ({ BrowserWindow }) => {
       const guest = BrowserWindow.getAllWindows()[0].contentView.children.find((view) => view.webContents?.getTitle() === 'Local browser fixture');
@@ -2951,12 +2997,32 @@ async function runBrowserFixture({ checkInputs = false } = {}) {
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
-    if (checkInputs) {
+    if (checkInputs || checkForms) {
       await share.click();
       await stop.waitFor();
       const { id } = await readGuest();
       const evaluateGuest = (script) => desktop.evaluate(({ webContents }, { id, script }) => webContents.fromId(id).executeJavaScript(script), { id, script });
-      await checkBrowserInputs({ origin, tool, evaluateGuest });
+      if (checkForms) {
+        await desktop.evaluate(({ webContents }, id) => {
+          const guest = webContents.fromId(id);
+          const execute = guest.executeJavaScriptInIsolatedWorld.bind(guest);
+          globalThis.browserFixtureProbes = 0;
+          guest.executeJavaScriptInIsolatedWorld = async (...args) => {
+            const result = await execute(...args);
+            // Only a wait probe returns a boolean; observe an unmet condition before changing it.
+            if (result?.value === false) globalThis.browserFixtureProbes++;
+            return result;
+          };
+        }, id);
+        await checkBrowserForms({
+          origin, evaluateGuest, tool: (args, whileRunning) => tool(args, page, terminal, whileRunning),
+          stopSharing: () => stop.click(),
+          waitForShare: async () => {
+            await right.getByRole('tab', { name: 'Browser form fixture', exact: true }).locator('svg.lucide-globe').waitFor();
+            await stop.waitFor();
+          },
+        });
+      } else await checkBrowserInputs({ origin, tool, evaluateGuest });
       return;
     }
     assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Manual browsing is private by default');
@@ -3262,7 +3328,11 @@ async function runBrowserFixture({ checkInputs = false } = {}) {
       site.closeAllConnections();
       await new Promise((resolve) => site.close(resolve));
       try { if (coreStarted) await hc('server', 'stop', '--json'); }
-      finally { await rm(scratch, { recursive: true, force: true }); }
+      finally {
+        if (fakeParent) await new Promise(resolve => fakeParent.close(resolve));
+        await rm(scratch, { recursive: true, force: true });
+        assert.equal(parentConnections, 0, 'The isolated Browser fixture must not contact the fake delegation parent');
+      }
     }
   }
 }

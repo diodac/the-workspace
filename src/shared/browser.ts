@@ -13,9 +13,19 @@ export type BrowserCommand =
 export const browserKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab', 'Space', 'Home', 'End', 'PageUp', 'PageDown'] as const;
 export type BrowserKey = typeof browserKeys[number];
 export const browserScreenshotLimit = 1200;
+export const browserWaitDefault = 5_000;
+export const browserWaitLimit = 30_000;
+export const browserDomId = /^[A-Za-z0-9_:.\-]{1,160}$/;
+
+export type BrowserSnapshotScope = { type: 'form' | 'dialog' } & ({ name: string } | { id: string });
+export type BrowserWaitCondition =
+  | { kind: 'text-present' | 'text-absent'; text: string }
+  | { kind: 'element-gone'; id: string }
+  | { kind: 'control-ready'; label: string };
 
 export type BrowserToolAction =
-  | { action: 'snapshot' }
+  | { action: 'snapshot'; scope?: BrowserSnapshotScope }
+  | { action: 'wait'; until: BrowserWaitCondition; scope?: BrowserSnapshotScope; timeoutMs: number }
   | { action: 'screenshot' }
   | { action: 'open'; url: string }
   | { action: 'click'; ref: string }
@@ -42,9 +52,43 @@ export function browserAddress(value: string): URL | undefined {
   return secure && isLocalBrowserUrl(secure) ? browserUrl(`http://${address}`) : secure;
 }
 
+const nonempty = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max && Boolean(value.trim());
+const validId = (value: unknown): value is string => typeof value === 'string' && browserDomId.test(value);
+const fields = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const only = (value: object, allowed: string[]) => Object.keys(value).every(key => allowed.includes(key));
+
+function readScope(value: unknown): BrowserSnapshotScope {
+  const scope = fields(value);
+  const { type, name, id } = scope;
+  if (type === 'form' || type === 'dialog') {
+    if (nonempty(name, 160) && only(scope, ['type', 'name'])) return { type, name };
+    if (validId(id) && only(scope, ['type', 'id'])) return { type, id };
+  }
+  throw new Error('Invalid browser scope. Use a form or dialog with exactly one name or DOM id.');
+}
+
+function readWaitCondition(value: unknown): BrowserWaitCondition {
+  const until = fields(value);
+  const { kind, text, label, id } = until;
+  if ((kind === 'text-present' || kind === 'text-absent') && nonempty(text, 512) && only(until, ['kind', 'text'])) return { kind, text };
+  if (kind === 'element-gone' && validId(id) && only(until, ['kind', 'id'])) return { kind, id };
+  if (kind === 'control-ready' && nonempty(label, 160) && only(until, ['kind', 'label'])) return { kind, label };
+  throw new Error('Invalid browser wait condition. Use text-present, text-absent, element-gone, or control-ready with its matching target.');
+}
+
 export function readBrowserToolAction(value: unknown): BrowserToolAction {
-  const { action, url, ref, text, key, screenshotId, x, y } = (value ?? {}) as Record<string, unknown>;
-  if (action === 'snapshot' || action === 'screenshot') return { action };
+  const input = fields(value);
+  const { action, url, ref, text, key, screenshotId, x, y, scope, until, timeoutMs = browserWaitDefault } = input;
+  if (action === 'snapshot' || action === 'wait') {
+    const scoped = scope === undefined ? {} : { scope: readScope(scope) };
+    if (action === 'snapshot') return { action, ...scoped };
+    if (!only(input, ['action', 'scope', 'until', 'timeoutMs'])) throw new Error('Unexpected browser wait parameter.');
+    if (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > browserWaitLimit) {
+      throw new Error(`Browser wait timeoutMs must be an integer from 1 to ${browserWaitLimit}.`);
+    }
+    return { action, ...scoped, until: readWaitCondition(until), timeoutMs };
+  }
+  if (action === 'screenshot') return { action };
   if (action === 'open' && typeof url === 'string' && browserUrl(url)) return { action, url };
   const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   const pixel = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < browserScreenshotLimit;

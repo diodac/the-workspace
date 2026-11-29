@@ -66,6 +66,7 @@ export async function listenForBrowserActions(piChannel: string, execute: (actio
         // Lifecycle messages are private to the extension, not part of the model's tool schema.
         const action: BrowserChannelAction = inputValue?.action === 'pointer-done' ? { action: 'pointer-done' } : readBrowserToolAction(inputValue);
         if (action.action === 'open') socket.setTimeout(120_000);
+        if (action.action === 'wait') socket.setTimeout(action.timeoutMs + 5_000);
         return execute(action, operation.signal);
       }).then(
         (reply) => socket.end(JSON.stringify(reply)),

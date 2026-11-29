@@ -1,16 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { WebContents } from 'electron';
 import { MousePointer2 } from 'lucide-react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { browserScreenshotLimit, type BrowserKey, type BrowserToolAction, type BrowserToolReply } from '../shared/browser';
+import { browserDomId, browserScreenshotLimit, type BrowserKey, type BrowserSnapshotScope, type BrowserToolAction, type BrowserToolReply } from '../shared/browser';
 
 type Viewport = { url: string; documentTime: number; width: number; height: number; scrollX: number; scrollY: number };
 type Point = { x: number; y: number };
 type Screenshot = { id: string; expires: number; viewport: Viewport; width: number; height: number; hash: string };
 export type BrowserAutomationState = { snapshot?: string; screenshot?: Screenshot };
-type DomAction = { action: 'snapshot'; token: string } | { action: 'viewport' }
-  | ({ action: 'click-point'; viewport: Viewport } & Point) | Extract<BrowserToolAction, { ref: string }>;
+type WaitAction = Extract<BrowserToolAction, { action: 'wait' }>;
+type DomAction = { action: 'snapshot'; token: string; scope?: BrowserSnapshotScope } | { action: 'viewport' }
+  | ({ action: 'click-point'; viewport: Viewport } & Point) | Extract<BrowserToolAction, { ref: string }> | Omit<WaitAction, 'timeoutMs'>;
 type PointerTarget = [kind: 'click' | 'fill', x: number, y: number, rect?: { width: number; height: number }];
 
 const keyCodes: Record<BrowserKey, number> = {
@@ -85,17 +87,19 @@ function showPointer(svg: string, ...[kind, x, y, rect]: PointerTarget) {
 }
 
 // Serialized into a dedicated isolated world. Only this code and validated data enter the page.
-function inspectPage(command: DomAction, origin: string, indicate: (...args: PointerTarget) => void) {
+function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate: (...args: PointerTarget) => void) {
   if (location.origin !== origin) throw new Error('The page changed origins.');
   const world = globalThis as typeof globalThis & { workspaceBrowserRefs?: Map<string, HTMLElement> };
-  const clean = (text: string) => text.replace(/\s+/g, ' ').trim().slice(0, 160);
+  const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
+  const clean = (text: string) => normalize(text).slice(0, 160);
   const viewport = () => ({ url: location.href, documentTime: performance.timeOrigin, width: innerWidth, height: innerHeight, scrollX, scrollY });
   if (command.action === 'viewport') return viewport();
   // Slim Select marks disabled options with a class rather than aria-disabled.
   const unavailable = '[inert], [aria-hidden="true"], [aria-disabled="true"], :disabled, .ss-option.ss-disabled';
   const protectedInput = 'input:is([type="file"], [type="password"], [type="hidden"])';
-  const visible = (node: HTMLElement) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
-    && !node.closest(unavailable);
+  const controlSelector = 'button, a[href], input, textarea, select, summary, [role="button"], [role="link"], [role="combobox"], [role="option"], [role="listbox"][tabindex], [role="checkbox"], [role="switch"]';
+  const rendered = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
+  const visible = (node: HTMLElement) => rendered(node) && !node.closest(unavailable);
   // Some popups stay in the layout after closing (e.g. Slim Select's animated listbox).
   const popupState = new Map<string, boolean>();
   for (const combo of document.querySelectorAll('[role="combobox"][aria-expanded][aria-controls]')) {
@@ -109,34 +113,195 @@ function inspectPage(command: DomAction, origin: string, indicate: (...args: Poi
   };
   const fillable = (node: HTMLElement): node is HTMLInputElement | HTMLTextAreaElement =>
     (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement && ['text', 'search', 'email', 'tel', 'url'].includes(node.type))) && !node.readOnly;
-  const label = (node: HTMLElement) => {
-    const labelledBy = node.getAttribute('aria-labelledby')?.trim().split(/\s+/).slice(0, 10)
-      .map(id => document.getElementById(id)?.textContent).join(' ');
-    const labels = 'labels' in node ? Array.from((node as HTMLInputElement).labels ?? [], label => label.innerText).join(' ') : '';
-    return clean(labelledBy?.trim() || node.getAttribute('aria-label') || labels || node.innerText || node.getAttribute('placeholder') || node.getAttribute('name') || '');
+  // Text sources need not have a box (e.g. display:contents labels). Cache styles and
+  // ancestor decisions only for this inspection, and prune hidden subtrees before reading text.
+  const styles = new WeakMap<Element, CSSStyleDeclaration>();
+  const styleOf = (node: Element) => {
+    let style = styles.get(node);
+    if (!style) { style = getComputedStyle(node); styles.set(node, style); }
+    return style;
+  };
+  const branches = new WeakMap<Element, boolean>();
+  const hiddenInDetails = (parent: Element | null, child: Node) => parent instanceof HTMLDetailsElement && !parent.open
+    && child !== parent.querySelector(':scope > summary');
+  const branchShown = (node: Element) => {
+    const path: Element[] = [];
+    let shown = true;
+    for (let current: Element | null = node; current; current = current.parentElement) {
+      const cached = branches.get(current);
+      if (cached !== undefined) { shown = cached; break; }
+      const style = styleOf(current);
+      if (current.matches('[hidden], [aria-hidden="true"]') || style.display === 'none' || style.opacity === '0'
+        || style.contentVisibility === 'hidden' || hiddenInDetails(current.parentElement, current)
+        || (current.matches('[role="listbox"][id]') && popupState.get(current.id) === false)) {
+        branches.set(current, false);
+        shown = false;
+        break;
+      }
+      path.push(current);
+    }
+    for (const element of path) branches.set(element, shown);
+    return shown;
+  };
+  const exposed = (node: Element) => branchShown(node) && node.getClientRects().length > 0 && styleOf(node).visibility === 'visible';
+  const omitText = `script, style, template, noscript, title, desc, defs, iframe, frame, object, embed, audio, video, canvas, select, textarea, ${protectedInput}`;
+  const lines = new WeakMap<Element, Element>();
+  const lineOf = (node: Element) => {
+    let current = node;
+    while (current.parentElement && /^(inline|contents|ruby)/.test(styleOf(current).display)) {
+      const cached = lines.get(current);
+      if (cached) { current = cached; break; }
+      current = current.parentElement;
+    }
+    lines.set(node, current);
+    return current;
+  };
+  const displayCase = (text: string, transform: string, previous: string) => {
+    if (transform === 'uppercase') return text.toUpperCase();
+    if (transform === 'lowercase') return text.toLowerCase();
+    if (transform === 'capitalize') {
+      // Don't treat an inline text-node boundary as a new word.
+      return text.replace(/(^|[^\p{L}\p{M}\p{N}_'’])(\p{L})/gu, (match, boundary: string, first: string) =>
+        !boundary && /[\p{L}\p{M}\p{N}_'’]/u.test(previous) ? match : boundary + first.toUpperCase());
+    }
+    return text;
+  };
+  const textOf = (root: Element | null, limit = Infinity) => {
+    if (!root || root.closest(omitText) || !branchShown(root)) return '';
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, (node) => {
+      if (node instanceof Element) {
+        if (node.matches(omitText) || !branchShown(node)) return NodeFilter.FILTER_REJECT;
+        return node.localName === 'br' && styleOf(node).visibility === 'visible' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      }
+      const parent = node.parentElement!;
+      return styleOf(parent).visibility === 'visible' && !hiddenInDetails(parent, node) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    });
+    const pieces: string[] = [];
+    let length = 0;
+    let last = '\n';
+    let previousLine: Element | undefined;
+    const append = (text: string) => {
+      const part = text.slice(0, limit - length);
+      if (part) { pieces.push(part); length += part.length; last = part.at(-1)!; }
+    };
+    for (let node = walker.nextNode(); node && length < limit; node = walker.nextNode()) {
+      if (node instanceof Element) { if (last !== '\n') append('\n'); continue; }
+      const parent = node.parentElement!;
+      const line = lineOf(parent);
+      const text = (node.nodeValue ?? '').replace(/\s+/g, ' ');
+      const hasText = Boolean(text.trim());
+      if (previousLine && line !== previousLine && hasText && last !== '\n') append('\n');
+      const fragment = last === ' ' || last === '\n' ? text.trimStart() : text;
+      if (fragment) append(displayCase(fragment, styleOf(parent).textTransform, last));
+      if (hasText) previousLine = line;
+    }
+    return pieces.join('').trim();
+  };
+  const labelTexts = new WeakMap<Element, string>();
+  const visibleTextFrom = (target: Element | null, root: Document | HTMLElement) => {
+    if (!target || !root.contains(target)) return '';
+    let text = labelTexts.get(target);
+    if (text === undefined) { text = textOf(target, 160); labelTexts.set(target, text); }
+    return text;
+  };
+  const linkedText = (node: HTMLElement, attribute: string, root: Document | HTMLElement) =>
+    (node.getAttribute(attribute)?.trim().split(/\s+/).slice(0, 10) ?? [])
+      .map(id => visibleTextFrom(document.getElementById(id), root)).join(' ').trim();
+  const ariaName = (node: HTMLElement, root: Document | HTMLElement) => linkedText(node, 'aria-labelledby', root) || node.getAttribute('aria-label') || '';
+  const label = (node: HTMLElement, root: Document | HTMLElement) => {
+    const labels = 'labels' in node ? Array.from((node as HTMLInputElement).labels ?? [], target => visibleTextFrom(target, root)).join(' ').trim() : '';
+    return clean(ariaName(node, root) || labels || visibleTextFrom(node, root) || node.getAttribute('placeholder') || node.getAttribute('name') || '');
+  };
+  const typeOf = (node: HTMLElement) => node.getAttribute('role') ?? node.tagName.toLowerCase();
+  const scopeType = (node: Element) => node.matches('dialog, [role="dialog"], [role="alertdialog"]') ? 'dialog' : 'form';
+  function* scopeNodes() {
+    for (const node of document.querySelectorAll('form, dialog, [role="form"], [role="dialog"], [role="alertdialog"]')) {
+      if (node instanceof HTMLElement && !node.closest(omitText) && branchShown(node) && (rendered(node)
+        || (styleOf(node).display === 'contents' && styleOf(node).visibility === 'visible'))) yield node;
+    }
+  }
+  const scopeName = (node: HTMLElement) => clean(ariaName(node, node));
+  const within = (scope: BrowserSnapshotScope) => {
+    const byId = 'id' in scope;
+    const target = byId ? scope.id : normalize(scope.name);
+    let match: HTMLElement | undefined;
+    for (const node of scopeNodes()) {
+      if (scopeType(node) !== scope.type || (byId ? node.id : scopeName(node)) !== target) continue;
+      if (match) throw new Error('Browser scope is ambiguous. Use its DOM id.');
+      match = node;
+    }
+    if (!match) throw new Error('No visible form or dialog matches the browser scope. Take a fresh snapshot.');
+    return match;
+  };
+  const checked = (node: HTMLElement) => {
+    if (node instanceof HTMLInputElement && node.type === 'checkbox') return node.indeterminate && typeOf(node) !== 'switch' ? 'mixed' : node.checked;
+    if (!node.matches('[role="checkbox"], [role="switch"]')) return;
+    const value = node.getAttribute('aria-checked');
+    if (value === 'mixed') return typeOf(node) === 'checkbox' ? 'mixed' : false;
+    if (value === 'true' || value === 'false') return value === 'true';
   };
   const tomBacking = 'select.tomselected.ts-hidden-accessible';
   const backingSelect = (node: Element) => node.matches(`${tomBacking}, select[data-ssid]`)
     || (node.matches('select[data-id]') && node.nextElementSibling?.matches('.ss-main[role="combobox"]')
       && node.getAttribute('data-id') === node.nextElementSibling.getAttribute('data-id'));
-  const selectedOptions = (node: HTMLElement) => {
+  const selectedOptions = (node: HTMLElement, root: Document | HTMLElement) => {
     let select: Element | null = node;
     if (node.getAttribute('role') === 'combobox' && !(node instanceof HTMLSelectElement)) {
       const wrapper = node.closest('.ts-wrapper') ?? (node.matches('.ss-main') ? node : null);
       select = wrapper?.previousElementSibling ?? null;
       if (!select || !backingSelect(select)) return;
     }
-    if (select instanceof HTMLSelectElement) {
+    if (select instanceof HTMLSelectElement && root.contains(select)) {
       // Read the committed selection, never the combobox's search text or highlighted option.
       return Array.from(select.selectedOptions).slice(0, 20).map(option => ({ label: clean(option.label), value: option.value.slice(0, 160) }));
     }
   };
-  const checkLink = (node: Element | null) => {
+  const blockedLink = (node: Element | null) => {
     const link = node?.closest('a[href], area[href]');
-    if ((link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement) && (link.origin !== origin || link.hasAttribute('download'))) {
-      throw new Error('This link is outside the shared origin or requests a download.');
-    }
+    return (link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement) && (link.origin !== origin || link.hasAttribute('download'));
   };
+  const checkLink = (node: Element | null) => {
+    if (blockedLink(node)) throw new Error('This link is outside the shared origin or requests a download.');
+  };
+  const tomFocusProxy = (node: HTMLElement) => {
+    // Standard Tom Select hides just its focus/input proxy at rest, not the widget.
+    // Keep that existing input path only when the visible widget itself is available.
+    if (!node.matches('.ts-control > input[role="combobox"]') || node.hasAttribute('hidden') || node.closest(unavailable)) return false;
+    const wrapper = node.closest('.ts-wrapper.input-hidden');
+    return Boolean(wrapper?.previousElementSibling?.matches(tomBacking) && node.parentElement && exposed(node.parentElement)
+      && rendered(node) && styleOf(node).contentVisibility !== 'hidden');
+  };
+  const control = (node: Element): node is HTMLElement => node instanceof HTMLElement && !node.matches(protectedInput)
+    && !backingSelect(node) && (exposed(node) || tomFocusProxy(node)) && !inClosedPopup(node);
+  const isInvalid = (node: HTMLElement) => {
+    const aria = node.getAttribute('aria-invalid');
+    return Boolean(aria && aria !== 'false') || ((node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement)
+      && node.willValidate && !node.validity.valid);
+  };
+  if (command.action === 'wait') {
+    const root = command.scope ? within(command.scope) : document.body;
+    const { until } = command;
+    if ('text' in until) {
+      const found = normalize(textOf(root)).includes(normalize(until.text));
+      return found === (until.kind === 'text-present');
+    }
+    if (until.kind === 'element-gone') {
+      if (!root) return true;
+      // Check every matching ID inside the scope, even when malformed markup repeats it.
+      if (root.id === until.id && rendered(root)) return false;
+      return !Array.from(root.querySelectorAll(`[id="${CSS.escape(until.id)}"]`)).some(rendered);
+    }
+    const targetLabel = normalize(until.label);
+    const controlRoot = command.scope && root ? root : document;
+    let match: HTMLElement | undefined;
+    for (const node of controlRoot.querySelectorAll(controlSelector)) {
+      if (!control(node) || label(node, controlRoot) !== targetLabel) continue;
+      if (match) throw new Error('Browser wait control label is ambiguous. Narrow the scope or use a unique label.');
+      match = node;
+    }
+    return !!match && visible(match) && !blockedLink(match) && match.getAttribute('aria-readonly') !== 'true'
+      && (!(match instanceof HTMLInputElement || match instanceof HTMLTextAreaElement) || !match.readOnly);
+  }
   if (command.action === 'click-point') {
     if (JSON.stringify(viewport()) !== JSON.stringify(command.viewport)) throw new Error('The page moved. Take a fresh screenshot.');
     const { x, y } = command;
@@ -154,23 +319,47 @@ function inspectPage(command: DomAction, origin: string, indicate: (...args: Poi
     return { x, y };
   }
   if (command.action === 'snapshot') {
+    const root = command.scope ? within(command.scope) : document;
     const refs = new Map<string, HTMLElement>();
-    world.workspaceBrowserRefs = refs;
     const options: HTMLElement[] = [];
     const other: HTMLElement[] = [];
+    const unavailableControls: { type: string; label: string; checked?: ReturnType<typeof checked> }[] = [];
     const activeIds = new Set(Array.from(document.querySelectorAll('[aria-activedescendant]'), node => node.getAttribute('aria-activedescendant')));
-    for (const node of document.querySelectorAll('button, a[href], input, textarea, select, summary, [role="button"], [role="link"], [role="combobox"], [role="option"], [role="listbox"][tabindex]')) {
-      if (!(node instanceof HTMLElement) || node.matches(protectedInput) || backingSelect(node) || !visible(node) || inClosedPopup(node)) continue;
-      const group = node.getAttribute('role') === 'option' ? options : other;
-      if (group.length < (group === options ? 50 : 100)) group.push(node);
+    const candidates = root.querySelectorAll(controlSelector);
+    for (const node of candidates) {
+      if (!control(node)) continue;
+      const isOption = typeOf(node) === 'option';
+      if (node.closest(unavailable)) {
+        if (!isOption && unavailableControls.length < 30) {
+          const name = label(node, root);
+          if (name) unavailableControls.push({ type: typeOf(node), label: name, checked: checked(node) });
+        }
+        continue;
+      }
+      const group = isOption ? options : other;
+      if (group.length < (isOption ? 50 : 100)) group.push(node);
     }
-    const controls = [...other.slice(0, 100 - options.length), ...options].map(node => {
+    let messagesLeft = 30;
+    const errorText = (node: HTMLElement) => {
+      if (!messagesLeft) return '';
+      // Native validationMessage can hold arbitrary non-rendered text from setCustomValidity.
+      const message = clean(linkedText(node, 'aria-errormessage', root));
+      if (message) messagesLeft--;
+      return message;
+    };
+    const returned = new Set([...other.slice(0, 100 - options.length), ...options]);
+    const controls = Array.from(returned, node => {
       const ref = `${command.token}:${refs.size + 1}`;
       refs.set(ref, node);
-      const type = node.getAttribute('role') ?? node.tagName.toLowerCase();
-      const selection = selectedOptions(node);
+      const type = typeOf(node);
+      const selection = selectedOptions(node, root);
       const open = node.getAttribute('aria-expanded');
-      return { ref, type, label: label(node),
+      const toggled = checked(node);
+      const invalid = isInvalid(node);
+      const message = invalid ? errorText(node) : '';
+      return { ref, type, label: label(node, root),
+        ...(toggled !== undefined ? { checked: toggled } : {}),
+        ...(invalid ? { invalid: true, ...(message ? { validationMessage: message } : {}) } : {}),
         ...(fillable(node) ? { fillable: true } : {}),
         ...(node === document.activeElement ? { focused: true } : {}),
         ...(open === 'true' || open === 'false' ? { expanded: open === 'true' } : {}),
@@ -180,7 +369,26 @@ function inspectPage(command: DomAction, origin: string, indicate: (...args: Poi
         ...(type === 'option' && node.hasAttribute('aria-selected') && !node.closest('.ts-dropdown') ? { selected: node.getAttribute('aria-selected') === 'true' } : {}),
       };
     });
-    return { title: clean(document.title), text: document.body?.innerText.slice(0, 6000) ?? '', controls };
+    world.workspaceBrowserRefs = refs;
+    const validation: { type: string; label: string; message?: string }[] = [];
+    for (const node of candidates) {
+      if (validation.length >= 30) break;
+      if (!(node instanceof HTMLElement) || returned.has(node) || !isInvalid(node) || !control(node)) continue;
+      const message = errorText(node);
+      validation.push({ type: typeOf(node), label: label(node, root), ...(message ? { message } : {}) });
+    }
+    const scopes: { type: 'form' | 'dialog'; name?: string; id?: string }[] = [];
+    if (!command.scope) for (const node of scopeNodes()) {
+      const name = scopeName(node);
+      const id = domId.test(node.id) ? node.id : '';
+      if (name || id) scopes.push({ type: scopeType(node), ...(name ? { name } : {}), ...(id ? { id } : {}) });
+      if (scopes.length >= 30) break;
+    }
+    return { title: clean(document.title), text: textOf(root === document ? document.body : root as HTMLElement, 6000), controls,
+      ...(validation.length ? { validation } : {}),
+      ...(unavailableControls.length ? { unavailableControls } : {}),
+      ...(!command.scope ? { scopes } : {}),
+    };
   }
   const node = world.workspaceBrowserRefs?.get(command.ref);
   if (!node?.isConnected || node.matches(protectedInput) || !visible(node) || inClosedPopup(node)) throw new Error('This control is stale or unavailable. Take a fresh snapshot.');
@@ -224,9 +432,53 @@ export function clearBrowserPointer(contents: WebContents, settled: boolean) {
   }]).catch(() => {});
 }
 
-export async function automateBrowser(contents: WebContents, origin: string, action: Exclude<BrowserToolAction, { action: 'open' }>, state: BrowserAutomationState, check: () => void): Promise<BrowserToolReply> {
+async function waitForBrowser(contents: WebContents, action: WaitAction, probe: (command: Omit<WaitAction, 'timeoutMs'>) => Promise<boolean>, signal: AbortSignal, check: () => void): Promise<BrowserToolReply> {
+  const { timeoutMs, ...command } = action;
+  const controller = new AbortController();
+  const pending = AbortSignal.any([signal, controller.signal]);
+  pending.throwIfAborted();
+  const timeout = new Error(`Browser wait timed out after ${timeoutMs} ms (${action.until.kind}). Take a fresh snapshot to check the page.`);
+  const deadline = performance.now() + timeoutMs;
+  const timer = setTimeout(() => controller.abort(timeout), timeoutMs);
+  const navigation = () => controller.abort(new Error('The shared page navigated during the wait. Take a fresh snapshot once it has loaded.'));
+  const startedNavigation = ({ isMainFrame }: { isMainFrame: boolean }) => { if (isMainFrame) navigation(); };
+  const inPageNavigation = (_event: unknown, _url: string, isMainFrame: boolean) => { if (isMainFrame) navigation(); };
+  contents.on('did-start-navigation', startedNavigation);
+  contents.on('did-navigate-in-page', inPageNavigation);
+  let rejectWait!: (reason: unknown) => void;
+  const cancelled = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
+  const abort = () => rejectWait(pending.reason);
+  pending.addEventListener('abort', abort, { once: true });
+
+  // Sample only a boolean, not snapshots. Keep timing on the host so a busy or
+  // background page cannot delay cancellation, and never queue concurrent probes.
+  const verify = () => {
+    pending.throwIfAborted();
+    if (performance.now() >= deadline) throw timeout;
+    check();
+  };
+  async function testUntilReady() {
+    while (true) {
+      verify();
+      const matched = await probe(command);
+      verify();
+      if (matched) return { text: `Browser wait matched (${action.until.kind}). Take a fresh snapshot to verify the result.` };
+      await delay(100, undefined, { signal: pending });
+    }
+  }
+  try { return await Promise.race([cancelled, testUntilReady()]); }
+  finally {
+    clearTimeout(timer);
+    pending.removeEventListener('abort', abort);
+    contents.off('did-start-navigation', startedNavigation);
+    contents.off('did-navigate-in-page', inPageNavigation);
+    controller.abort();
+  }
+}
+
+export async function automateBrowser(contents: WebContents, origin: string, action: Exclude<BrowserToolAction, { action: 'open' }>, state: BrowserAutomationState, check: () => void, signal: AbortSignal): Promise<BrowserToolReply> {
   async function run<T>(command: DomAction): Promise<T> {
-    const call = `(${inspectPage.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}))`;
+    const call = `(${inspectPage.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},${browserDomId},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}))`;
     // Electron replaces uncaught renderer exceptions with a generic IPC error.
     const result: { value: T; error?: string } = await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{
       code: `(() => { try { return { value: ${call} }; } catch (error) { return { error: error.message }; } })()`,
@@ -270,9 +522,10 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     });
     return { text: 'Clicked. Take a fresh snapshot to see the result.' };
   }
+  if (action.action === 'wait') return waitForBrowser(contents, action, run<boolean>, signal, check);
   if (action.action === 'snapshot') {
     const token = randomUUID();
-    const page = await run<object>({ action: 'snapshot', token });
+    const page = await run<object>({ ...action, token });
     state.snapshot = token;
     return { text: JSON.stringify({ url: contents.getURL(), ...page }, null, 2) };
   }

@@ -15,13 +15,13 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   return { directory, pi: join(directory, 'pi.sock'), browser: join(directory, 'browser.sock') };
 }
 
-async function exchange(path: string) {
+async function exchange(path: string, action: object = { action: 'snapshot' }) {
   const socket = createConnection(path);
   socket.setEncoding('utf8');
   socket.setTimeout(2000, () => socket.destroy(new Error('Browser test timed out')));
   let response = '';
   socket.on('data', (chunk) => { response += chunk; });
-  socket.once('connect', () => socket.end('{"action":"snapshot"}\n'));
+  socket.once('connect', () => socket.write(`${JSON.stringify(action)}\n`));
   await once(socket, 'end');
   return JSON.parse(response);
 }
@@ -67,4 +67,31 @@ test('Browser starts normally and can reconnect after a clean close', async (t) 
   const next = await listenForBrowserActions(pi, async () => ({ text: 'Next' }));
   t.after(next);
   assert.deepEqual(await exchange(browser), { text: 'Next' });
+});
+
+test('Browser transports validated wait actions and cancels work on client disconnect', { timeout: 3000 }, async (t) => {
+  const { pi, browser } = await fixture(t);
+  const wait = { action: 'wait', until: { kind: 'text-present', text: 'Saved' }, timeoutMs: 25_000 };
+  let running!: (signal: AbortSignal) => void;
+  let cancelled!: () => void;
+  const started = new Promise<AbortSignal>(resolve => { running = resolve; });
+  const cancellation = new Promise<void>(resolve => { cancelled = resolve; });
+  const close = await listenForBrowserActions(pi, async (action, signal) => {
+    assert.deepEqual(action, wait);
+    running(signal);
+    await once(signal, 'abort');
+    cancelled();
+    throw signal.reason;
+  });
+  t.after(close);
+  assert.match((await exchange(browser, { ...wait, timeoutMs: 30_001 })).error, /timeoutMs/);
+  const socket = createConnection(browser);
+  t.after(() => socket.destroy());
+  await once(socket, 'connect');
+  socket.write(`${JSON.stringify(wait)}\n`);
+  const signal = await started;
+  assert.equal(signal.aborted, false);
+  socket.destroy();
+  await cancellation;
+  assert.equal(signal.aborted, true);
 });
