@@ -4,17 +4,17 @@ import type { WebContents } from 'electron';
 import { MousePointer2 } from 'lucide-react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { browserDomId, browserScreenshotLimit, type BrowserKey, type BrowserSnapshotScope, type BrowserToolAction, type BrowserToolReply } from '../shared/browser';
+import { browserDomId, browserScreenshotLimit, type BrowserCardAction, type BrowserKey, type BrowserSnapshotScope, type BrowserToolReply } from '../shared/browser';
 
 type Viewport = { url: string; documentTime: number; width: number; height: number; scrollX: number; scrollY: number };
 type Point = { x: number; y: number };
 type Screenshot = { id: string; expires: number; viewport: Viewport; width: number; height: number; hash: string };
 export type BrowserAutomationState = { snapshot?: string; screenshot?: Screenshot };
-type WaitAction = Extract<BrowserToolAction, { action: 'wait' }>;
+type WaitAction = Extract<BrowserCardAction, { action: 'wait' }>;
 type HoverTarget = { point: Point; viewport: Viewport };
 type ModalScope = 'single' | 'multiple' | 'shadow' | null;
 type DomAction = { action: 'snapshot'; token: string; scope?: BrowserSnapshotScope } | { action: 'viewport' }
-  | ({ action: 'click-point'; viewport: Viewport } & Point) | Extract<BrowserToolAction, { ref: string } | { action: 'scroll' }> | Omit<WaitAction, 'timeoutMs'>
+  | ({ action: 'click-point'; viewport: Viewport } & Point) | Extract<BrowserCardAction, { ref: string } | { action: 'scroll' }> | Omit<WaitAction, 'timeoutMs'>
   | ({ action: 'verify-hover' | 'mark-hover'; ref: string } & HoverTarget);
 type PointerTarget = [kind: 'click' | 'fill' | 'hover', x: number, y: number, rect?: { width: number; height: number }];
 
@@ -632,14 +632,17 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
   return { x, y };
 }
 
-export function clearBrowserPointer(contents: WebContents, settled: boolean) {
+export async function clearBrowserPointer(contents: WebContents, settled: boolean) {
   if (contents.isDestroyed()) return;
-  void contents.executeJavaScriptInIsolatedWorld(browserWorld, [{
-    code: `globalThis.workspaceBrowserPointer?.clear(${settled}); void 0`,
-  }]).catch(() => {});
+  try {
+    await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{
+      code: `globalThis.workspaceBrowserPointer?.clear(${settled}); void 0`,
+    }]);
+  } catch { /* The document may already be gone. */ }
 }
 
-async function waitForBrowser(contents: WebContents, action: WaitAction, probe: (command: Omit<WaitAction, 'timeoutMs'>) => Promise<boolean>, signal: AbortSignal, check: () => void): Promise<BrowserToolReply> {
+async function waitForBrowser(action: WaitAction, probe: (command: Omit<WaitAction, 'timeoutMs'>, verify: () => void) => Promise<boolean>,
+  signal: AbortSignal, check: () => void, rejectEarly: (reason: unknown) => void): Promise<BrowserToolReply> {
   const { timeoutMs, ...command } = action;
   const controller = new AbortController();
   const pending = AbortSignal.any([signal, controller.signal]);
@@ -647,14 +650,7 @@ async function waitForBrowser(contents: WebContents, action: WaitAction, probe: 
   const timeout = new Error(`Browser wait timed out after ${timeoutMs} ms (${action.until.kind}). Take a fresh snapshot to check the page.`);
   const deadline = performance.now() + timeoutMs;
   const timer = setTimeout(() => controller.abort(timeout), timeoutMs);
-  const navigation = () => controller.abort(new Error('The shared page navigated during the wait. Take a fresh snapshot once it has loaded.'));
-  const startedNavigation = ({ isMainFrame }: { isMainFrame: boolean }) => { if (isMainFrame) navigation(); };
-  const inPageNavigation = (_event: unknown, _url: string, isMainFrame: boolean) => { if (isMainFrame) navigation(); };
-  contents.on('did-start-navigation', startedNavigation);
-  contents.on('did-navigate-in-page', inPageNavigation);
-  let rejectWait!: (reason: unknown) => void;
-  const cancelled = new Promise<never>((_resolve, reject) => { rejectWait = reject; });
-  const abort = () => rejectWait(pending.reason);
+  const abort = () => rejectEarly(pending.reason);
   pending.addEventListener('abort', abort, { once: true });
 
   // Sample only a boolean, not snapshots. Keep timing on the host so a busy or
@@ -667,35 +663,37 @@ async function waitForBrowser(contents: WebContents, action: WaitAction, probe: 
   async function testUntilReady() {
     while (true) {
       verify();
-      const matched = await probe(command);
+      const matched = await probe(command, verify);
       verify();
       if (matched) return { text: `Browser wait matched (${action.until.kind}). Take a fresh snapshot to verify the result.` };
       await delay(100, undefined, { signal: pending });
     }
   }
-  try { return await Promise.race([cancelled, testUntilReady()]); }
+  // Don't race the worker itself: a probe may still be in Chromium and own
+  // the card's debugger even after the caller has received its cancellation.
+  try { return await testUntilReady(); }
   finally {
     clearTimeout(timer);
     pending.removeEventListener('abort', abort);
-    contents.off('did-start-navigation', startedNavigation);
-    contents.off('did-navigate-in-page', inPageNavigation);
     controller.abort();
   }
 }
 
-export async function automateBrowser(contents: WebContents, origin: string, action: Exclude<BrowserToolAction, { action: 'open' }>, state: BrowserAutomationState, check: () => void, signal: AbortSignal): Promise<BrowserToolReply> {
-  async function run<T>(command: DomAction, modalScope?: ModalScope): Promise<T> {
-    check();
+export async function automateBrowser(contents: WebContents, origin: string, action: Exclude<BrowserCardAction, { action: 'open' }>,
+  state: BrowserAutomationState, check: () => void, signal: AbortSignal, rejectEarly: (reason: unknown) => void): Promise<BrowserToolReply> {
+  async function run<T>(command: DomAction, modalScope?: ModalScope, verify = check): Promise<T> {
+    verify();
     const call = `(${inspectPage.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},${browserDomId},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}),${JSON.stringify(modalScope)})`;
     // Electron replaces uncaught renderer exceptions with a generic IPC error.
     const result: { value: T; error?: string } = await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{
       code: `(() => { try { return { value: ${call} }; } catch (error) { return { error: error.message }; } })()`,
     }]);
-    check();
+    verify();
     if (result.error) throw new Error(result.error);
     return result.value;
   }
   async function capture() {
+    check();
     const image = await contents.capturePage(undefined, { stayHidden: true });
     check();
     if (image.isEmpty()) throw new Error('The browser did not capture a page.');
@@ -705,11 +703,16 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     const jpeg = image.resize(size).toJPEG(82);
     return { ...size, jpeg, hash: createHash('sha256').update(jpeg).digest('hex') };
   }
-  async function dispatch<T>(send: (command: WebContents['debugger']['sendCommand']) => Promise<T>) {
+  async function dispatch<T>(send: (command: WebContents['debugger']['sendCommand']) => Promise<T>, verify = check) {
+    verify();
     const api = contents.debugger;
     api.attach('1.3');
-    try { return await send(api.sendCommand.bind(api)); }
-    finally { if (api.isAttached()) api.detach(); }
+    try {
+      return await send((...args) => {
+        verify(); // Stop even the follow-up CDP calls that were not dispatched yet.
+        return api.sendCommand(...args);
+      });
+    } finally { if (api.isAttached()) api.detach(); }
   }
   async function inspectModalScope(send: WebContents['debugger']['sendCommand']): Promise<ModalScope> {
     await send('DOM.enable');
@@ -744,7 +747,7 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     }
     return scope;
   }
-  const runWithModal = <T,>(command: DomAction) => dispatch(async send => run<T>(command, await inspectModalScope(send)));
+  const runWithModal = <T,>(command: DomAction, verify = check) => dispatch(async send => run<T>(command, await inspectModalScope(send), verify), verify);
   async function checkMainFrame(send: WebContents['debugger']['sendCommand'], point: Point) {
     const { frameTree } = await send('Page.getFrameTree');
     const hit = await send('DOM.getNodeForLocation', point);
@@ -759,17 +762,17 @@ export async function automateBrowser(contents: WebContents, origin: string, act
   async function click(point: Point, checkFrame = false) {
     await dispatch(async send => {
       if (checkFrame) await checkMainFrame(send, point);
-      check();
       const mouse = { ...point, button: 'left', clickCount: 1 };
       await send('Input.dispatchMouseEvent', { ...mouse, type: 'mousePressed' });
-      // Release a pressed button even when access was revoked during the press.
+      // The checked send also guards release, which can activate a control.
       await send('Input.dispatchMouseEvent', { ...mouse, type: 'mouseReleased' });
     });
     return { text: 'Clicked. Take a fresh snapshot to see the result.' };
   }
   if (action.action === 'wait') {
-    const probe = action.until.kind === 'control-ready' ? runWithModal<boolean> : run<boolean>;
-    return waitForBrowser(contents, action, probe, signal, check);
+    const probe = action.until.kind === 'control-ready' ? runWithModal<boolean>
+      : (command: DomAction, verify: () => void) => run<boolean>(command, undefined, verify);
+    return waitForBrowser(action, probe, signal, check, rejectEarly);
   }
   if (action.action === 'snapshot') {
     const token = randomUUID();

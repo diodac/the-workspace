@@ -188,9 +188,9 @@ async function checkBrowserForms({ origin, tool, evaluateGuest, stopSharing, wai
   await bad(waitArgs({ kind: 'text-absent', text: 'Only in the dialog' }, { scope: { type: 'dialog', id: 'help-dialog' } }),
     /No visible form or dialog/, () => evaluateGuest("document.getElementById('help-dialog').close()"));
   assert.match(await good(waitArgs({ kind: 'element-gone', id: 'help-dialog' }, { scope: undefined })), /Browser wait matched/);
-  await bad(waitArgs({ kind: 'text-present', text: 'Never changes' }), /page navigated during the wait/,
+  await bad(waitArgs({ kind: 'text-present', text: 'Never changes' }), /shared page navigated/,
     () => evaluateGuest("history.pushState(null, '', '#updated')"));
-  await bad(waitArgs({ kind: 'text-present', text: 'Never changes' }), /page navigated during the wait/,
+  await bad(waitArgs({ kind: 'text-present', text: 'Never changes' }), /shared page navigated/,
     () => evaluateGuest("setTimeout(() => location.reload(), 0); void 0"));
   await waitForShare();
   await bad(waitArgs({ kind: 'text-present', text: 'Never changes' }), /no longer has browser access/, stopSharing);

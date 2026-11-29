@@ -37,6 +37,18 @@ bash tools/run-with-node.sh npm run test:electron
 
 After a build, use `node --test src/electron/<suite>.test.cjs` through the wrapper for a single suite, or add `--test-name-pattern` to focus on one case. Set `WORKSPACE_TEST_HC_BIN` and `WORKSPACE_TEST_PI_BIN` to the installed executables for the opt-in isolated Herdr and offline Pi integrations. The Browser picker and live screen-tab fixtures only need `WORKSPACE_TEST_HC_BIN`; the live MCP Apps smoke test additionally needs `WORKSPACE_TEST_MCP_ADAPTER` set to a local adapter fork checkout with dependencies installed. Protected Jira credential coverage is macOS-only.
 
+For the isolated multi-card and Pi conversation-transition Browser smoke tests, build a disposable copy of the checkout (not the running app's `out`), then run the opt-in Browser fixtures from that copy:
+
+```sh
+bash tools/run-with-node.sh npm run build
+WORKSPACE_TEST_HC_BIN=/path/to/hc WORKSPACE_TEST_PI_BIN=/path/to/pi \
+  bash tools/run-with-node.sh node --test --test-name-pattern='Workspace Browser (isolates multiple|drains submitted work)' src/electron/smoke.test.cjs
+```
+
+The fixtures remove inherited `WORKSPACE_DELEGATION_*`, `HC_SOCKET`, `HC_TERMINAL_ID`, `HC_TERMINAL_SOCKET` and `WORKSPACE_PI_PREVIEW_SOCKET` before starting the isolated core and desktop. They use an offline Pi provider and local pages only. The conversation-transition fixture holds a submitted DOM action and a wait probe at the Electron API boundary and checks that the next conversation's reply cannot overtake their cleanup.
+
+Detaching the last terminal view closes its Browser listener and sockets, but keeps the conversation tracker for the same Pi launch, task, workspace and desktop window. The host drops it on a confirmed Herdr terminal exit or when the window closes. Host restart begins with no trackers or Browser grants. The in-memory limits are 128 launch identities and 4,096 retired tokens per identity. If Herdr cannot confirm an exit, Workspace retains the state and refuses new entries at capacity rather than evicting a possibly live identity. There is no time-based eviction.
+
 PNGs are opt-in via suite-specific variables (`rg 'process.env.WORKSPACE_TEST_.*SCREENSHOT' src/electron`). For example, set `WORKSPACE_TEST_GIT_LAYOUT_SCREENSHOTS=out/git-layout` for Git diff layouts or `WORKSPACE_TEST_BUTTON_SCREENSHOTS=out/button-pilot` for the Inbox button pilot. Both capture two themes at two widths.
 
 ## Code structure

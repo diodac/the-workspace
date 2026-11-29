@@ -13,6 +13,8 @@ const { _electron } = require('playwright');
 const { browserInputRoutes, checkBrowserInputs } = require('./fixtures/browser-input.cjs');
 const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
 const { actionsPage, actionFramePage, modalFramePage, checkBrowserActions } = require('./fixtures/browser-actions.cjs');
+const { checkBrowserCards } = require('./fixtures/browser-cards.cjs');
+const { checkBrowserSessionDrain } = require('./fixtures/browser-session-drain.cjs');
 
 const appDir = path.resolve(__dirname, '../..');
 const exec = promisify(execFile);
@@ -2806,7 +2808,11 @@ test('Workspace Browser fills, saves, waits, and verifies scoped forms', { timeo
 
 test('Workspace Browser scrolls the page and panels, hovers and selects native values', { timeout: 60_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkActions: true }));
 
-async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false } = {}) {
+test('Workspace Browser isolates multiple manually shared cards across grants and Pi sessions', { timeout: 65_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkCards: true }));
+
+test('Workspace Browser drains submitted work before admitting a different Pi conversation', { timeout: 55_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkSessionDrain: true }));
+
+async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -2847,7 +2853,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(formPage);
       return;
     }
-    if (request.url === '/slow-page') {
+    if (request.url === '/slow-page' && !finishSlowPage) {
       finishSlowPage = () => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
       return;
     }
@@ -2855,7 +2861,8 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       response.writeHead(302, { location: `http://localhost:${site.address().port}/other` }).end();
       return;
     }
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
+    const cardTitle = request.url === '/card-b' ? 'Second shared card' : request.url === '/card-private' ? 'Private card sentinel' : '';
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(cardTitle ? html.replace('Local browser fixture', cardTitle) : html);
   });
   let parentConnections = 0;
   const fakeParent = checkForms ? createNetServer((socket) => {
@@ -2877,6 +2884,8 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
       export default function(pi) {
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        if (${checkCards}) pi.on('session_start', () => writeFileSync(join(${JSON.stringify(scratch)}, 'browser-session-started'), ''));
+        if (${checkSessionDrain}) pi.on('session_start', () => writeFileSync(join(${JSON.stringify(scratch)}, 'browser-fixture-preview'), process.env.WORKSPACE_PI_PREVIEW_SOCKET));
         pi.on('agent_settled', ({ aborted }) => {
           if (${checkForms} && aborted) writeFileSync(join(${JSON.stringify(scratch)}, 'wait-cancelled'), '');
         });
@@ -2961,7 +2970,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs && !checkForms && !checkActions) {
+    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -3006,6 +3015,51 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
+    if (checkSessionDrain) {
+      await share.and(page.locator(':enabled')).click();
+      await stop.waitFor();
+      await right.getByRole('button', { name: 'Add module' }).click();
+      await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
+      const firstUrl = `${origin}/slow-page`;
+      const secondUrl = `${origin}/card-b`;
+      await address.fill(secondUrl);
+      await address.press('Enter');
+      await right.getByRole('tab', { name: 'Second shared card', exact: true }).waitFor();
+      await share.and(page.locator(':enabled')).click();
+      await stop.waitFor();
+      const preview = await readFile(path.join(scratch, 'browser-fixture-preview'), 'utf8');
+      const endpoint = path.join(path.dirname(preview), 'browser.sock');
+      await checkBrowserSessionDrain({ desktop, endpoint, firstUrl, secondUrl, until });
+      return;
+    }
+    if (checkCards) {
+      const oldCardId = await checkBrowserCards({ page, right, terminal, desktop, origin, visited,
+        tool: (args, whileRunning) => tool(args, page, terminal, whileRunning),
+        async changeConversation() {
+          const started = path.join(scratch, 'browser-session-started');
+          await rm(started, { force: true });
+          const input = terminal.locator('[data-terminal-input]:visible');
+          await input.focus();
+          await page.keyboard.insertText('/new');
+          await input.press('Enter');
+          await until(() => readFile(started).then(() => true, () => false), 'Pi must start its new conversation');
+        },
+      });
+      await desktop.close();
+      desktop = await launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+      const restored = await desktop.firstWindow();
+      restored.setDefaultTimeout(6500);
+      const restoredZones = restored.getByRole('region', { name: 'Zone', exact: true });
+      await restoredZones.nth(1).getByRole('button', { name: 'Share with Pi' }).and(restored.locator(':enabled')).waitFor();
+      const restoredPi = restoredZones.first();
+      const list = await tool({ action: 'list' }, restored, restoredPi);
+      assert.equal(list.isError, false, JSON.stringify(list.content));
+      assert.deepEqual(JSON.parse(list.content[0].text), { cards: [] }, 'Reopening the isolated desktop does not restore grants');
+      const denied = await tool({ action: 'snapshot', cardId: oldCardId }, restored, restoredPi);
+      assert.equal(denied.isError, true);
+      assert.match(denied.content[0].text, /not shared/);
+      return;
+    }
     if (checkActions) {
       const denied = await tool({ action: 'scroll', direction: 'down' });
       assert.equal(denied.isError, true);
@@ -3090,12 +3144,14 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     const background = await tool({ action: 'snapshot' });
     assert.equal(JSON.parse(background.content[0].text).url, `${external}/second`, 'Pi still targets its shared card, not the selected one');
     assert.equal(await browserTabs.first().getAttribute('aria-selected'), 'true', 'Automation does not switch tabs');
+    await browserTabs.last().click();
+    await stop.click();
+    await share.waitFor();
+    await closeButtons.last().click();
+    await browserTabs.first().click();
     await share.click();
     await stop.waitFor();
     assert.equal(JSON.parse((await tool({ action: 'snapshot' })).content[0].text).url, `${external}/manual`);
-    await browserTabs.last().click();
-    await share.waitFor();
-    await closeButtons.last().click();
     assert.equal(await browserTabs.count(), 1);
     assert.deepEqual(await desktop.evaluate(() => globalThis.browserApprovals), [], 'Manual navigation does not ask for Pi approval');
     await browserTabs.first().click();
@@ -3264,7 +3320,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     await piTabs.last().and(hinted).waitFor();
     await page.keyboard.press('Enter');
     await hinted.waitFor({ state: 'detached' });
-    await stop.and(browser.getByTitle('Shared with first · access continues in the background.')).waitFor();
+    await stop.and(browser.getByTitle(/^Shared with first · access continues in the background\./)).waitFor();
     assert.equal(await browser.getByText(/access continues in the background/).count(), 0, 'Sharing adds no extra status row');
     await address.hover();
     await stop.hover();

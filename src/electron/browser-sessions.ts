@@ -1,0 +1,79 @@
+// One tracker per live Browser channel. A conversation owns the tool calls,
+// not the grants. Only an epoch transition drains work across all its cards.
+const retiredTokenLimit = 4096;
+type Token = string | undefined; // undefined is the pre-token extension
+export type BrowserSessionWork = {
+  session: AbortSignal;
+  signal: AbortSignal;
+  // A cancelled wait can report promptly, but its last probe and any CDP
+  // cleanup must remain in the tracked work until they actually settle.
+  rejectEarly(reason: unknown): void;
+};
+type Session = { token: Token; controller: AbortController; work: Set<Promise<unknown>> };
+
+export function createBrowserSessions() {
+  const retired = new Set<Token>();
+  let wrapped = false;
+  let current: Session | undefined;
+  // Use a signal for this notification so a timed-out caller can unsubscribe
+  // from a stuck renderer, rather than accumulating continuations on a promise.
+  let draining: AbortController | undefined;
+
+  function retire(token: Token) {
+    // Never evict a tombstone while the channel lives. At the cap we stop
+    // admitting new epochs rather than treating an old token as fresh.
+    if (retired.size < retiredTokenLimit) retired.add(token);
+    if (!current || current.token !== token) return;
+    const former = current;
+    current = undefined;
+    former.controller.abort(new Error('The Pi browser session ended.'));
+    if (!former.work.size) return;
+    const barrier = new AbortController();
+    draining = barrier;
+    // All dispatches from this session are synchronous to register before the
+    // next request can retire it. No new work can start while draining.
+    void Promise.allSettled(former.work).then(() => {
+      draining = undefined;
+      barrier.abort();
+    });
+  }
+
+  async function run<T>(token: Token, socket: AbortSignal, execute: (work: BrowserSessionWork) => Promise<T>): Promise<T> {
+    socket.throwIfAborted();
+    if (!current || current.token !== token) {
+      if (retired.has(token) || (token === undefined && wrapped)) throw new Error('The Pi browser session ended.');
+      if (retired.size >= retiredTokenLimit) throw new Error('The Browser session limit was reached. Open a new Pi terminal.');
+      if (current) retire(current.token);
+      current = { token, controller: new AbortController(), work: new Set() };
+      if (token !== undefined) wrapped = true;
+    }
+    const epoch = current;
+    const session = epoch.controller.signal;
+    const signal = AbortSignal.any([socket, session]);
+    if (draining) {
+      const wake = AbortSignal.any([signal, draining.signal]);
+      if (!wake.aborted) await new Promise<void>((resolve) => wake.addEventListener('abort', () => resolve(), { once: true }));
+    }
+    signal.throwIfAborted();
+    let rejectEarly!: BrowserSessionWork['rejectEarly'];
+    const early = new Promise<never>((_resolve, reject) => { rejectEarly = reject; });
+    // Register work before entering the callback, including all renderer/CDP
+    // calls it awaits and any cleanup in its finally blocks.
+    const work = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return execute({ session, signal, rejectEarly });
+    });
+    epoch.work.add(work);
+    const forget = () => { epoch.work.delete(work); };
+    void work.then(forget, forget);
+    return Promise.race([work, early]);
+  }
+
+  return {
+    end: retire,
+    run,
+    async finishTurn(token: Token, signal: AbortSignal, execute: (work: BrowserSessionWork) => Promise<void>) {
+      if (current && current.token === token) await run(token, signal, execute);
+    },
+  };
+}

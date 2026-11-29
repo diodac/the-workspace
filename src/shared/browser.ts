@@ -28,7 +28,7 @@ export type BrowserWaitCondition =
   | { kind: 'element-gone'; id: string }
   | { kind: 'control-ready'; label: string };
 
-export type BrowserToolAction =
+export type BrowserCardAction =
   | { action: 'snapshot'; scope?: BrowserSnapshotScope }
   | { action: 'wait'; until: BrowserWaitCondition; scope?: BrowserSnapshotScope; timeoutMs: number }
   | { action: 'screenshot' }
@@ -40,6 +40,7 @@ export type BrowserToolAction =
   | { action: 'scroll'; ref?: string; direction: BrowserScrollDirection; pixels: number }
   | { action: 'hover'; ref: string }
   | { action: 'select'; ref: string; value: string };
+export type BrowserToolAction = { action: 'list' } | (BrowserCardAction & { cardId?: string });
 export type BrowserToolReply = { text: string } | { image: string; screenshotId: string; width: number; height: number };
 
 export function browserUrl(value: unknown): URL | undefined {
@@ -84,8 +85,21 @@ function readWaitCondition(value: unknown): BrowserWaitCondition {
   throw new Error('Invalid browser wait condition. Use text-present, text-absent, element-gone, or control-ready with its matching target.');
 }
 
+const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const isUuid = (value: unknown): value is string => typeof value === 'string' && value.length === 36 && new RegExp(`^${uuid}$`).test(value);
+
 export function readBrowserToolAction(value: unknown): BrowserToolAction {
-  const input = fields(value);
+  const { cardId, ...input } = fields(value);
+  if (input.action === 'list') {
+    if (cardId !== undefined || !only(input, ['action'])) throw new Error('Browser list does not take parameters.');
+    return { action: 'list' };
+  }
+  if (cardId === undefined) return readBrowserCardAction(input);
+  if (!isUuid(cardId)) throw new Error('Invalid Browser cardId. Use an ID returned by list.');
+  return { ...readBrowserCardAction(input), cardId };
+}
+
+function readBrowserCardAction(input: Record<string, unknown>): BrowserCardAction {
   const { action, url, ref, text, key, screenshotId, x, y, scope, until, timeoutMs = browserWaitDefault } = input;
   if (action === 'snapshot' || action === 'wait') {
     const scoped = scope === undefined ? {} : { scope: readScope(scope) };
@@ -98,9 +112,8 @@ export function readBrowserToolAction(value: unknown): BrowserToolAction {
   }
   if (action === 'screenshot') return { action };
   if (action === 'open' && typeof url === 'string' && browserUrl(url)) return { action, url };
-  const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   const pixel = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < browserScreenshotLimit;
-  if (action === 'click-point' && typeof screenshotId === 'string' && new RegExp(`^${uuid}$`).test(screenshotId) && pixel(x) && pixel(y)) {
+  if (action === 'click-point' && isUuid(screenshotId) && pixel(x) && pixel(y)) {
     return { action, screenshotId, x, y };
   }
   const validRef = typeof ref === 'string' && new RegExp(`^${uuid}:[1-9]\\d{0,2}$`).test(ref);

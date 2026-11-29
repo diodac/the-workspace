@@ -42,6 +42,25 @@ test('Browser tool commands restrict operations and bound inputs', () => {
   assert.deepEqual(readBrowserToolAction({ action: 'open', url: 'https://example.test' }), { action: 'open', url: 'https://example.test' });
 });
 
+test('Browser lists grants without a target and preserves an explicit card ID on every card action', () => {
+  const cardId = '01234567-0123-4567-8901-012345678901';
+  const screenshotId = '89abcdef-0123-4567-8901-012345678901';
+  const ref = `${screenshotId}:1`;
+  assert.deepEqual(readBrowserToolAction({ action: 'list' }), { action: 'list' });
+  for (const options of [{ cardId }, { url: 'https://example.test' }, { scope: { type: 'form', id: 'example' } }]) {
+    assert.throws(() => readBrowserToolAction({ action: 'list', ...options }), /does not take parameters/);
+  }
+  for (const action of [{ action: 'snapshot' }, { action: 'screenshot' }, { action: 'open', url: 'https://example.test' },
+    { action: 'click', ref }, { action: 'click-point', screenshotId, x: 1, y: 2 }, { action: 'fill', ref, text: '' },
+    { action: 'press', ref, key: 'Enter' }, { action: 'hover', ref }, { action: 'select', ref, value: '' },
+    { action: 'scroll', direction: 'up', pixels: 20 }, { action: 'wait', until: { kind: 'element-gone', id: 'example' }, timeoutMs: 10 }]) {
+    assert.deepEqual(readBrowserToolAction({ ...action, cardId }), { ...action, cardId });
+    for (const invalid of [null, 123, 'first', '', `${cardId}\n`, [cardId]]) {
+      assert.throws(() => readBrowserToolAction({ ...action, cardId: invalid }), /Invalid Browser cardId/);
+    }
+  }
+});
+
 test('Browser scroll uses one bounded axis and an optional snapshot ref', () => {
   const ref = '01234567-0123-4567-8901-012345678901:101';
   const scroll = { action: 'scroll', direction: 'down' };

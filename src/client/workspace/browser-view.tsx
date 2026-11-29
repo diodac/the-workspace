@@ -12,6 +12,7 @@ export type BrowserPiChoice = { moduleId: string; attachment: string; label: str
 export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
 
 const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
+const shareDescription = 'Share this card without stopping access to other cards. Use Stop sharing on this card to revoke access.';
 
 function BrowserSharePicker({ terminals, disabled, onShare }: {
   terminals: readonly BrowserPiChoice[]; disabled: boolean; onShare(attachment: string): void;
@@ -19,7 +20,7 @@ function BrowserSharePicker({ terminals, disabled, onShare }: {
   const [open, setOpen] = useState(false);
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <Button type="button" variant="compact-outline" size="status" className={`${toolbarButton} gap-1`} disabled={disabled}>
+      <Button type="button" variant="compact-outline" size="status" className={`${toolbarButton} gap-1`} disabled={disabled} title={shareDescription} aria-description={shareDescription}>
         Share with Pi <ChevronDown className="size-3" aria-hidden="true" />
       </Button>
     </PopoverTrigger>
@@ -48,7 +49,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const [sharing, setSharing] = useState(false);
   const canShare = Boolean(state?.url && !state.loading && piTerminals.length && !sharing);
   const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
-  const sharingDescription = `${sharingWith ? `Shared with ${sharingWith.label}` : 'Shared with Pi'} · access continues in the background.`;
+  const sharingDescription = `${sharingWith ? `Shared with ${sharingWith.label}` : 'Shared with Pi'} · access continues in the background. Stop sharing revokes only this card.`;
   const addressField = useRef<HTMLInputElement>(null);
 
   useLayoutEffect(() => {
@@ -144,7 +145,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
         </ModuleReference>
         : piTerminals.length > 1 ? <BrowserSharePicker terminals={piTerminals} disabled={!canShare} onShare={share} />
         : <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
-          onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</Button>}
+          title={shareDescription} aria-description={shareDescription} onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</Button>}
     </form>
     {message && <p role="alert" className="px-2 py-1 text-xs text-destructive">{message}</p>}
     <div ref={surface} className="min-h-0 min-w-0 flex-1" data-browser-surface>

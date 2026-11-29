@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { WebContentsView, type BrowserWindow } from 'electron';
-import { browserAddress, browserUrl, isLocalBrowserUrl, type BrowserBounds, type BrowserCommand, type BrowserOpenRequest, type BrowserScope, type BrowserState, type BrowserToolAction } from '../shared/browser';
+import { browserAddress, browserUrl, isLocalBrowserUrl, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserOpenRequest, type BrowserScope, type BrowserState } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
 import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } from './browser-automation';
-import { createBrowserChannels } from './browser-bridge';
+import { createBrowserChannels, type BrowserPiEndpoint } from './browser-bridge';
 import { browserProfile } from './browser-profile';
+import { createBrowserSessions, type BrowserSessionWork } from './browser-sessions';
 
 type BrowserView = ReturnType<typeof createBrowserView>;
 type BrowserEntry = { scope: BrowserScope; owner: BrowserWindow; view: BrowserView; placement?: Extract<BrowserCommand, { action: 'place' }> };
 type BrowserTask = Omit<BrowserScope, 'id'>;
 type AgentView = BrowserTask & { owner: BrowserWindow; attachment: string };
-type ResolvePi = (scope: BrowserTask, attachment: string) => string | undefined;
-const taskKey = ({ root, taskId }: BrowserTask) => JSON.stringify([root, taskId]);
+type ResolvePi = (scope: BrowserTask, attachment: string) => BrowserPiEndpoint | undefined;
+type ResolvePiPath = (scope: BrowserTask, attachment: string) => string | undefined;
+type AgentChannel = { explicitCardId: boolean; sessions: ReturnType<typeof createBrowserSessions> };
+const sameTask = (a: BrowserTask, b: BrowserTask) => a.root === b.root && a.taskId === b.taskId;
 
 export function readBrowserRequest(root: string | undefined, scope: unknown, input: unknown): [BrowserScope, BrowserCommand] {
   const { root: requestedRoot, id, taskId } = (scope ?? {}) as Record<string, unknown>;
@@ -33,46 +36,95 @@ export function readBrowserRequest(root: string | undefined, scope: unknown, inp
   throw new Error('Invalid browser command.');
 }
 
-export function createBrowserViews({ resolvePi, publish, requestOpen, approveOrigin }: {
+export function createBrowserViews({ resolvePi, watchPiEnd, publish, requestOpen, approveOrigin }: {
   resolvePi: ResolvePi;
+  watchPiEnd(endpoint: BrowserPiEndpoint, ended: () => void): () => void;
   publish(owner: BrowserWindow, state: BrowserState): void;
   requestOpen(owner: BrowserWindow, request: BrowserOpenRequest): void;
   approveOrigin(owner: BrowserWindow, origin: string, signal: AbortSignal): Promise<boolean>;
 }) {
   const views = new Map<string, BrowserEntry>();
   const pending = new Map<string, (view?: BrowserView) => void>();
-  const opening = new Map<string, { root: string; controller: AbortController }>();
+  const opening = new Map<string, { root: string; attachment: string; controller: AbortController }>();
   const clearing = new Set<string>();
+  const resolvePath: ResolvePiPath = (scope, attachment) => resolvePi(scope, attachment)?.path;
 
-  function sharedWith(channel: string) {
-    return [...views.values()].find(({ view }) => view.sharedChannel() === channel)?.view;
+  function revokeAttachment(attachment: string) {
+    for (const entry of opening.values()) if (entry.attachment === attachment) entry.controller.abort();
+    for (const { view } of views.values()) view.detachPi(attachment);
   }
-  const channels = createBrowserChannels<AgentView>(async (channel, clients, action, signal) => {
-    const lives = clients.filter((client) => !client.owner.isDestroyed() && resolvePi(client, client.attachment) === channel);
-    const source = lives[0];
-    if (!source) throw new Error('Attach this Pi terminal in The Workspace first.');
-    if (action.action === 'pointer-done') {
-      sharedWith(channel)?.clearPointer(true);
-      return { text: 'OK' };
-    }
-    if (clearing.has(source.root)) throw new Error('The Workspace is clearing browser data.');
-    if (opening.has(channel)) throw new Error('This Pi is already opening a Browser.');
-    const existing = sharedWith(channel);
-    if (existing) return existing.run(channel, action, signal);
-    if (action.action !== 'open') throw new Error('Share a Browser with this Pi terminal first.');
-    const url = browserUrl(action.url)!;
-    const { owner, root, taskId, attachment } = source;
-    const controller = new AbortController();
-    opening.set(channel, { root, controller });
-    signal = AbortSignal.any([signal, controller.signal]);
-    try {
-      const view = await waitForPlacement(owner, { root, taskId, id: randomUUID(), attachments: lives.map(({ attachment }) => attachment) }, signal);
-      signal.throwIfAborted();
-      if (!isLocalBrowserUrl(url) && !await approveOrigin(owner, url.origin, signal)) throw new Error('Browser access was not approved for this origin.');
-      if (sharedWith(channel)) throw new Error('This Pi already has a shared Browser.');
-      return await view.openForPi(channel, attachment, url, signal);
-    } finally { opening.delete(channel); }
-  });
+
+  function sharedCards(channel: string, owner: BrowserWindow, task: BrowserTask, attachments?: ReadonlySet<string>) {
+    return [...views.values()].flatMap((entry) => {
+      if (entry.owner !== owner || !sameTask(entry.scope, task)) return [];
+      const card = entry.view.sharedCard(channel, attachments);
+      return card ? [{ view: entry.view, card }] : [];
+    });
+  }
+
+  const channels = createBrowserChannels<AgentView, AgentChannel>(() => ({ explicitCardId: false, sessions: createBrowserSessions() }),
+    async (identity, clients, state, action, socket, sessionToken) => {
+      const { path: channel, coreId, address } = identity;
+      function getSource() {
+        const lives = clients.filter((client) => {
+          if (client.owner.isDestroyed()) return false;
+          const endpoint = resolvePi(client, client.attachment);
+          return endpoint?.path === channel && endpoint.coreId === coreId && endpoint.address === address;
+        });
+        const source = lives[0];
+        if (!source || lives.some((client) => client.owner !== source.owner || !sameTask(client, source))) {
+          throw new Error('Attach this Pi terminal in The Workspace first.');
+        }
+        return { source, attachments: new Set(lives.map((client) => client.attachment)) };
+      }
+      getSource();
+      if (action.action === 'session-done') {
+        state.sessions.end(sessionToken);
+        return { text: 'OK' };
+      }
+      if (action.action === 'pointer-done') {
+        await state.sessions.finishTurn(sessionToken, socket, async ({ session }) => {
+          const { source, attachments } = getSource();
+          await Promise.all(sharedCards(channel, source.owner, source, attachments).map(({ view }) => view.finishTurn(session)));
+        });
+        return { text: 'OK' };
+      }
+      return state.sessions.run(sessionToken, socket, async (work) => {
+        const { source, attachments } = getSource();
+        const { owner, root, taskId, attachment } = source;
+        const cards = sharedCards(channel, owner, source, attachments);
+        if (action.action === 'list') return { text: JSON.stringify({ cards: cards.map(({ card }) => card) }) };
+        if (clearing.has(root)) throw new Error('The Workspace is clearing browser data.');
+
+        const { cardId, ...command } = action;
+        if (cardId !== undefined) {
+          const target = cards.find(({ card }) => card.cardId === cardId);
+          if (!target) throw new Error('This Browser card is not shared with this Pi. Use list to see shared cards.');
+          return target.view.run(channel, target.card.cardId, command, work);
+        }
+        if (cards.length) {
+          if (state.explicitCardId || cards.length > 1) throw new Error('Specify cardId. Use list to see shared Browser cards.');
+          const [{ view, card }] = cards;
+          return view.run(channel, card.cardId, command, work);
+        }
+        if (command.action !== 'open') throw new Error('Share a Browser with this Pi terminal first.');
+        if (opening.has(channel)) throw new Error('This Pi is already opening a Browser.');
+        const url = browserUrl(command.url)!;
+        const controller = new AbortController();
+        opening.set(channel, { root, attachment, controller });
+        const signal = AbortSignal.any([work.signal, controller.signal]);
+        try {
+          const view = await waitForPlacement(owner, { root, taskId, id: randomUUID(), attachments: [...attachments] }, signal);
+          const approval = AbortSignal.any([signal, view.initialApproval]);
+          approval.throwIfAborted();
+          const approved = isLocalBrowserUrl(url) || await approveOrigin(owner, url.origin, approval);
+          approval.throwIfAborted();
+          if (!approved) throw new Error('Browser access was not approved for this origin.');
+          if (sharedCards(channel, owner, source).length) throw new Error('This Pi already has a shared Browser. Use list to see shared cards.');
+          return await view.openForPi(channel, attachment, url, signal);
+        } finally { opening.delete(channel); }
+      });
+    }, watchPiEnd, revokeAttachment);
 
   function waitForPlacement(owner: BrowserWindow, request: BrowserOpenRequest, signal: AbortSignal) {
     const wait = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
@@ -94,15 +146,15 @@ export function createBrowserViews({ resolvePi, publish, requestOpen, approveOri
   return {
     attachPi(owner: BrowserWindow, root: string, taskId: string, attachment: string) {
       const client = { owner, root, taskId, attachment };
-      const channel = resolvePi(client, attachment);
-      if (channel) channels.attach(channel, attachment, client);
+      const endpoint = resolvePi(client, attachment);
+      if (endpoint) channels.attach({ ...endpoint, owner, root, taskId }, attachment, client);
     },
     async command(owner: BrowserWindow, scope: BrowserScope, command: BrowserCommand) {
       const entry = views.get(scope.id);
-      if (entry && taskKey(entry.scope) !== taskKey(scope)) throw new Error('Invalid Browser card.');
+      if (entry && (entry.owner !== owner || !sameTask(entry.scope, scope))) throw new Error('Invalid Browser card.');
       if (command.action === 'mount') {
         if (!entry) {
-          const view = createBrowserView(owner, scope, resolvePi, (state) => publish(owner, state));
+          const view = createBrowserView(owner, scope, resolvePath, (state) => publish(owner, state));
           views.set(scope.id, { scope, owner, view });
         }
         return;
@@ -118,11 +170,14 @@ export function createBrowserViews({ resolvePi, publish, requestOpen, approveOri
         throw new Error('The Workspace is clearing browser data. Try again when it finishes.');
       }
       if (command.action === 'share') {
-        const channel = resolvePi(scope, command.attachment);
-        if (!channel) throw new Error('Open a Pi terminal that supports Browser first.');
-        const previous = sharedWith(channel);
-        entry.view.shareWithPi(command.attachment, channel);
-        if (previous !== entry.view) previous?.revoke();
+        const endpoint = resolvePi(scope, command.attachment);
+        if (!endpoint) throw new Error('Open a Pi terminal that supports Browser first.');
+        const state = channels.state({ ...endpoint, owner, root: scope.root, taskId: scope.taskId }, command.attachment);
+        if (!state) throw new Error('The Pi Browser channel is unavailable. Reattach this Pi or open a new Pi terminal.');
+        entry.view.shareWithPi(command.attachment, endpoint.path);
+        // Once grants overlap, don't let an omitted ID silently select the
+        // survivor when any card loses access, even if Pi hasn't listed yet.
+        if (sharedCards(endpoint.path, owner, scope).length > 1) state.explicitCardId = true;
         return;
       }
       if (command.action === 'place') entry.placement = command;
@@ -143,7 +198,7 @@ export function createBrowserViews({ resolvePi, publish, requestOpen, approveOri
           const destroyed = view.whenDestroyed();
           view.close();
           closedViews.push(destroyed);
-          entry.view = createBrowserView(owner, scope, resolvePi, (state) => publish(owner, state));
+          entry.view = createBrowserView(owner, scope, resolvePath, (state) => publish(owner, state));
           if (placement) void entry.view.command(placement);
           replaced.push(entry);
         }
@@ -160,10 +215,12 @@ export function createBrowserViews({ resolvePi, publish, requestOpen, approveOri
     },
     detachPi(attachment: string) {
       channels.detach(attachment);
-      for (const { view } of views.values()) view.detachPi(attachment);
+      revokeAttachment(attachment);
     },
-    closeAll() {
-      channels.closeAll();
+    forgetOwner: channels.forgetOwner,
+    dispose: channels.closeAll,
+    resetViews() {
+      channels.detachAll();
       for (const finish of pending.values()) finish();
       for (const { view } of views.values()) view.close();
       views.clear();
@@ -171,13 +228,20 @@ export function createBrowserViews({ resolvePi, publish, requestOpen, approveOri
   };
 }
 
-function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi: ResolvePi, publish: (state: BrowserState) => void) {
+function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi: ResolvePiPath, publish: (state: BrowserState) => void) {
   const view = new WebContentsView({ webPreferences: {
     session: browserProfile(scope.root), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, disableDialogs: true,
   } });
   const contents = view.webContents;
+  // A card that was closed or navigated by the user while an origin prompt
+  // was pending cannot subsequently become an automatically granted card.
+  const initialApproval = new AbortController();
+  const cancelInitialApproval = () => initialApproval.abort(new Error('The Browser is no longer available for this request.'));
   const state: BrowserState = { id: scope.id, url: '', title: '', loading: false, canGoBack: false, canGoForward: false };
-  type Grant = { origin: string; attachment: string; channel: string; controller: AbortController; automation: BrowserAutomationState };
+  type Grant = {
+    cardId: string; origin: string; attachment: string; channel: string; controller: AbortController;
+    document: AbortController; automation?: BrowserAutomationState & { session: AbortSignal; pointer: boolean };
+  };
   let grant: Grant | undefined;
   let busy = false;
   let closed = false;
@@ -193,21 +257,32 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   };
 
   function share(origin: string, attachment: string, channel: string) {
-    const shared: Grant = { origin, attachment, channel, controller: new AbortController(), automation: {} };
+    const shared: Grant = {
+      cardId: randomUUID(), origin, attachment, channel, controller: new AbortController(),
+      document: new AbortController(),
+    };
     grant = shared;
     state.sharedAttachment = attachment;
     send();
     return shared;
   }
 
-  function clearPointer(settled = false) { clearBrowserPointer(contents, settled); }
+  function clearPointer(settled = false) { return clearBrowserPointer(contents, settled); }
 
   function revoke() {
     const previous = grant;
     grant = undefined;
     previous?.controller.abort(new Error('This Pi no longer has browser access.'));
-    if (previous) clearPointer();
+    if (previous) void clearPointer();
     if (state.sharedAttachment) { delete state.sharedAttachment; send(); }
+  }
+
+  function invalidateDocument() {
+    if (!grant) return;
+    grant.document.abort(new Error('The shared page navigated. Take a fresh snapshot once it has loaded.'));
+    grant.document = new AbortController();
+    grant.automation = undefined;
+    void clearPointer();
   }
 
   function guardNavigation(details: { url: string; isMainFrame: boolean; preventDefault(): void }) {
@@ -224,6 +299,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
 
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('login', (event) => event.preventDefault());
+  contents.on('did-start-navigation', ({ isMainFrame }) => { if (isMainFrame) invalidateDocument(); });
   contents.on('will-frame-navigate', guardNavigation);
   contents.on('will-redirect', guardNavigation);
   function clearLoadingTimer() {
@@ -254,6 +330,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     if (loaded) updateTitle(contents.getTitle());
   });
   const navigated = (_event: unknown, url: string) => {
+    invalidateDocument();
     const current = browserUrl(url);
     state.url = current?.href ?? '';
     state.error = undefined;
@@ -278,6 +355,9 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   owner.contentView.addChildView(view);
 
   async function load(url: URL, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    cancelInitialApproval();
+    invalidateDocument();
     const current = ++navigation;
     const abort = () => {
       if (current === navigation && !contents.isDestroyed() && contents.isLoadingMainFrame()) contents.stop();
@@ -285,16 +365,18 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     signal?.addEventListener('abort', abort, { once: true });
     try { await contents.loadURL(url.href); }
     catch {
+      signal?.throwIfAborted();
       // A replacement navigation or an explicit cancellation owns the UI now.
       if (current !== navigation) return;
       throw new Error(state.error ?? 'Could not load this page.');
     }
     finally { signal?.removeEventListener('abort', abort); }
+    return current === navigation;
   }
 
   function checkAccess(shared: Grant, signal: AbortSignal, requireReady: boolean) {
     signal.throwIfAborted();
-    if (closed || grant !== shared || resolvePi(scope, shared.attachment) !== shared.channel) throw new Error('This Pi no longer has browser access.');
+    if (closed || contents.isDestroyed() || grant !== shared || resolvePi(scope, shared.attachment) !== shared.channel) throw new Error('This Pi no longer has browser access.');
     if (browserUrl(contents.getURL())?.origin !== shared.origin || (requireReady && (!loaded || contents.isLoadingMainFrame()))) {
       throw new Error('Wait for the shared page to finish loading.');
     }
@@ -302,19 +384,31 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
 
   async function open(shared: Grant, url: URL, signal: AbortSignal) {
     if (url.origin !== shared.origin) throw new Error('Pi may only open URLs on the shared origin.');
-    await load(url, signal);
+    const finished = await load(url, signal);
+    signal.throwIfAborted();
+    if (!finished) throw new Error('The Browser navigation was replaced or cancelled.');
     // loadURL resolves before Chromium clears its loading flag.
     checkAccess(shared, signal, false);
-    return { text: `Opened ${contents.getURL()}` };
+    return { text: `Opened ${contents.getURL()}\nBrowser cardId: ${shared.cardId}` };
   }
 
   return {
+    initialApproval: initialApproval.signal,
     isPlaced: () => placed && !closed && !owner.isMinimized(),
-    sharedChannel: () => grant?.channel,
-    clearPointer,
-    revoke,
+    sharedCard(channel: string, attachments?: ReadonlySet<string>) {
+      if (closed || !grant || grant.channel !== channel || (attachments && !attachments.has(grant.attachment)) || resolvePi(scope, grant.attachment) !== channel) return;
+      const approvedPage = browserUrl(state.url)?.origin === grant.origin;
+      return { cardId: grant.cardId, url: approvedPage ? state.url : '', title: approvedPage ? state.title : '' };
+    },
+    async finishTurn(session: AbortSignal) {
+      const automation = grant?.automation;
+      if (automation?.session !== session || !automation.pointer) return;
+      automation.pointer = false;
+      await clearPointer(true);
+    },
     shareWithPi(attachment: string, channel: string) {
       if (grant) throw new Error('Stop sharing before granting access to another Pi terminal.');
+      if (busy) throw new Error('A previous Browser action is still finishing. Try sharing again after it finishes.');
       const url = browserUrl(contents.getURL());
       if (!loaded || !url || state.loading) throw new Error('Open a page before sharing.');
       share(url.origin, attachment, channel);
@@ -329,26 +423,35 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
       catch (error) { if (grant === shared) revoke(); throw error; }
       finally { busy = false; }
     },
-    async run(channel: string, action: BrowserToolAction, signal: AbortSignal) {
+    async run(channel: string, cardId: string, action: BrowserCardAction, work: BrowserSessionWork) {
       const shared = grant;
-      if (!shared || shared.channel !== channel) throw new Error('Share the Browser with this Pi terminal first.');
-      signal = AbortSignal.any([signal, shared.controller.signal]);
+      if (!shared || shared.channel !== channel || shared.cardId !== cardId) throw new Error('This Pi no longer has browser access.');
+      const signal = AbortSignal.any([work.signal, shared.controller.signal, ...(action.action === 'open' ? [] : [shared.document.signal])]);
       if (busy) throw new Error('A browser action is already in progress. Try again after it finishes.');
       const check = () => checkAccess(shared, signal, true);
       check();
+      const automation = shared.automation?.session === work.session ? shared.automation
+        : (shared.automation = { session: work.session, pointer: false });
+      const points = action.action === 'click' || action.action === 'click-point' || action.action === 'fill' || action.action === 'hover';
+      if (points) automation.pointer = true;
       busy = true;
       try {
-        if (action.action === 'open') {
-          delete shared.automation.screenshot;
-          return await open(shared, browserUrl(action.url)!, signal);
+        if (action.action === 'open') return await open(shared, browserUrl(action.url)!, signal);
+        return await automateBrowser(contents, shared.origin, action, automation, check, signal, work.rejectEarly);
+      } finally {
+        // An already queued DOM call may still have drawn a marker after cancel.
+        // Keep cleanup in this action, before the card or next session is ready.
+        if (points && signal.aborted && grant === shared && shared.automation === automation) {
+          automation.pointer = false;
+          await clearPointer();
         }
-        return await automateBrowser(contents, shared.origin, action, shared.automation, check, signal);
-      } finally { busy = false; }
+        busy = false;
+      }
     },
     async command(command: BrowserCommand) {
       if (command.action === 'place') {
         const bounds = command.bounds;
-        if (!bounds) { placed = false; view.setVisible(false); clearPointer(); return; }
+        if (!bounds) { placed = false; view.setVisible(false); void clearPointer(); return; }
         const zoom = owner.webContents.getZoomFactor();
         const [width, height] = owner.getContentSize();
         const x = Math.min(width, Math.round(bounds.x * zoom));
@@ -362,7 +465,6 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         const url = browserAddress(command.url);
         if (!url) throw new Error('Enter a web address, such as example.com or localhost:3000.');
         if (grant && grant.origin !== url.origin) revoke();
-        else clearPointer();
         await load(url);
       } else if (command.action === 'back' || command.action === 'forward') {
         const history = contents.navigationHistory;
@@ -370,13 +472,13 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         if (back ? !history.canGoBack() : !history.canGoForward()) return;
         const target = history.getEntryAtIndex(history.getActiveIndex() + (back ? -1 : 1));
         if (grant && browserUrl(target?.url)?.origin !== grant.origin) revoke();
-        else clearPointer();
+        else invalidateDocument();
         navigation++;
         if (back) history.goBack();
         else history.goForward();
       } else if (command.action === 'reload') {
         const url = browserUrl(state.url);
-        if (url) { navigation++; clearPointer(); contents.reload(); }
+        if (url) { navigation++; invalidateDocument(); contents.reload(); }
       } else if (command.action === 'cancel') {
         navigation++;
         contents.stop();
@@ -392,6 +494,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     close() {
       clearLoadingTimer();
       closed = true;
+      cancelInitialApproval();
       revoke();
       if (!owner.isDestroyed()) owner.contentView.removeChildView(view);
       if (!contents.isDestroyed()) contents.close();
