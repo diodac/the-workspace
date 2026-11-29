@@ -1,5 +1,5 @@
-import { createServer, type Socket } from 'node:net';
-import { lstat } from 'node:fs/promises';
+import { createConnection, createServer, type Socket } from 'node:net';
+import { lstat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { readBrowserToolAction, type BrowserToolAction, type BrowserToolReply } from '../shared/browser';
 
@@ -39,7 +39,7 @@ export function createBrowserChannels<Client>(execute: (path: string, clients: C
   };
 }
 
-async function listenForBrowserActions(piChannel: string, execute: (action: BrowserChannelAction, signal: AbortSignal) => Promise<BrowserToolReply>) {
+export async function listenForBrowserActions(piChannel: string, execute: (action: BrowserChannelAction, signal: AbortSignal) => Promise<BrowserToolReply>) {
   const directory = dirname(piChannel);
   const folder = await lstat(directory);
   if (!folder.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.()) {
@@ -74,15 +74,47 @@ async function listenForBrowserActions(piChannel: string, execute: (action: Brow
     }
     socket.on('data', receive);
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(join(directory, 'browser.sock'), () => { server.off('error', reject); resolve(); });
-  }).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') throw new Error('This Pi already has a browser channel. Close its other Workspace window or open a new Pi terminal.');
-    throw error;
-  });
+  const path = join(directory, 'browser.sock');
+  function listen() {
+    return new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(path, () => { server.off('error', reject); resolve(); });
+    });
+  }
+  try {
+    await listen();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+    if (!await removeStaleSocket(path)) {
+      throw new Error('This Pi already has a browser channel. Close its other Workspace window or open a new Pi terminal.');
+    }
+    // Retry only once. Another window may have acquired the channel in the meantime.
+    await listen();
+  }
   return () => {
     server.close();
     for (const socket of sockets) socket.destroy();
   };
+}
+
+async function removeStaleSocket(path: string): Promise<boolean> {
+  try {
+    const before = await lstat(path);
+    if (!before.isSocket() || before.uid !== process.getuid?.()) return false;
+    const refused = await new Promise<boolean>((resolve) => {
+      const probe = createConnection(path);
+      const finish = (stale: boolean) => { probe.destroy(); resolve(stale); };
+      probe.once('connect', () => finish(false));
+      probe.once('error', (error: NodeJS.ErrnoException) => finish(error.code === 'ECONNREFUSED'));
+      probe.setTimeout(500, () => finish(false));
+    });
+    if (!refused) return false;
+    const after = await lstat(path);
+    // Do not remove a replacement created while the probe was in flight.
+    if (!after.isSocket() || before.dev !== after.dev || before.ino !== after.ino) return false;
+    await unlink(path);
+    return true;
+  } catch {
+    return false;
+  }
 }

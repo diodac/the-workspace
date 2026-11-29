@@ -50,7 +50,7 @@ function request(path: string, input: BrowserParameters, signal?: AbortSignal) {
     signal?.addEventListener('abort', abort, { once: true });
     socket.once('close', () => signal?.removeEventListener('abort', abort));
     socket.setTimeout(input.action === 'open' ? 121_000 : 16_000, () => fail('Workspace Browser did not respond. Check the page before retrying.'));
-    socket.on('error', () => fail('Attach this Pi terminal in The Workspace to use Browser.'));
+    socket.on('error', () => fail('The Workspace Browser connection is unavailable. Reattach this Pi terminal or restart The Workspace to reconnect.'));
     socket.once('connect', () => socket.write(`${JSON.stringify(input)}\n`));
     socket.setEncoding('utf8');
     let response = '';
