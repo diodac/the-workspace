@@ -1,7 +1,7 @@
 import { Button } from '@/ui/shadcn/button';
 import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
-import { ChevronDown } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronDown, RotateCw, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserCommand, BrowserScope, BrowserState } from '../../shared/browser';
 import { ModuleReference } from '../layout/module-reference';
@@ -87,10 +87,15 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   useEffect(() => {
     if (!visible || !pendingUrl.current) return;
     const url = pendingUrl.current;
-    pendingUrl.current = undefined;
     let active = true;
-    void window.workspace.browserCommand(scope, { action: 'navigate', url }).catch((error: unknown) => {
-      if (active) setError(displayError(error));
+    // StrictMode mounts, cleans up and remounts effects. Do not consume the
+    // restored address or navigate the native view that cleanup is closing.
+    queueMicrotask(() => {
+      if (!active) return;
+      pendingUrl.current = undefined;
+      void window.workspace.browserCommand(scope, { action: 'navigate', url }).catch((error: unknown) => {
+        if (active) setError(displayError(error));
+      });
     });
     return () => { active = false; };
   }, [scope, visible]);
@@ -113,11 +118,25 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       addressField.current?.blur();
       void run({ action: 'navigate', url: address });
     }}>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Back" title="Back" disabled={!state?.canGoBack} onClick={() => void run({ action: 'back' })}>
+        <ArrowLeft aria-hidden="true" />
+      </Button>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Forward" title="Forward" disabled={!state?.canGoForward} onClick={() => void run({ action: 'forward' })}>
+        <ArrowRight aria-hidden="true" />
+      </Button>
       <Input ref={addressField} aria-label="Browser address" className="h-[30px] min-w-24 flex-1 rounded border-border bg-background px-2 text-sm dark:bg-background"
         spellCheck={false} autoComplete="off" placeholder="http://localhost:3000" value={address} maxLength={2048}
         onChange={(event) => setAddress(event.target.value)} />
-      <Button type="submit" variant="compact-outline" size="status" className={toolbarButton} disabled={!address.trim() || state?.loading}>Go</Button>
-      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!state?.url || state.loading} onClick={() => void run({ action: 'reload' })}>Reload</Button>
+      <Button type="submit" variant="compact-outline" size="status" className={toolbarButton} aria-label="Go" title="Go" disabled={!address.trim()}>
+        <ArrowRight aria-hidden="true" />
+      </Button>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton}
+        aria-label={state?.loading ? 'Stop loading' : 'Reload'} title={state?.loading ? 'Stop loading' : 'Reload'}
+        disabled={!state?.loading && !address.trim()} onClick={() => void run(state?.loading
+          ? { action: 'cancel' }
+          : state?.url ? { action: 'reload' } : { action: 'navigate', url: address })}>
+        {state?.loading ? <X aria-hidden="true" /> : <RotateCw aria-hidden="true" />}
+      </Button>
       {state?.sharedAttachment
         ? <ModuleReference moduleId={sharingWith?.moduleId}>
           {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}

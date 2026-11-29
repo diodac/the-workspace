@@ -3,9 +3,9 @@ import { webUrl } from './web-url';
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserScope = { root: string; taskId: string; id: string };
 export type BrowserOpenRequest = BrowserScope & { attachments: string[] };
-export type BrowserState = { id: string; url: string; title: string; loading: boolean; sharedAttachment?: string; error?: string };
+export type BrowserState = { id: string; url: string; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; sharedAttachment?: string; error?: string };
 export type BrowserCommand =
-  | { action: 'mount' | 'unmount' | 'reload' | 'stop' }
+  | { action: 'mount' | 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
   | { action: 'place'; bounds: BrowserBounds | null }
   | { action: 'navigate'; url: string }
   | { action: 'share'; attachment: string };

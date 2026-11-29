@@ -1,5 +1,7 @@
 # The Workspace
 
+> This app is controlled AI slop that helps me stay organized at work. I’m building it only for myself, and I don’t expect anyone else to ever want to use it.
+
 The Workspace helps you switch between coding tasks without losing context. It brings each task’s briefing, Git worktrees, and Pi or shell sessions into one place. Briefings stay on disk, and Herdr Core lets terminals keep running after you close the macOS app.
 
 ## Set up on macOS

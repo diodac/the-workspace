@@ -204,3 +204,111 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
     }
   }
 });
+
+test('Browser toolbar restores stalled pages, recovers and navigates history with accessible icons', { timeout: 65_000 }, async () => {
+  const scratch = await realpath(await mkdtemp('/tmp/ws-browser-navigation-'));
+  const root = path.join(scratch, 'workspace');
+  let desktop;
+  let requests = 0;
+  const site = createServer((request, response) => {
+    if (request.url === '/favicon.ico') { response.writeHead(204).end(); return; }
+    if (request.url === '/slow') return;
+    requests++;
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><title>Page ${request.url}</title><a href="/second">Next</a>`);
+  });
+  try {
+    await createWorkspace(root, path.join(scratch, 'pi-fixture'));
+    await new Promise((resolve, reject) => site.listen(0, '127.0.0.1', resolve).once('error', reject));
+    const origin = `http://127.0.0.1:${site.address().port}`;
+    desktop = await _electron.launch({
+      executablePath: electron,
+      args: [appDir, `--user-data-dir=${path.join(scratch, 'profile')}`, '--workspace-hidden-test-window'],
+      env: { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') },
+    });
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6000);
+    await desktop.evaluate(({ dialog }, root) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    }, root);
+    await clickAppMenu(desktop, 'open-workspace');
+    await page.getByRole('button', { name: /^Share preview/ }).waitFor();
+    await page.evaluate(({ root, taskId, url }) => {
+      const browser = { id: crypto.randomUUID(), value: 'browser' };
+      localStorage.setItem(`workspace-task-layout:v1:${JSON.stringify([root, taskId, false])}`, JSON.stringify({
+        tree: { kind: 'zone', id: crypto.randomUUID(), modules: [browser], activeId: browser.id },
+        browserUrls: { [browser.id]: url },
+      }));
+    }, { root, taskId, url: `${origin}/slow` });
+    await page.getByRole('button', { name: /^Share preview/ }).click();
+    const right = page.getByRole('region', { name: 'Zone', exact: true });
+    await right.getByRole('button', { name: 'Stop loading', exact: true }).waitFor();
+    await right.getByRole('alert').waitFor({ timeout: 35_000 });
+    assert.match(await right.getByRole('alert').textContent(), /too long to load/);
+    const address = right.getByRole('textbox', { name: 'Browser address' });
+    const back = right.getByRole('button', { name: 'Back', exact: true });
+    const forward = right.getByRole('button', { name: 'Forward', exact: true });
+    const go = right.getByRole('button', { name: 'Go', exact: true });
+    const reload = right.getByRole('button', { name: 'Reload', exact: true });
+    for (const button of [back, forward, go, reload]) {
+      assert.equal(await button.textContent(), '');
+      assert.equal(await button.locator('svg').count(), 1);
+    }
+    assert.equal(await back.isDisabled(), true);
+    assert.equal(await forward.isDisabled(), true);
+    assert.equal(await reload.isEnabled(), true, 'A failed initial load can be retried');
+    await reload.click();
+    await right.getByRole('button', { name: 'Stop loading', exact: true }).click();
+    await address.fill(`${origin}/first`);
+    await go.click();
+    await right.getByRole('tab', { name: 'Page /first', exact: true }).waitFor();
+    assert.equal(await back.isDisabled(), true);
+    const window = await desktop.browserWindow(page);
+    const native = await window.evaluateHandle((window, url) => window.contentView.children.find(view => view.webContents?.getURL() === url), `${origin}/first`);
+    // Link navigation and same-document history must update the toolbar too.
+    await page.waitForFunction(() => document.querySelector('[aria-label="Reload"]:enabled'));
+    await native.evaluate(view => view.webContents.executeJavaScript('document.querySelector("a").click()', true));
+    await right.getByRole('tab', { name: 'Page /second', exact: true }).waitFor();
+    await back.click();
+    await right.getByRole('tab', { name: 'Page /first', exact: true }).waitFor();
+    assert.equal(await address.inputValue(), `${origin}/first`);
+    assert.equal(await back.isDisabled(), true);
+    await forward.click();
+    await right.getByRole('tab', { name: 'Page /second', exact: true }).waitFor();
+    assert.equal(await forward.isDisabled(), true);
+    await native.evaluate(view => view.webContents.executeJavaScript('history.pushState({}, "", "#section")', true));
+    await page.waitForFunction(url => document.querySelector('[aria-label="Browser address"]').value === url, `${origin}/second#section`);
+    await back.click();
+    await page.waitForFunction(url => document.querySelector('[aria-label="Browser address"]').value === url, `${origin}/second`);
+    await address.fill(`${origin}/third`);
+    await address.press('Enter');
+    await right.getByRole('tab', { name: 'Page /third', exact: true }).waitFor();
+    assert.equal(await forward.isDisabled(), true, 'New navigation discards forward history');
+    const beforeReload = requests;
+    await reload.click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="Reload"]:enabled'));
+    assert.ok(requests > beforeReload);
+    assert.equal(await address.inputValue(), `${origin}/third`);
+
+    await address.fill(`${origin}/slow`);
+    await go.click();
+    const stop = right.getByRole('button', { name: 'Stop loading', exact: true });
+    await stop.waitFor();
+    assert.equal(await go.isEnabled(), true, 'Loading must not block submitting another address');
+    await stop.click();
+    await reload.waitFor();
+    await address.fill(`${origin}/slow`);
+    await go.click();
+    await stop.waitFor();
+    await address.fill(`${origin}/recovered`);
+    await go.click();
+    await right.getByRole('tab', { name: 'Page /recovered', exact: true }).waitFor();
+    assert.equal(await right.getByRole('alert').count(), 0, 'Cancelled requests must not overwrite the new navigation');
+  } finally {
+    try { await desktop?.close(); }
+    finally {
+      if (site.listening) await new Promise(resolve => site.close(resolve));
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }
+});

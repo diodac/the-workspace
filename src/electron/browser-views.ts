@@ -20,7 +20,7 @@ export function readBrowserRequest(root: string | undefined, scope: unknown, inp
   }
   const { action, bounds, attachment, url } = (input ?? {}) as Record<string, unknown>;
   const key = { root, id, taskId };
-  if (action === 'mount' || action === 'unmount' || action === 'reload' || action === 'stop') return [key, { action }];
+  if (action === 'mount' || action === 'unmount' || action === 'back' || action === 'forward' || action === 'reload' || action === 'cancel' || action === 'stop') return [key, { action }];
   if (action === 'share' && isTerminalKey(attachment)) return [key, { action, attachment }];
   if (action === 'navigate' && typeof url === 'string' && url.length <= 2048) return [key, { action, url }];
   if (action === 'place') {
@@ -154,7 +154,7 @@ export function createBrowserViews({ resolvePi, publish, requestOpen, approveOri
       } finally {
         clearing.delete(root);
         for (const entry of replaced) if (views.get(entry.scope.id) === entry) {
-          publish(entry.owner, { id: entry.scope.id, url: '', title: '', loading: false });
+          publish(entry.owner, { id: entry.scope.id, url: '', title: '', loading: false, canGoBack: false, canGoForward: false });
         }
       }
     },
@@ -176,7 +176,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     session: browserProfile(scope.root), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, disableDialogs: true,
   } });
   const contents = view.webContents;
-  const state: BrowserState = { id: scope.id, url: '', title: '', loading: false };
+  const state: BrowserState = { id: scope.id, url: '', title: '', loading: false, canGoBack: false, canGoForward: false };
   type Grant = { origin: string; attachment: string; channel: string; controller: AbortController };
   let grant: Grant | undefined;
   let busy = false;
@@ -184,7 +184,13 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   let loaded = false;
   let navigation = 0;
   let placed = false;
-  const send = () => { if (!closed) publish({ ...state }); };
+  let loadingTimer: ReturnType<typeof setTimeout> | undefined;
+  const send = () => {
+    if (closed) return;
+    state.canGoBack = contents.navigationHistory.canGoBack();
+    state.canGoForward = contents.navigationHistory.canGoForward();
+    publish({ ...state });
+  };
 
   function share(origin: string, attachment: string, channel: string) {
     const shared: Grant = { origin, attachment, channel, controller: new AbortController() };
@@ -220,8 +226,24 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   contents.on('login', (event) => event.preventDefault());
   contents.on('will-frame-navigate', guardNavigation);
   contents.on('will-redirect', guardNavigation);
-  contents.on('did-start-loading', () => { state.loading = true; state.error = undefined; send(); });
-  contents.on('did-stop-loading', () => { state.loading = false; send(); });
+  function clearLoadingTimer() {
+    clearTimeout(loadingTimer);
+    loadingTimer = undefined;
+  }
+  contents.on('did-start-loading', () => {
+    clearLoadingTimer();
+    state.loading = true;
+    state.error = undefined;
+    loadingTimer = setTimeout(() => {
+      loadingTimer = undefined;
+      contents.stop();
+      state.loading = false;
+      state.error = 'The page took too long to load. Check your connection and try again.';
+      send();
+    }, 30_000);
+    send();
+  });
+  contents.on('did-stop-loading', () => { clearLoadingTimer(); state.loading = false; send(); });
   function updateTitle(title: string) {
     const next = state.url ? title.replace(/\s+/g, ' ').trim().slice(0, 512) : '';
     if (state.title !== next) { state.title = next; send(); }
@@ -262,7 +284,11 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     };
     signal?.addEventListener('abort', abort, { once: true });
     try { await contents.loadURL(url.href); }
-    catch { throw new Error(state.error ?? 'Could not load this page.'); }
+    catch {
+      // A replacement navigation or an explicit cancellation owns the UI now.
+      if (current !== navigation) return;
+      throw new Error(state.error ?? 'Could not load this page.');
+    }
     finally { signal?.removeEventListener('abort', abort); }
   }
 
@@ -335,9 +361,25 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         if (grant && grant.origin !== url.origin) revoke();
         else clearPointer();
         await load(url);
+      } else if (command.action === 'back' || command.action === 'forward') {
+        const history = contents.navigationHistory;
+        const back = command.action === 'back';
+        if (back ? !history.canGoBack() : !history.canGoForward()) return;
+        const target = history.getEntryAtIndex(history.getActiveIndex() + (back ? -1 : 1));
+        if (grant && browserUrl(target?.url)?.origin !== grant.origin) revoke();
+        else clearPointer();
+        navigation++;
+        if (back) history.goBack();
+        else history.goForward();
       } else if (command.action === 'reload') {
         const url = browserUrl(state.url);
         if (url) { navigation++; clearPointer(); contents.reload(); }
+      } else if (command.action === 'cancel') {
+        navigation++;
+        contents.stop();
+        clearLoadingTimer();
+        state.loading = false;
+        send();
       } else if (command.action === 'stop') revoke();
     },
     whenDestroyed() {
@@ -345,6 +387,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     },
     detachPi(attachment: string) { if (grant?.attachment === attachment) revoke(); },
     close() {
+      clearLoadingTimer();
       closed = true;
       revoke();
       if (!owner.isDestroyed()) owner.contentView.removeChildView(view);
