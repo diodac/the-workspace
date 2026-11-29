@@ -47,6 +47,9 @@ const browser = createBrowserViews({
   publish(owner, state) {
     if (window === owner && !owner.isDestroyed()) owner.webContents.send(channels.browserChanged, state);
   },
+  publishFind(owner, event) {
+    if (window === owner && !owner.isDestroyed() && rendererReady) owner.webContents.send(channels.browserFind, event);
+  },
   requestOpen(owner, request) {
     if (window !== owner || owner.isDestroyed() || !rendererReady || activeRoot !== request.root) throw new Error('Workspace is not ready.');
     owner.webContents.send(channels.browserOpenRequest, request);

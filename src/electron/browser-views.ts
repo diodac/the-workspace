@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { WebContentsView, type BrowserWindow } from 'electron';
-import { browserAddress, browserUrl, isLocalBrowserUrl, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserOpenRequest, type BrowserScope, type BrowserState } from '../shared/browser';
+import { browserAddress, browserFindTextLimit, browserUrl, isLocalBrowserUrl, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserFindEvent, type BrowserOpenRequest, type BrowserScope, type BrowserState } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
 import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } from './browser-automation';
 import { createBrowserChannels, type BrowserPiEndpoint } from './browser-bridge';
 import { browserDiagnosticsWindowMs, readBrowserDiagnostics } from './browser-diagnostics';
+import { createBrowserFind } from './browser-find';
 import type { createBrowserHistoryStore } from './browser-history';
 import { browserProfile } from './browser-profile';
 import { createBrowserSessions, type BrowserSessionWork } from './browser-sessions';
@@ -23,10 +24,16 @@ export function readBrowserRequest(root: string | undefined, scope: unknown, inp
   if (!root || requestedRoot !== root || !isTerminalKey(id) || typeof taskId !== 'string' || !taskId || taskId.length > 512) {
     throw new Error('Invalid browser scope.');
   }
-  const { action, bounds, attachment, url } = (input ?? {}) as Record<string, unknown>;
+  const { action, bounds, attachment, url, session, token, text, forward, fromGuest, restorePageFocus } = (input ?? {}) as Record<string, unknown>;
   const key = { root, id, taskId };
   if (action === 'mount' || action === 'unmount' || action === 'back' || action === 'forward' || action === 'reload' || action === 'cancel' || action === 'stop') return [key, { action }];
   if (action === 'share' && isTerminalKey(attachment)) return [key, { action, attachment }];
+  if (isTerminalKey(session)) {
+    if (action === 'find-open' && typeof fromGuest === 'boolean') return [key, { action, session, fromGuest }];
+    if (action === 'find-close' && typeof restorePageFocus === 'boolean') return [key, { action, session, restorePageFocus }];
+    if (action === 'find-query' && isTerminalKey(token) && typeof text === 'string' && text.length <= browserFindTextLimit) return [key, { action, session, token, text }];
+    if (action === 'find-step' && isTerminalKey(token) && typeof forward === 'boolean') return [key, { action, session, token, forward }];
+  }
   if ((action === 'navigate' || action === 'restore') && typeof url === 'string' && url.length <= 2048) return [key, { action, url }];
   if (action === 'place') {
     if (bounds === null) return [key, { action, bounds }];
@@ -38,12 +45,13 @@ export function readBrowserRequest(root: string | undefined, scope: unknown, inp
   throw new Error('Invalid browser command.');
 }
 
-export function createBrowserViews({ resolvePi, watchPiEnd, publish, requestOpen, approveOrigin, history, historyChanged }: {
+export function createBrowserViews({ resolvePi, watchPiEnd, publish, publishFind, requestOpen, approveOrigin, history, historyChanged }: {
   history: ReturnType<typeof createBrowserHistoryStore>;
   historyChanged(root: string): void;
   resolvePi: ResolvePi;
   watchPiEnd(endpoint: BrowserPiEndpoint, ended: () => void): () => void;
   publish(owner: BrowserWindow, state: BrowserState): void;
+  publishFind(owner: BrowserWindow, event: BrowserFindEvent): void;
   requestOpen(owner: BrowserWindow, request: BrowserOpenRequest): void;
   approveOrigin(owner: BrowserWindow, origin: string, signal: AbortSignal): Promise<boolean>;
 }) {
@@ -54,7 +62,7 @@ export function createBrowserViews({ resolvePi, watchPiEnd, publish, requestOpen
   const resolvePath: ResolvePiPath = (scope, attachment) => resolvePi(scope, attachment)?.path;
 
   function makeView(owner: BrowserWindow, scope: BrowserScope) {
-    return createBrowserView(owner, scope, resolvePath, (state) => publish(owner, state), (url) => {
+    return createBrowserView(owner, scope, resolvePath, (state) => publish(owner, state), (event) => publishFind(owner, event), (url) => {
       if (clearing.has(scope.root)) return;
       void history.record(scope.root, url).then((stored) => {
         if (stored) historyChanged(scope.root);
@@ -253,7 +261,7 @@ export function createBrowserViews({ resolvePi, watchPiEnd, publish, requestOpen
 }
 
 function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi: ResolvePiPath,
-  publish: (state: BrowserState) => void, recordVisit: (url: string) => void) {
+  publish: (state: BrowserState) => void, publishFind: (event: BrowserFindEvent) => void, recordVisit: (url: string) => void) {
   const view = new WebContentsView({ webPreferences: {
     session: browserProfile(scope.root), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, disableDialogs: true,
   } });
@@ -281,6 +289,8 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     return commit?.processId === processId && commit.routingId === routingId ? commit : undefined;
   }
   let placed = false;
+  const find = createBrowserFind(owner, contents, scope.id, () => !closed && placed && Boolean(state.url) && !state.loading
+    && !owner.isDestroyed() && !owner.isMinimized() && !contents.isDestroyed() && !contents.isLoadingMainFrame(), publishFind);
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
   const send = () => {
     if (closed) return;
@@ -339,6 +349,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   contents.on('login', (event) => event.preventDefault());
   contents.on('did-start-navigation', ({ isMainFrame, isSameDocument, url }) => {
     if (!isMainFrame) return;
+    find.reset();
     invalidateDocument();
     if (!visit) return;
     if (isSameDocument) {
@@ -365,6 +376,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
       discardVisit();
       contents.stop();
       state.loading = false;
+      find.resume();
       state.error = 'The page took too long to load. Check your connection and try again.';
       send();
     }, 30_000);
@@ -374,6 +386,8 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     clearLoadingTimer();
     if (visit?.started && !contents.isLoadingMainFrame()) discardVisit();
     state.loading = false;
+    // This can end a subframe load without a main-frame navigation or layout change.
+    find.resume();
     send();
   });
   function updateTitle(title: string) {
@@ -386,6 +400,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     if (loaded) updateTitle(contents.getTitle());
   });
   const navigated = (url: string, inPage = false) => {
+    find.reset();
     invalidateDocument();
     const current = browserUrl(url);
     if (!inPage || current?.href !== state.url) state.addressRevision++;
@@ -426,6 +441,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     if (code !== -3) { loaded = false; state.error = `Could not load this page (${description}).`; send(); }
   });
   contents.on('render-process-gone', () => {
+    find.reset();
     discardVisit();
     loaded = false;
     revoke();
@@ -547,7 +563,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     async command(command: BrowserCommand) {
       if (command.action === 'place') {
         const bounds = command.bounds;
-        if (!bounds) { placed = false; view.setVisible(false); void clearPointer(); return; }
+        if (!bounds) { placed = false; find.reset(); view.setVisible(false); void clearPointer(); return; }
         const zoom = owner.webContents.getZoomFactor();
         const [width, height] = owner.getContentSize();
         const x = Math.min(width, Math.round(bounds.x * zoom));
@@ -556,7 +572,9 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         const bottom = Math.min(height, Math.round((bounds.y + bounds.height) * zoom));
         placed = right > x && bottom > y;
         if (placed) view.setBounds({ x, y, width: right - x, height: bottom - y });
+        else find.reset();
         view.setVisible(placed && Boolean(state.url));
+        if (placed) find.resume();
       } else if (command.action === 'navigate' || command.action === 'restore') {
         const url = browserAddress(command.url);
         if (!url) throw new Error('Enter a web address, such as example.com or localhost:3000.');
@@ -582,8 +600,13 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         contents.stop();
         clearLoadingTimer();
         state.loading = false;
+        find.resume();
         send();
-      } else if (command.action === 'stop') revoke();
+      } else if (command.action === 'stop') {
+        revoke();
+      } else if (command.action === 'find-open' || command.action === 'find-close' || command.action === 'find-query' || command.action === 'find-step') {
+        find.command(command);
+      }
     },
     discardVisit,
     whenDestroyed() {
@@ -593,6 +616,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     close() {
       clearLoadingTimer();
       closed = true;
+      find.reset();
       cancelInitialApproval();
       revoke();
       if (!owner.isDestroyed()) owner.contentView.removeChildView(view);

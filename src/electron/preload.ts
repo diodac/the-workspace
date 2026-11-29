@@ -88,6 +88,11 @@ const api: DesktopApi = {
     ipcRenderer.on(channels.browserChanged, changed);
     return () => { ipcRenderer.removeListener(channels.browserChanged, changed); };
   },
+  onBrowserFind: (listener) => {
+    const found = (_event: unknown, message: Parameters<typeof listener>[0]) => listener(message);
+    ipcRenderer.on(channels.browserFind, found);
+    return () => { ipcRenderer.removeListener(channels.browserFind, found); };
+  },
   onBrowserOpenRequest: (listener) => {
     const open = (_event: unknown, request: Parameters<typeof listener>[0]) => listener(request);
     ipcRenderer.on(channels.browserOpenRequest, open);

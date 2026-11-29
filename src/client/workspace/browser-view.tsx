@@ -1,12 +1,13 @@
 import { Button } from '@/ui/shadcn/button';
 import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
-import { ArrowLeft, ArrowRight, ChevronDown, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ChevronDown, RotateCw, Search, X } from 'lucide-react';
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserCommand, BrowserScope, BrowserState } from '../../shared/browser';
 import { ModuleReference } from '../layout/module-reference';
 import { useNativeSurface } from '../ui/use-native-surface';
 import { BrowserHistoryPicker, browserSuggestions, useBrowserHistory } from './browser-history';
+import { findAriaShortcut, findShortcut, useBrowserFind } from './browser-find';
 import { displayError } from './display-error';
 
 export type BrowserPiChoice = { moduleId: string; attachment: string; label: string };
@@ -65,6 +66,9 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
   const sharingDescription = `${sharingWith ? `Shared with ${sharingWith.label}` : 'Shared with Pi'} · access continues in the background. Stop sharing revokes only this card.`;
   const addressField = useRef<HTMLInputElement>(null);
+  const section = useRef<HTMLElement>(null);
+  const canFind = Boolean(state?.url && !state.loading);
+  const find = useBrowserFind({ scope, section, visible, ready: canFind, suggestionsId: listId, closeSuggestions });
 
   useLayoutEffect(() => {
     let mounted = true;
@@ -159,7 +163,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   }
 
   const message = error ?? state?.error;
-  return <section aria-label="Workspace Browser" className="flex min-h-0 min-w-0 flex-1 flex-col">
+  return <section ref={section} aria-label="Workspace Browser" className="flex min-h-0 min-w-0 flex-1 flex-col">
     <form className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border p-2" onSubmit={(event) => {
       event.preventDefault();
       navigate(address);
@@ -232,6 +236,11 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
         }}>
         {state?.loading ? <X aria-hidden="true" /> : <RotateCw aria-hidden="true" />}
       </Button>
+      <Button ref={find.trigger} type="button" variant="compact-outline" size="status" className={toolbarButton}
+        aria-label="Find on page" title={`Find on page (${findShortcut})`} aria-keyshortcuts={findAriaShortcut}
+        aria-expanded={find.open} aria-controls={find.open ? find.id : undefined} disabled={!canFind} onClick={() => find.openFromToolbar()}>
+        <Search aria-hidden="true" />
+      </Button>
       <BrowserHistoryPicker root={root} open={visible && historyOpen} onOpenChange={setHistoryOpen} snapshot={history} onNavigate={navigate} buttonClass={toolbarButton} />
       {state?.sharedAttachment
         ? <ModuleReference moduleId={sharingWith?.moduleId}>
@@ -242,6 +251,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
         : <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
           title={shareDescription} aria-description={shareDescription} onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</Button>}
     </form>
+    {find.bar}
     {message && <p role="alert" className="px-2 py-1 text-xs text-destructive">{message}</p>}
     <div ref={surface} className="min-h-0 min-w-0 flex-1" data-browser-surface>
       {!state?.url && <p className="p-3 text-sm text-muted-foreground">{state?.loading ? 'Loading…' : 'Enter a web address to preview a page here.'}</p>}

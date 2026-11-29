@@ -7,7 +7,7 @@ import type { McpApp } from './mcp-app';
 import type { PiHistory, PiHistoryRef } from './pi-history';
 import type { ChangedRepo, PatchRequest } from './git-changes';
 import type { PiAlertNavigation, PiAlertsSnapshot, PiAlertsUpdate } from './pi-alerts';
-import type { BrowserCommand, BrowserOpenRequest, BrowserScope, BrowserState, BrowserVisit } from './browser';
+import type { BrowserCommand, BrowserFindEvent, BrowserOpenRequest, BrowserScope, BrowserState, BrowserVisit } from './browser';
 import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxNowChange, InboxRef, InboxSnapshot } from './inbox';
 
 export type BackendStatus = { state: 'ready' };
@@ -121,6 +121,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   clearBrowserHistory(root: string): Promise<void>;
   onBrowserHistoryChanged(listener: (root: string) => void): () => void;
   onBrowserChanged(listener: (state: BrowserState) => void): () => void;
+  onBrowserFind(listener: (event: BrowserFindEvent) => void): () => void;
   onBrowserOpenRequest(listener: (request: BrowserOpenRequest) => void): () => void;
   previewPiResponse(attachment: string, href: string): Promise<string>;
   getPiViewState(attachment: string): Promise<{ apps: McpApp[]; sessionId: string | null; historySessionId: string | null }>;
@@ -209,6 +210,7 @@ export const channels = {
   clearBrowserHistory: 'browser:clear-history',
   browserHistoryChanged: 'browser:history-changed',
   browserChanged: 'browser:changed',
+  browserFind: 'browser:find',
   browserOpenRequest: 'browser:open-request',
   attachTerminal: 'terminal:attach',
   readTerminal: 'terminal:read',

@@ -5,7 +5,19 @@ export type BrowserScope = { root: string; taskId: string; id: string };
 export type BrowserOpenRequest = BrowserScope & { attachments: string[] };
 export type BrowserVisit = { origin: string; visitedAt: number };
 export type BrowserState = { id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; sharedAttachment?: string; error?: string };
-export type BrowserCommand =
+export const browserFindTextLimit = 256;
+export type BrowserFindCommand = { session: string } & (
+  | { action: 'find-open'; fromGuest: boolean }
+  | { action: 'find-query'; token: string; text: string }
+  | { action: 'find-step'; token: string; forward: boolean }
+  | { action: 'find-close'; restorePageFocus: boolean }
+);
+export type BrowserFindEvent = { id: string } & (
+  | { kind: 'shortcut' }
+  | { kind: 'reset'; session: string }
+  | { kind: 'result'; session: string; token: string; matches: number; active: number }
+);
+export type BrowserCommand = BrowserFindCommand
   | { action: 'mount' | 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
   | { action: 'place'; bounds: BrowserBounds | null }
   | { action: 'navigate' | 'restore'; url: string }

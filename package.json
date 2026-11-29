@@ -10,7 +10,7 @@
     "dev": "electron-vite dev",
     "start": "electron .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/backend/*.test.ts",
+    "test": "tsx --test src/backend/*.test.ts src/electron/browser-find.test.ts",
     "workspace:init": "node tools/init-workspace.mjs",
     "workspace:pack": "node tools/pack-workspace.mjs",
     "pi:install": "node tools/install-pi.mjs",

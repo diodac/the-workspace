@@ -129,6 +129,12 @@ History records only the final HTTP(S) origin (scheme, host and port) and time a
 
 If a running Pi already has `workspace_browser`, use `/reload` to pick up the updated tool description. If the process predates Browser support, open a new Pi terminal.
 
+### Find text on a page
+
+Press **⌘F** on macOS or **Ctrl+F** on other supported desktop platforms when a Browser card, its selected tab, or its page has keyboard focus. You can also click **Find on page** in that card’s toolbar. Search is case-insensitive. The bar shows the current match and total; use the arrow buttons or **Enter** / **Shift+Enter** in the search field to move between matches.
+
+**Escape** or **Close find** clears the highlights. Navigating or hiding the page (for example by switching tabs or opening the history panel) also clears the search. Find does not change the address or Browser history. The query stays local to Workspace and Chromium: it is not saved, sent to the site, or exposed to Pi. It does not change which cards are shared.
+
 ## MCP Apps in the Workspace
 
 When a tool opens an MCP App, Workspace adds an **MCP Apps** module for that Pi terminal. In a two-column layout, a terminal on the left opens the module in the existing right zone without moving keyboard focus. Later calls add views to the same list, even when they call the same tool. Switch between views without resetting them, or close them individually. Closing the module closes all its views. Views belong to the live Pi process, not the saved layout or chat history.
