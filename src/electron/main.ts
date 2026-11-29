@@ -37,6 +37,7 @@ let rendererReady = false;
 let settingsRequested = false;
 const browser = createBrowserViews({
   resolvePi: ({ root, taskId }, attachment) => server.terminal.browserChannelForAttachment(root, taskId, attachment),
+  watchPiEnd: (endpoint, ended) => server.terminal.watchBrowserTerminalEnd(endpoint, ended),
   publish(owner, state) {
     if (window === owner && !owner.isDestroyed()) owner.webContents.send(channels.browserChanged, state);
   },
@@ -111,7 +112,7 @@ const historyExports = new Set<string>();
 
 function resetWindowViews(): void {
   terminalGeneration++;
-  browser.closeAll();
+  browser.resetViews();
   server.terminal.detachAll();
 }
 
@@ -173,6 +174,7 @@ async function openWindow(): Promise<void> {
   next.on('closed', () => {
     if (window !== next) return;
     resetWindowViews();
+    browser.forgetOwner(next);
     window = null;
     rendererReady = false;
     updateApplicationMenu();
@@ -739,6 +741,7 @@ app.whenReady().then(async () => {
     }
     historyExports.clear();
     resetWindowViews();
+    browser.dispose();
     server.deactivateWorkspace();
   });
   app.on('activate', () => {

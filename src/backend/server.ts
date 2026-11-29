@@ -349,6 +349,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     terminal: {
       livePiReference: terminal.livePiReference,
       browserChannelForAttachment: terminal.browserChannelForAttachment,
+      watchBrowserTerminalEnd: terminal.watchBrowserTerminalEnd,
       read: terminal.read,
       write: terminal.write,
       resize: terminal.resize,

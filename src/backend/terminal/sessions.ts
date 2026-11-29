@@ -716,7 +716,16 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     },
     browserChannelForAttachment(root: string, taskId: string, id: string) {
       const active = views.get(id);
-      if (active?.supportsBrowser && active.root === root && active.context.kind === 'task' && active.context.id === taskId) return active.piChannel;
+      if (active?.supportsBrowser && active.piChannel && active.root === root && active.context.kind === 'task' && active.context.id === taskId) {
+        return { path: active.piChannel, coreId: active.coreId, address: active.address };
+      }
+    },
+    watchBrowserTerminalEnd({ coreId, address }: { coreId: string; address: string }, ended: () => void) {
+      // Independent of workspace activity observation, which stops when the
+      // workspace changes. A disconnected/unreachable core is not an exit.
+      return provider.watchAgent(coreId, address, (activity, _live, available) => {
+        if (available !== false && activity.state === 'exited') ended();
+      }, () => {});
     },
     piChannelForAttachment(id: string): string {
       const { piChannel } = view(id);
