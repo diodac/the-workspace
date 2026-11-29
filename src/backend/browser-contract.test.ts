@@ -61,6 +61,19 @@ test('Browser lists grants without a target and preserves an explicit card ID on
   }
 });
 
+test('Browser diagnostics accepts only an explicit card ID and no protocol, page, or timing parameters', () => {
+  const cardId = '01234567-0123-4567-8901-012345678901';
+  const action = { action: 'diagnostics', cardId };
+  assert.deepEqual(readBrowserToolAction(action), action);
+  for (const invalid of [undefined, null, 123, 'current', '', `${cardId}\n`, [cardId]]) {
+    assert.throws(() => readBrowserToolAction({ ...action, cardId: invalid }), /explicit cardId/);
+  }
+  for (const extra of [{ url: 'http://127.0.0.1' }, { code: 'document.cookie' }, { method: 'Network.getResponseBody' },
+    { timeoutMs: 10 }, { include: ['headers'] }, { ref: `${cardId}:1` }]) {
+    assert.throws(() => readBrowserToolAction({ ...action, ...extra }), /no other parameters/);
+  }
+});
+
 test('Browser scroll uses one bounded axis and an optional snapshot ref', () => {
   const ref = '01234567-0123-4567-8901-012345678901:101';
   const scroll = { action: 'scroll', direction: 'down' };

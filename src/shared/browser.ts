@@ -32,6 +32,7 @@ export type BrowserCardAction =
   | { action: 'snapshot'; scope?: BrowserSnapshotScope }
   | { action: 'wait'; until: BrowserWaitCondition; scope?: BrowserSnapshotScope; timeoutMs: number }
   | { action: 'screenshot' }
+  | { action: 'diagnostics' }
   | { action: 'open'; url: string }
   | { action: 'click'; ref: string }
   | { action: 'click-point'; screenshotId: string; x: number; y: number }
@@ -40,7 +41,8 @@ export type BrowserCardAction =
   | { action: 'scroll'; ref?: string; direction: BrowserScrollDirection; pixels: number }
   | { action: 'hover'; ref: string }
   | { action: 'select'; ref: string; value: string };
-export type BrowserToolAction = { action: 'list' } | (BrowserCardAction & { cardId?: string });
+export type BrowserToolAction = { action: 'list' } | { action: 'diagnostics'; cardId: string }
+  | (Exclude<BrowserCardAction, { action: 'diagnostics' }> & { cardId?: string });
 export type BrowserToolReply = { text: string } | { image: string; screenshotId: string; width: number; height: number };
 
 export function browserUrl(value: unknown): URL | undefined {
@@ -94,12 +96,16 @@ export function readBrowserToolAction(value: unknown): BrowserToolAction {
     if (cardId !== undefined || !only(input, ['action'])) throw new Error('Browser list does not take parameters.');
     return { action: 'list' };
   }
+  if (input.action === 'diagnostics') {
+    if (!isUuid(cardId) || !only(input, ['action'])) throw new Error('Browser diagnostics requires an explicit cardId from list and no other parameters.');
+    return { action: 'diagnostics', cardId };
+  }
   if (cardId === undefined) return readBrowserCardAction(input);
   if (!isUuid(cardId)) throw new Error('Invalid Browser cardId. Use an ID returned by list.');
   return { ...readBrowserCardAction(input), cardId };
 }
 
-function readBrowserCardAction(input: Record<string, unknown>): BrowserCardAction {
+function readBrowserCardAction(input: Record<string, unknown>): Exclude<BrowserCardAction, { action: 'diagnostics' }> {
   const { action, url, ref, text, key, screenshotId, x, y, scope, until, timeoutMs = browserWaitDefault } = input;
   if (action === 'snapshot' || action === 'wait') {
     const scoped = scope === undefined ? {} : { scope: readScope(scope) };

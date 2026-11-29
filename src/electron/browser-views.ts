@@ -4,6 +4,7 @@ import { browserAddress, browserUrl, isLocalBrowserUrl, type BrowserBounds, type
 import { isTerminalKey } from '../shared/desktop-api';
 import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } from './browser-automation';
 import { createBrowserChannels, type BrowserPiEndpoint } from './browser-bridge';
+import { browserDiagnosticsWindowMs, readBrowserDiagnostics } from './browser-diagnostics';
 import { browserProfile } from './browser-profile';
 import { createBrowserSessions, type BrowserSessionWork } from './browser-sessions';
 
@@ -244,6 +245,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   };
   let grant: Grant | undefined;
   let busy = false;
+  let nextDiagnostics = 0;
   let closed = false;
   let loaded = false;
   let navigation = 0;
@@ -430,6 +432,16 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
       if (busy) throw new Error('A browser action is already in progress. Try again after it finishes.');
       const check = () => checkAccess(shared, signal, true);
       check();
+      if (action.action === 'diagnostics') {
+        const url = browserUrl(contents.getURL());
+        if (!url || !isLocalBrowserUrl(url)) throw new Error('Browser diagnostics is only available on shared loopback pages.');
+        const now = performance.now();
+        if (now < nextDiagnostics) throw new Error('Try Browser diagnostics again in a moment.');
+        nextDiagnostics = now + browserDiagnosticsWindowMs;
+        busy = true;
+        try { return await readBrowserDiagnostics(contents, shared.origin, check, signal); }
+        finally { busy = false; }
+      }
       const automation = shared.automation?.session === work.session ? shared.automation
         : (shared.automation = { session: work.session, pointer: false });
       const points = action.action === 'click' || action.action === 'click-point' || action.action === 'fill' || action.action === 'hover';

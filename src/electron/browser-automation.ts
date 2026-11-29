@@ -679,7 +679,7 @@ async function waitForBrowser(action: WaitAction, probe: (command: Omit<WaitActi
   }
 }
 
-export async function automateBrowser(contents: WebContents, origin: string, action: Exclude<BrowserCardAction, { action: 'open' }>,
+export async function automateBrowser(contents: WebContents, origin: string, action: Exclude<BrowserCardAction, { action: 'open' | 'diagnostics' }>,
   state: BrowserAutomationState, check: () => void, signal: AbortSignal, rejectEarly: (reason: unknown) => void): Promise<BrowserToolReply> {
   async function run<T>(command: DomAction, modalScope?: ModalScope, verify = check): Promise<T> {
     verify();

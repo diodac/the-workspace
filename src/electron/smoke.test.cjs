@@ -15,6 +15,7 @@ const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
 const { actionsPage, actionFramePage, modalFramePage, checkBrowserActions } = require('./fixtures/browser-actions.cjs');
 const { checkBrowserCards } = require('./fixtures/browser-cards.cjs');
 const { checkBrowserSessionDrain } = require('./fixtures/browser-session-drain.cjs');
+const { diagnosticsSite, checkBrowserDiagnostics } = require('./fixtures/browser-diagnostics.cjs');
 
 const appDir = path.resolve(__dirname, '../..');
 const exec = promisify(execFile);
@@ -2812,7 +2813,9 @@ test('Workspace Browser isolates multiple manually shared cards across grants an
 
 test('Workspace Browser drains submitted work before admitting a different Pi conversation', { timeout: 55_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkSessionDrain: true }));
 
-async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false } = {}) {
+test('Workspace Browser reports bounded loopback diagnostics through Pi', { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkDiagnostics: true }));
+
+async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -2845,7 +2848,9 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
   const external = 'https://preview.example.test';
   const visited = [];
   let finishSlowPage;
+  const diagnosticSite = checkDiagnostics ? diagnosticsSite() : undefined;
   const site = createHttpServer((request, response) => {
+    if (diagnosticSite?.route(request, response, site.address().port)) return;
     visited.push(request.url);
     const inputRoute = inputRoutes?.get(request.url);
     if (inputRoute) { response.writeHead(200, { 'content-type': inputRoute.mime }).end(inputRoute.body); return; }
@@ -2884,10 +2889,10 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
       export default function(pi) {
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-        if (${checkCards}) pi.on('session_start', () => writeFileSync(join(${JSON.stringify(scratch)}, 'browser-session-started'), ''));
+        if (${checkCards || checkDiagnostics}) pi.on('session_start', () => writeFileSync(join(${JSON.stringify(scratch)}, 'browser-session-started'), ''));
         if (${checkSessionDrain}) pi.on('session_start', () => writeFileSync(join(${JSON.stringify(scratch)}, 'browser-fixture-preview'), process.env.WORKSPACE_PI_PREVIEW_SOCKET));
         pi.on('agent_settled', ({ aborted }) => {
-          if (${checkForms} && aborted) writeFileSync(join(${JSON.stringify(scratch)}, 'wait-cancelled'), '');
+          if (${checkForms || checkDiagnostics} && aborted) writeFileSync(join(${JSON.stringify(scratch)}, 'browser-turn-cancelled'), '');
         });
         pi.on('tool_result', (event) => {
           if (event.toolName === 'workspace_browser') writeFileSync(join(${JSON.stringify(scratch)}, event.toolCallId + '.json'), JSON.stringify(event));
@@ -2970,7 +2975,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain) {
+    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -2986,22 +2991,24 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     }
-    async function tool(args, inputPage = page, zone = terminal, whileRunning) {
+    async function tool(args, inputPage = page, zone = terminal, whileRunning, isRunning) {
       const id = `fixture-${++serial}`;
       const activePanel = zone.getByRole('tabpanel');
       const terminalInput = activePanel.locator('[data-terminal-input]');
       const resultPath = path.join(scratch, `${id}.json`);
-      const previousProbes = whileRunning ? await probes() : undefined;
+      const cancelledPath = path.join(scratch, 'browser-turn-cancelled');
+      const previousProbes = whileRunning && !isRunning ? await probes() : undefined;
+      if (whileRunning) await rm(cancelledPath, { force: true });
       let cancelled = false;
       await terminalInput.focus();
       await inputPage.keyboard.insertText(JSON.stringify({ id, ...args }));
       await terminalInput.press('Enter');
       if (whileRunning) {
-        await until(async () => (await probes()) > previousProbes, 'Browser wait must run at least one unmet probe');
+        await until(isRunning ?? (async () => (await probes()) > previousProbes), 'Browser action must reach its active observation');
         await whileRunning(async () => { cancelled = true; await terminalInput.press('Escape'); });
       }
       if (cancelled) {
-        await until(() => readFile(path.join(scratch, 'wait-cancelled')).then(() => true, () => false), 'Pi must settle the cancelled turn');
+        await until(() => readFile(cancelledPath).then(() => true, () => false), 'Pi must settle the cancelled turn');
       } else {
         const rows = activePanel.locator('.xterm-rows');
         try { await rows.getByText(`Browser fixture done ${id}`, { exact: true }).waitFor(); }
@@ -3032,18 +3039,24 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       await checkBrowserSessionDrain({ desktop, endpoint, firstUrl, secondUrl, until });
       return;
     }
+    async function changeConversation() {
+      const started = path.join(scratch, 'browser-session-started');
+      await rm(started, { force: true });
+      const input = terminal.locator('[data-terminal-input]:visible');
+      await input.focus();
+      await page.keyboard.insertText('/new');
+      await input.press('Enter');
+      await until(() => readFile(started).then(() => true, () => false), 'Pi must start its new conversation');
+    }
+    if (checkDiagnostics) {
+      await checkBrowserDiagnostics({ desktop, page, right, origin, external, site: diagnosticSite, until, changeConversation,
+        tool: (args, whileRunning, isRunning) => tool(args, page, terminal, whileRunning, isRunning),
+      });
+      return;
+    }
     if (checkCards) {
-      const oldCardId = await checkBrowserCards({ page, right, terminal, desktop, origin, visited,
+      const oldCardId = await checkBrowserCards({ page, right, terminal, desktop, origin, visited, changeConversation,
         tool: (args, whileRunning) => tool(args, page, terminal, whileRunning),
-        async changeConversation() {
-          const started = path.join(scratch, 'browser-session-started');
-          await rm(started, { force: true });
-          const input = terminal.locator('[data-terminal-input]:visible');
-          await input.focus();
-          await page.keyboard.insertText('/new');
-          await input.press('Enter');
-          await until(() => readFile(started).then(() => true, () => false), 'Pi must start its new conversation');
-        },
       });
       await desktop.close();
       desktop = await launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
