@@ -11,8 +11,8 @@ const packages = [
   'npm:@juicesharp/rpiv-ask-user-question@2.16.0',
   'npm:@juicesharp/rpiv-todo@2.16.0',
   'npm:pi-image-paste@1.0.0',
+  'git:github.com/diodac/pi-mcp-adapter@workspace/mcp-apps',
 ];
-const mcpAdapter = 'npm:pi-mcp-adapter@7.0.1';
 
 async function findPi() {
   const override = process.env.WORKSPACE_PI_BIN;
@@ -34,8 +34,11 @@ function agentDirectory() {
 
 function packageName(source) {
   if (source.startsWith('npm:')) return /^npm:((?:@[^/]+\/)?[^@]+)(?:@.+)?$/.exec(source)?.[1];
-  // Recognize a local checkout or Git URL of the same package without migrating it.
-  return source.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1)?.replace(/(?:\.git)?[@#].*$|\.git$/g, '');
+  // Strip the Git ref before taking the basename: a branch name may contain slashes.
+  const isGit = /^(?:git:|https?:\/\/|ssh:\/\/|git@)/.test(source);
+  const path = isGit ? source.replace(/^git:/, '')
+    .replace(/^(?:\w+:\/\/[^/]+\/|[^/@]+@[^/:]+:)/, '').split(/[@#]/, 1)[0] : source;
+  return path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1)?.replace(/\.git$/, '');
 }
 
 async function configuredPackages(agentDir) {
@@ -68,6 +71,7 @@ async function installQuote(agentDir) {
 }
 
 async function install({ 'quote-only': quoteOnly, 'with-mcp-adapter': withMcpAdapter }) {
+  // The old --with-mcp-adapter flag remains valid; the fork is now included by default.
   if (quoteOnly && withMcpAdapter) throw new Error('Choose either --quote-only or --with-mcp-adapter.');
   const pi = await findPi();
   const agentDir = agentDirectory();
@@ -79,7 +83,7 @@ async function install({ 'quote-only': quoteOnly, 'with-mcp-adapter': withMcpAda
     throw new Error('Pi 1.6.1 or newer is required.');
   }
 
-  const selected = quoteOnly ? [] : withMcpAdapter ? [...packages, mcpAdapter] : packages;
+  const selected = quoteOnly ? [] : packages;
   const configured = selected.length ? await configuredPackages(agentDir) : new Set();
   await installQuote(agentDir);
   for (const source of selected) {
@@ -98,7 +102,7 @@ try {
     help: { type: 'boolean', short: 'h' }, 'quote-only': { type: 'boolean' }, 'with-mcp-adapter': { type: 'boolean' },
   } });
   if (values.help) {
-    console.log('Usage: install-workspace-pi [--quote-only | --with-mcp-adapter]\nInstall the optional global Pi extensions. The MCP adapter is opt-in.');
+    console.log('Usage: install-workspace-pi [--quote-only]\nInstall the global Pi extensions, including the Workspace MCP adapter fork.');
   } else await install(values);
 } catch (error) {
   console.error(`Pi extension setup: ${error.message}`);

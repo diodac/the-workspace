@@ -2,7 +2,7 @@
 
 Install Pi separately to open Pi terminals. See the [README](../README.md#set-up-on-macos) for desktop requirements.
 
-## Install optional Pi extensions
+## Install Pi extensions
 
 With Pi 1.6.1 or newer and the Node version from the [setup guide](../README.md#set-up-on-macos), run this from any directory, even after creating a workspace or starting the app:
 
@@ -10,9 +10,9 @@ With Pi 1.6.1 or newer and the Node version from the [setup guide](../README.md#
 npx --yes --package='<installer .tgz URL or local path>' install-workspace-pi
 ```
 
-Use the same `.tgz` as for [creating a workspace without a clone](../README.md#create-a-workspace-without-cloning-the-app). From a checkout, run `npm run pi:install` instead. The installer adds `quote-selection` (use `/quote-demo` to try it), `pi-web-access`, `rpiv-ask-user-question`, `rpiv-todo`, and `pi-image-paste` to your personal Pi installation. Use `--quote-only` to install just `quote-selection`. A file you already have at `extensions/quote-selection.ts` and package declarations you already use are kept. Run `/reload` in Pi or start a new session when installation finishes.
+Use the same `.tgz` as for [creating a workspace without a clone](../README.md#create-a-workspace-without-cloning-the-app). From a checkout, run `npm run pi:install` instead. The installer adds `quote-selection` (use `/quote-demo` to try it), `pi-web-access`, `rpiv-ask-user-question`, `rpiv-todo`, `pi-image-paste`, and The Workspace fork of `pi-mcp-adapter` to your personal Pi installation. Use `--quote-only` to install just `quote-selection`. A file you already have at `extensions/quote-selection.ts` and package declarations you already use are kept. Run `/reload` in Pi or start a new session when installation finishes.
 
-Use `--with-mcp-adapter` if you also want the public `pi-mcp-adapter`. The installer does not replace an existing adapter checkout, change Pi’s built-in MCP settings, or add servers or credentials. Pi can skip built-in MCP when it sees the adapter’s `/mcp` command. If you want to make the switch explicit, disable built-in MCP in `pi config`. Embedding interactive MCP Apps still needs a compatible adapter build (see [MCP Apps](#mcp-apps-in-the-workspace)). The Workspace’s own extensions load automatically; extensions managed by other apps, including legacy Herdr add-ons, are not installed here.
+[The Workspace fork of `pi-mcp-adapter`](https://github.com/diodac/pi-mcp-adapter/tree/workspace/mcp-apps) enables [embedded MCP Apps](#mcp-apps-in-the-workspace). If another adapter is already configured, the installer keeps it. To switch, run `pi list`, remove the old adapter with `pi remove <source>`, and rerun the installer. The installer does not change Pi’s built-in MCP settings or add servers or credentials. Pi can skip built-in MCP when it sees the adapter’s `/mcp` command; use `pi config` to make the switch explicit. The Workspace’s own extensions load automatically. Extensions managed by other apps, including legacy Herdr add-ons, are not installed here.
 
 ## Terminal setup
 
@@ -98,7 +98,7 @@ The toolbar shows whether the app is loading, waiting for a tool result, or has 
 
 MCP Apps run in the adapter's sandbox; a view that requests tool access asks for consent inside the module. Sign-in and OAuth are unchanged.
 
-Embedding requires a compatible `pi-mcp-adapter` build that supports the Workspace MCP viewer extension. It is not bundled with the app. If you have a compatible checkout, install its dependencies there and use its own absolute path in Pi's `packages` settings in place of `npm:pi-mcp-adapter`. Leave other package entries untouched. The standard viewer can still be used without this integration.
+The adapter that supports embedding is not bundled with the app. Use the [Pi extension installer](#install-pi-extensions), or install the fork directly with `pi install git:github.com/diodac/pi-mcp-adapter@workspace/mcp-apps`. Use only one adapter installation at a time. Outside The Workspace, the fork still uses the standard viewer.
 
 Reload Pi (`/reload`) after launching the updated Workspace build. Leave `openUi` enabled for each server whose views you want to use. To revert, restore the npm package entry in place of the local path.
 

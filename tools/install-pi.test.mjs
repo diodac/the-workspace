@@ -7,12 +7,14 @@ import { test } from 'node:test';
 
 const script = join(import.meta.dirname, 'install-pi.mjs');
 const quote = await readFile(join(import.meta.dirname, 'pi-extensions/quote-selection.ts'), 'utf8');
+const fork = 'git:github.com/diodac/pi-mcp-adapter@workspace/mcp-apps';
 const publicPackages = [
   'npm:pi-web-access@0.48.0',
   'npm:@juicesharp/rpiv-ask-user-question@2.16.0',
   'npm:@juicesharp/rpiv-todo@2.16.0',
   'npm:pi-image-paste@1.0.0',
 ];
+const defaultPackages = [...publicPackages, fork];
 
 async function fixture(t, version = '1.6.1') {
   const root = await mkdtemp(join(tmpdir(), 'workspace-install-pi-'));
@@ -35,14 +37,14 @@ printf '%s\\n' "$2" >> "$WORKSPACE_TEST_PI_LOG"
   return { root, agent, extension: join(agent, 'extensions/quote-selection.ts'), run, installs };
 }
 
-test('installs the quote and pinned packages globally without changing the workspace', async t => {
+test('installs the quote, npm packages and Workspace adapter fork by default', async t => {
   const f = await fixture(t);
   const projectSettings = '{"packages":["./local-tools"]}\n';
   await mkdir(join(f.root, '.pi'));
   await writeFile(join(f.root, '.pi/settings.json'), projectSettings);
   const result = f.run();
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(await f.installs(), publicPackages);
+  assert.deepEqual(await f.installs(), defaultPackages);
   assert.equal(await readFile(f.extension, 'utf8'), quote);
   assert.equal(await readFile(join(f.root, '.pi/settings.json'), 'utf8'), projectSettings);
 });
@@ -57,11 +59,28 @@ test('supports installing only the quote extension and is safe to repeat', async
   assert.deepEqual(await f.installs(), []);
 });
 
-test('the optional MCP adapter is installed from npm for a new Pi profile', async t => {
+test('the previous --with-mcp-adapter flag still installs the default set', async t => {
   const f = await fixture(t);
   const result = f.run('--with-mcp-adapter');
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(await f.installs(), [...publicPackages, 'npm:pi-mcp-adapter@7.0.1']);
+  assert.deepEqual(await f.installs(), defaultPackages);
+});
+
+test('keeps configured npm and Git adapters, including Git refs with slashes', async t => {
+  const sources = ['npm:pi-mcp-adapter@7.0.1', fork, 'git:git@github.com:diodac/pi-mcp-adapter.git@workspace/mcp-apps'];
+  for (const source of sources) {
+    await t.test(source, async t => {
+      const f = await fixture(t);
+      await mkdir(f.agent, { recursive: true });
+      const settings = JSON.stringify({ packages: [...publicPackages, { source, extensions: [] }] });
+      await writeFile(join(f.agent, 'settings.json'), settings);
+      const result = f.run();
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Kept the configured pi-mcp-adapter package/);
+      assert.deepEqual(await f.installs(), []);
+      assert.equal(await readFile(join(f.agent, 'settings.json'), 'utf8'), settings);
+    });
+  }
 });
 
 test('keeps a customized quote, package filters, and an existing local MCP adapter', async t => {
@@ -72,7 +91,7 @@ test('keeps a customized quote, package filters, and an existing local MCP adapt
   ] });
   await writeFile(join(f.agent, 'settings.json'), settings);
   await writeFile(f.extension, '// custom quote extension\n');
-  const result = f.run('--with-mcp-adapter');
+  const result = f.run();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Kept the existing file/);
   assert.match(result.stdout, /Kept the configured pi-mcp-adapter package/);
