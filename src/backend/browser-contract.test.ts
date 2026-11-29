@@ -28,6 +28,14 @@ test('Browser tool commands restrict operations and bound inputs', () => {
   assert.deepEqual(readBrowserToolAction({ action: 'fill', ref, text: 'example' }), { action: 'fill', ref, text: 'example' });
   assert.throws(() => readBrowserToolAction({ action: 'fill', ref, text: 'x'.repeat(4097) }));
   assert.throws(() => readBrowserToolAction({ action: 'click', ref: 'button' }));
+  assert.deepEqual(readBrowserToolAction({ action: 'press', ref, key: 'ArrowDown' }), { action: 'press', ref, key: 'ArrowDown' });
+  assert.throws(() => readBrowserToolAction({ action: 'press', key: 'Enter' }));
+  for (const key of ['Ctrl+L', 'a', 'F12', ['Enter']]) assert.throws(() => readBrowserToolAction({ action: 'press', ref, key }));
+  const screenshotId = ref.split(':')[0];
+  const clickPoint = { action: 'click-point', screenshotId, x: 0, y: 1199 };
+  assert.deepEqual(readBrowserToolAction(clickPoint), clickPoint);
+  for (const x of [-1, 1200, 2.5, '10', NaN, Infinity]) assert.throws(() => readBrowserToolAction({ ...clickPoint, x }));
+  assert.throws(() => readBrowserToolAction({ ...clickPoint, screenshotId: ref }));
   assert.throws(() => readBrowserToolAction({ action: 'evaluate', code: 'return document.title' }));
   assert.throws(() => readBrowserToolAction({ action: 'open', url: 'file:///tmp/private' }));
   assert.throws(() => readBrowserToolAction({ action: 'open', url: 'google.pl' }));

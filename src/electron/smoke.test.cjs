@@ -9,6 +9,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const electron = require('electron');
 const { _electron } = require('playwright');
+const { browserInputRoutes, checkBrowserInputs } = require('./fixtures/browser-input.cjs');
 
 const appDir = path.resolve(__dirname, '../..');
 const exec = promisify(execFile);
@@ -2794,7 +2795,11 @@ test('Pi alerts return to the source and Pi can add a follow-up to the Inbox', {
   }
 });
 
-test('Workspace Browser opens beside Pi and keeps manual and agent access separate', { timeout: 45_000, skip: !hcBinary || !piBinary }, async () => {
+test('Workspace Browser opens beside Pi and keeps manual and agent access separate', { timeout: 45_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture());
+
+test('Workspace Browser selects custom options and accepts keyboard and screenshot input', { timeout: 45_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkInputs: true }));
+
+async function runBrowserFixture({ checkInputs = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -2809,11 +2814,14 @@ test('Workspace Browser opens beside Pi and keeps manual and agent access separa
     <h1>Native Browser Page</h1><label>Name <input id="name"></label>
     <input type="password" aria-label="Private password"><button onclick="document.querySelector('output').textContent = document.querySelector('#name').value">Apply name</button>
     <output></output>`;
+  const inputRoutes = checkInputs ? await browserInputRoutes() : undefined;
   const external = 'https://preview.example.test';
   const visited = [];
   let finishSlowPage;
   const site = createHttpServer((request, response) => {
     visited.push(request.url);
+    const inputRoute = inputRoutes?.get(request.url);
+    if (inputRoute) { response.writeHead(200, { 'content-type': inputRoute.mime }).end(inputRoute.body); return; }
     if (request.url === '/slow-page') {
       finishSlowPage = () => response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
       return;
@@ -2917,8 +2925,10 @@ test('Workspace Browser opens beside Pi and keeps manual and agent access separa
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    await address.fill(`${new URL(external).host}/manual`);
-    await address.press('Enter');
+    if (!checkInputs) {
+      await address.fill(`${new URL(external).host}/manual`);
+      await address.press('Enter');
+    }
     const share = browser.getByRole('button', { name: 'Share with Pi' });
     const stop = browser.getByRole('button', { name: 'Stop sharing' });
     await terminal.locator('.xterm-rows').getByText('offline-test', { exact: false }).waitFor();
@@ -2941,6 +2951,14 @@ test('Workspace Browser opens beside Pi and keeps manual and agent access separa
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
+    if (checkInputs) {
+      await share.click();
+      await stop.waitFor();
+      const { id } = await readGuest();
+      const evaluateGuest = (script) => desktop.evaluate(({ webContents }, { id, script }) => webContents.fromId(id).executeJavaScript(script), { id, script });
+      await checkBrowserInputs({ origin, tool, evaluateGuest });
+      return;
+    }
     assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Manual browsing is private by default');
     const manual = await readGuest();
     assert.equal(manual.url, `${external}/manual`);
@@ -3247,7 +3265,7 @@ test('Workspace Browser opens beside Pi and keeps manual and agent access separa
       finally { await rm(scratch, { recursive: true, force: true }); }
     }
   }
-});
+}
 
 test('the Pi history module opens before and after compaction, quotes into Pi and can export HTML', { timeout: 45_000, skip: !hcBinary || !piBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-pi-history-'));

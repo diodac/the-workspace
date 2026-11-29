@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { WebContentsView, type BrowserWindow } from 'electron';
 import { browserAddress, browserUrl, isLocalBrowserUrl, type BrowserBounds, type BrowserCommand, type BrowserOpenRequest, type BrowserScope, type BrowserState, type BrowserToolAction } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
-import { automateBrowser, clearBrowserPointer } from './browser-automation';
+import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } from './browser-automation';
 import { createBrowserChannels } from './browser-bridge';
 import { browserProfile } from './browser-profile';
 
@@ -177,7 +177,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   } });
   const contents = view.webContents;
   const state: BrowserState = { id: scope.id, url: '', title: '', loading: false, canGoBack: false, canGoForward: false };
-  type Grant = { origin: string; attachment: string; channel: string; controller: AbortController };
+  type Grant = { origin: string; attachment: string; channel: string; controller: AbortController; automation: BrowserAutomationState };
   let grant: Grant | undefined;
   let busy = false;
   let closed = false;
@@ -193,7 +193,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   };
 
   function share(origin: string, attachment: string, channel: string) {
-    const shared: Grant = { origin, attachment, channel, controller: new AbortController() };
+    const shared: Grant = { origin, attachment, channel, controller: new AbortController(), automation: {} };
     grant = shared;
     state.sharedAttachment = attachment;
     send();
@@ -338,8 +338,11 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
       check();
       busy = true;
       try {
-        if (action.action === 'open') return await open(shared, browserUrl(action.url)!, signal);
-        return await automateBrowser(contents, shared.origin, action, check);
+        if (action.action === 'open') {
+          delete shared.automation.screenshot;
+          return await open(shared, browserUrl(action.url)!, signal);
+        }
+        return await automateBrowser(contents, shared.origin, action, shared.automation, check);
       } finally { busy = false; }
     },
     async command(command: BrowserCommand) {
