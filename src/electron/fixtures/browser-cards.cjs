@@ -1,8 +1,8 @@
 const assert = require('node:assert/strict');
 
-async function checkBrowserCards({ page, right, terminal, desktop, origin, tool, changeConversation, visited }) {
+async function checkBrowserCards({ page, right, terminal, desktop, origin, root, tool, changeConversation, visited }) {
   const browser = right.getByRole('region', { name: 'Workspace Browser' });
-  const address = browser.getByRole('textbox', { name: 'Browser address' });
+  const address = browser.getByRole('combobox', { name: 'Browser address' });
   const share = browser.getByRole('button', { name: 'Share with Pi' });
   const stop = browser.getByRole('button', { name: 'Stop sharing' });
   const picker = page.getByRole('dialog', { name: 'Choose Pi terminal' });
@@ -20,8 +20,8 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, tool,
     assert.equal(reply.isError, false, JSON.stringify(reply.content));
     return reply.content[0].text;
   }
-  async function bad(args, error, whileRunning) {
-    const reply = await tool(args, whileRunning);
+  async function bad(args, error, whileRunning, isRunning) {
+    const reply = await tool(args, whileRunning, isRunning);
     assert.equal(reply.isError, true, JSON.stringify(reply.content));
     assert.match(reply.content[0].text, error);
     return reply.content[0].text;
@@ -165,12 +165,27 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, tool,
   assert.deepEqual(await list(), [], 'Closing B revokes that grant');
   await piTabs.first().click();
   assert.deepEqual(await list(), [a]);
+  const history = () => page.evaluate(root => window.workspace.browserHistory(root), root);
+  const beforePiNavigation = await history();
+  assert.deepEqual(beforePiNavigation.map(visit => visit.origin), [origin]);
   const newUrl = `${origin}/card-a-next`;
   assert.equal(await ok({ action: 'open', cardId: a.cardId, url: newUrl }), `Opened ${newUrl}\nBrowser cardId: ${a.cardId}`);
   assert.deepEqual(await list(), [{ ...a, url: newUrl }]);
+  assert.deepEqual(await history(), beforePiNavigation, 'Pi opening a page cannot update toolbar history');
   assert.deepEqual(await desktop.evaluate(() => globalThis.browserApprovals), []);
   await tab(firstTitle).click();
   await stop.waitFor();
+  await page.evaluate(root => window.workspace.clearBrowserHistory(root), root);
+  const piPath = '/card-a-held-by-pi';
+  const userUrl = `${origin}/card-a-user-next`;
+  await bad({ action: 'open', cardId: a.cardId, url: `${origin}${piPath}` }, /replaced or cancelled/, async () => {
+    assert.deepEqual(await history(), [], 'An unfinished Pi navigation is not a visit');
+    await address.fill(userUrl);
+    await address.press('Enter');
+  }, () => visited.includes(piPath));
+  await page.waitForFunction(async root => (await window.workspace.browserHistory(root)).length === 1, root);
+  assert.deepEqual((await history()).map(visit => visit.origin), [origin], 'Only the completed toolbar replacement is recorded');
+  assert.deepEqual(await list(), [{ ...a, url: userUrl }], 'Same-origin toolbar takeover leaves the existing grant intact');
   return a.cardId;
 }
 

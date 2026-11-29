@@ -76,6 +76,13 @@ const api: DesktopApi = {
   },
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
   browserCommand: (scope, command) => ipcRenderer.invoke(channels.browserCommand, scope, command),
+  browserHistory: (root) => ipcRenderer.invoke(channels.browserHistory, root),
+  clearBrowserHistory: (root) => ipcRenderer.invoke(channels.clearBrowserHistory, root),
+  onBrowserHistoryChanged: (listener) => {
+    const changed = (_event: unknown, root: string) => listener(root);
+    ipcRenderer.on(channels.browserHistoryChanged, changed);
+    return () => { ipcRenderer.removeListener(channels.browserHistoryChanged, changed); };
+  },
   onBrowserChanged: (listener) => {
     const changed = (_event: unknown, state: Parameters<typeof listener>[0]) => listener(state);
     ipcRenderer.on(channels.browserChanged, changed);

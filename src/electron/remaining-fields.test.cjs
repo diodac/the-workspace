@@ -104,7 +104,7 @@ async function checkoutGeometry(checkout) {
 }
 
 const searchbox = page => page.getByRole('searchbox', { name: 'Find tasks' });
-const addressField = page => page.getByRole('textbox', { name: 'Browser address' });
+const addressField = page => page.getByRole('combobox', { name: 'Browser address' });
 const checkoutField = page => page.getByRole('combobox', { name: 'Checkout' });
 const dashboardTab = page => page.getByRole('tab', { name: 'The Workspace', exact: true });
 const taskCard = page => page.getByRole('button', { name: /^Field fixture/ });

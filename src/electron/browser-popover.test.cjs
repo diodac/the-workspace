@@ -131,7 +131,7 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
     await task.click();
     await page.locator('.xterm-helper-textarea:focus').waitFor({ state: 'attached' });
     const right = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
-    const address = right.getByRole('textbox', { name: 'Browser address' });
+    const address = right.getByRole('combobox', { name: 'Browser address' });
     const surface = right.locator('[data-browser-surface]');
     await right.getByRole('tab', { name: 'Local preview', exact: true }).waitFor();
     const native = await window.evaluateHandle((view, url) => view.contentView.children.find(child => child.webContents?.getURL() === url), url);
@@ -245,7 +245,7 @@ test('Browser toolbar restores stalled pages, recovers and navigates history wit
     await right.getByRole('button', { name: 'Stop loading', exact: true }).waitFor();
     await right.getByRole('alert').waitFor({ timeout: 35_000 });
     assert.match(await right.getByRole('alert').textContent(), /too long to load/);
-    const address = right.getByRole('textbox', { name: 'Browser address' });
+    const address = right.getByRole('combobox', { name: 'Browser address' });
     const back = right.getByRole('button', { name: 'Back', exact: true });
     const forward = right.getByRole('button', { name: 'Forward', exact: true });
     const go = right.getByRole('button', { name: 'Go', exact: true });

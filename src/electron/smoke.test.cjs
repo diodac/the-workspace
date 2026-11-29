@@ -1559,7 +1559,7 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
     await zones.first().getByRole('button', { name: 'Split side by side' }).click();
     const right = zones.nth(1);
     await right.getByRole('button', { name: 'Open Browser' }).click();
-    const address = right.getByRole('textbox', { name: 'Browser address' });
+    const address = right.getByRole('combobox', { name: 'Browser address' });
     await address.fill(origin);
     await address.press('Enter');
     await right.getByRole('tab', { name: 'Jira visual fixture' }).waitFor();
@@ -2866,6 +2866,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       response.writeHead(302, { location: `http://localhost:${site.address().port}/other` }).end();
       return;
     }
+    if (checkCards && request.url === '/card-a-held-by-pi') return;
     const cardTitle = request.url === '/card-b' ? 'Second shared card' : request.url === '/card-private' ? 'Private card sentinel' : '';
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(cardTitle ? html.replace('Local browser fixture', cardTitle) : html);
   });
@@ -2960,7 +2961,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     const right = zones.nth(1);
     await right.getByRole('button', { name: 'Open Browser' }).click();
     const browser = right.getByRole('region', { name: 'Workspace Browser' });
-    const address = browser.getByRole('textbox', { name: 'Browser address' });
+    const address = browser.getByRole('combobox', { name: 'Browser address' });
     await address.fill('file:///tmp/not-a-web-page');
     await address.press('Enter');
     await browser.getByRole('alert').getByText(/Enter a web address/).waitFor();
@@ -3055,8 +3056,8 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return;
     }
     if (checkCards) {
-      const oldCardId = await checkBrowserCards({ page, right, terminal, desktop, origin, visited, changeConversation,
-        tool: (args, whileRunning) => tool(args, page, terminal, whileRunning),
+      const oldCardId = await checkBrowserCards({ page, right, terminal, desktop, origin, root: await realpath(root), visited, changeConversation,
+        tool: (args, whileRunning, isRunning) => tool(args, page, terminal, whileRunning, isRunning),
       });
       await desktop.close();
       desktop = await launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
@@ -3383,7 +3384,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     await restoredTabs.last().waitFor();
     assert.equal(await restoredTabs.count(), 2);
     assert.equal(await restoredTabs.last().getAttribute('aria-selected'), 'true');
-    const restoredAddress = restoredRight.getByRole('textbox', { name: 'Browser address' });
+    const restoredAddress = restoredRight.getByRole('combobox', { name: 'Browser address' });
     assert.equal(await restoredAddress.inputValue(), `${origin}/restore-active`);
     const restoredShare = restoredRight.getByRole('button', { name: 'Share with Pi' });
     await restoredShare.and(restored.locator(':enabled')).waitFor();

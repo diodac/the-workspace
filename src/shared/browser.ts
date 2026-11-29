@@ -3,11 +3,12 @@ import { webUrl } from './web-url';
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserScope = { root: string; taskId: string; id: string };
 export type BrowserOpenRequest = BrowserScope & { attachments: string[] };
-export type BrowserState = { id: string; url: string; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; sharedAttachment?: string; error?: string };
+export type BrowserVisit = { origin: string; visitedAt: number };
+export type BrowserState = { id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; sharedAttachment?: string; error?: string };
 export type BrowserCommand =
   | { action: 'mount' | 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
   | { action: 'place'; bounds: BrowserBounds | null }
-  | { action: 'navigate'; url: string }
+  | { action: 'navigate' | 'restore'; url: string }
   | { action: 'share'; attachment: string };
 
 export const browserKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab', 'Space', 'Home', 'End', 'PageUp', 'PageDown'] as const;

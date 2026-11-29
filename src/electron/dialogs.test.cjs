@@ -88,7 +88,7 @@ async function withFixture(run) {
     await left.getByRole('button', { name: 'Split side by side' }).click();
     const right = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
     await right.getByRole('button', { name: 'Open Browser' }).click();
-    const address = right.getByRole('textbox', { name: 'Browser address' });
+    const address = right.getByRole('combobox', { name: 'Browser address' });
     await address.fill(url);
     await address.press('Enter');
     const tab = right.getByRole('tab', { name: 'Local preview', exact: true });

@@ -22,6 +22,7 @@ import { readWindowState, saveWindowState } from './window-state';
 import { createJiraCredentialStore } from './jira-credentials';
 import { installApplicationMenu, updateApplicationMenu } from './application-menu';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
+import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
@@ -35,7 +36,12 @@ let window: BrowserWindow | null = null;
 let activeRoot: string | undefined;
 let rendererReady = false;
 let settingsRequested = false;
+const browserHistory = createBrowserHistoryStore(join(app.getPath('userData'), 'browser-history'));
 const browser = createBrowserViews({
+  history: browserHistory,
+  historyChanged(root) {
+    if (root === activeRoot && window && !window.isDestroyed()) window.webContents.send(channels.browserHistoryChanged, root);
+  },
   resolvePi: ({ root, taskId }, attachment) => server.terminal.browserChannelForAttachment(root, taskId, attachment),
   watchPiEnd: (endpoint, ended) => server.terminal.watchBrowserTerminalEnd(endpoint, ended),
   publish(owner, state) {
@@ -88,7 +94,7 @@ async function requestBrowserReset() {
   try {
     const { response } = await dialog.showMessageBox(owner, {
       type: 'warning', title: 'Workspace Browser', message: 'Clear browsing data for this workspace?',
-      detail: 'This signs you out, clears cookies and site data, and revokes Pi access. Browser tabs and their saved addresses stay in place.',
+      detail: 'This clears Browser history, cookies and site data, signs you out, and revokes Pi access. Browser tabs and their saved addresses stay in place.',
       buttons: ['Cancel', 'Clear data'], cancelId: 0, defaultId: 0,
     });
     if (response !== 1 || owner.isDestroyed() || window !== owner || activeRoot !== root || terminalGeneration !== generation) return;
@@ -480,6 +486,20 @@ app.whenReady().then(async () => {
     const owner = requireApplicationWindow(event);
     return browser.command(owner, ...readBrowserRequest(activeRoot, scope, command));
   });
+  ipcMain.handle(channels.browserHistory, async (event, input: unknown) => {
+    requireApplicationWindow(event);
+    const root = readBrowserHistoryRoot(activeRoot, input);
+    const generation = terminalGeneration;
+    const entries = await browserHistory.list(root).catch(() => { throw new Error('Could not read Browser history.'); });
+    if (generation !== terminalGeneration) throw new Error('Invalid Browser history workspace.');
+    requireApplicationWindow(event);
+    return entries;
+  });
+  ipcMain.handle(channels.clearBrowserHistory, async (event, input: unknown) => {
+    requireApplicationWindow(event);
+    const root = readBrowserHistoryRoot(activeRoot, input);
+    await browser.clearHistory(root).catch(() => { throw new Error('Could not clear Browser history.'); });
+  });
   ipcMain.handle(channels.attachTerminal, async (event, root: unknown, context: unknown, target: unknown, size: unknown, colors: unknown) => {
     const owner = requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || !isTerminalContext(context) || !isTerminalTarget(target)) {
@@ -727,9 +747,9 @@ app.whenReady().then(async () => {
   const refreshInboxAfterResume = () => server.refreshInbox();
   powerMonitor.on('resume', refreshInboxAfterResume);
   app.on('will-quit', (event) => {
-    if (tabWrites > 0) {
+    if (tabWrites > 0 || browserHistory.busy) {
       event.preventDefault();
-      void tabs.flush().then(() => app.quit());
+      void Promise.all([tabs.flush(), browserHistory.flush()]).then(() => app.quit());
       return;
     }
     powerMonitor.removeListener('resume', refreshInboxAfterResume);

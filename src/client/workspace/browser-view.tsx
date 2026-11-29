@@ -1,11 +1,12 @@
 import { Button } from '@/ui/shadcn/button';
 import { Input } from '@/ui/shadcn/input';
-import { Popover, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowLeft, ArrowRight, ChevronDown, RotateCw, X } from 'lucide-react';
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BrowserCommand, BrowserScope, BrowserState } from '../../shared/browser';
 import { ModuleReference } from '../layout/module-reference';
 import { useNativeSurface } from '../ui/use-native-surface';
+import { BrowserHistoryPicker, browserSuggestions, useBrowserHistory } from './browser-history';
 import { displayError } from './display-error';
 
 export type BrowserPiChoice = { moduleId: string; attachment: string; label: string };
@@ -41,7 +42,20 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
 }) {
   const scope = useMemo(() => ({ root, taskId, id }), [root, taskId, id]);
   const [state, setState] = useState<BrowserState>();
-  const [address, setAddress] = useState(initialUrl ?? '');
+  const [currentAddress, setCurrentAddress] = useState(initialUrl ?? '');
+  const addressRevision = useRef(0);
+  const [draft, setDraft] = useState<{ text: string; revision: number }>();
+  const address = draft?.text ?? currentAddress;
+  const [addressFocused, setAddressFocused] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [activeOrigin, setActiveOrigin] = useState<string>();
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const history = useBrowserHistory(root, visible && (addressFocused || historyOpen));
+  const suggestions = browserSuggestions(history.entries, address);
+  const suggestionsOpen = visible && addressFocused && suggesting && !historyOpen && suggestions.length > 0;
+  const activeOption = suggestionsOpen ? suggestions.findIndex(entry => entry.origin === activeOrigin) : -1;
+  const listId = useId();
+  const optionId = (index: number) => `${listId}-${index}`;
   const pendingUrl = useRef(initialUrl);
   const reportNavigation = useEffectEvent(onNavigate);
   const reportTabInfo = useEffectEvent(onTabInfo);
@@ -68,7 +82,11 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       if (next.url !== lastUrl) {
         lastUrl = next.url;
         if (next.url) reportNavigation(next.url);
-        if (next.url && document.activeElement !== addressField.current) setAddress(next.url);
+      }
+      if (next.addressRevision !== addressRevision.current) {
+        addressRevision.current = next.addressRevision;
+        if (next.url) setCurrentAddress(next.url);
+        if (document.activeElement !== addressField.current) discardStaleDraft();
       }
     });
     void window.workspace.browserCommand(scope, { action: 'mount' }).catch((error: unknown) => {
@@ -84,6 +102,16 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const surface = useNativeSurface(visible, (bounds) => {
     void window.workspace.browserCommand(scope, { action: 'place', bounds }).catch(() => {});
   });
+  useLayoutEffect(() => {
+    if (visible) return;
+    setAddressFocused(false);
+    discardStaleDraft();
+    closeSuggestions();
+    setHistoryOpen(false);
+  }, [visible]);
+  useLayoutEffect(() => {
+    if (activeOption >= 0) document.getElementById(optionId(activeOption))?.scrollIntoView({ block: 'nearest' });
+  }, [listId, activeOption]);
 
   useEffect(() => {
     if (!visible || !pendingUrl.current) return;
@@ -94,7 +122,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
     queueMicrotask(() => {
       if (!active) return;
       pendingUrl.current = undefined;
-      void window.workspace.browserCommand(scope, { action: 'navigate', url }).catch((error: unknown) => {
+      void window.workspace.browserCommand(scope, { action: 'restore', url }).catch((error: unknown) => {
         if (active) setError(displayError(error));
       });
     });
@@ -107,6 +135,24 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
     catch (error) { setError(displayError(error)); }
   }
 
+  function discardStaleDraft() {
+    const revision = addressRevision.current;
+    setDraft(current => current?.revision === revision ? current : undefined);
+  }
+
+  function closeSuggestions() {
+    setSuggesting(false);
+    setActiveOrigin(undefined);
+  }
+
+  function navigate(url: string) {
+    closeSuggestions();
+    addressField.current?.blur();
+    setDraft(undefined);
+    setCurrentAddress(url);
+    void run({ action: 'navigate', url });
+  }
+
   function share(attachment: string) {
     setSharing(true);
     void run({ action: 'share', attachment }).finally(() => setSharing(false));
@@ -116,28 +162,77 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   return <section aria-label="Workspace Browser" className="flex min-h-0 min-w-0 flex-1 flex-col">
     <form className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border p-2" onSubmit={(event) => {
       event.preventDefault();
-      addressField.current?.blur();
-      void run({ action: 'navigate', url: address });
+      navigate(address);
     }}>
-      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Back" title="Back" disabled={!state?.canGoBack} onClick={() => void run({ action: 'back' })}>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Back" title="Back" disabled={!state?.canGoBack} onClick={() => { setDraft(undefined); void run({ action: 'back' }); }}>
         <ArrowLeft aria-hidden="true" />
       </Button>
-      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Forward" title="Forward" disabled={!state?.canGoForward} onClick={() => void run({ action: 'forward' })}>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Forward" title="Forward" disabled={!state?.canGoForward} onClick={() => { setDraft(undefined); void run({ action: 'forward' }); }}>
         <ArrowRight aria-hidden="true" />
       </Button>
-      <Input ref={addressField} aria-label="Browser address" className="h-[30px] min-w-24 flex-1 rounded border-border bg-background px-2 text-sm dark:bg-background"
-        spellCheck={false} autoComplete="off" placeholder="http://localhost:3000" value={address} maxLength={2048}
-        onChange={(event) => setAddress(event.target.value)} />
-      <Button type="submit" variant="compact-outline" size="status" className={toolbarButton} aria-label="Go" title="Go" disabled={!address.trim()}>
+      <Popover open={suggestionsOpen} onOpenChange={open => { if (!open) closeSuggestions(); }}>
+        <PopoverAnchor asChild>
+          <div className="min-w-24 flex-1">
+            <Input ref={addressField} role="combobox" aria-label="Browser address" aria-autocomplete="list"
+              aria-expanded={suggestionsOpen} aria-controls={suggestionsOpen ? listId : undefined}
+              aria-activedescendant={activeOption >= 0 ? optionId(activeOption) : undefined}
+              className="h-[30px] w-full rounded border-border bg-background px-2 text-sm dark:bg-background"
+              spellCheck={false} autoComplete="off" placeholder="http://localhost:3000" value={address} maxLength={2048}
+              onFocus={() => { setAddressFocused(true); setSuggesting(true); }}
+              onBlur={() => { setAddressFocused(false); discardStaleDraft(); closeSuggestions(); }}
+              onChange={event => {
+                const text = event.target.value;
+                const revision = addressRevision.current;
+                setDraft(current => ({ text, revision: current?.revision ?? revision }));
+                setActiveOrigin(undefined);
+                setSuggesting(true);
+              }}
+              onKeyDown={event => {
+                if (event.nativeEvent.isComposing) return;
+                if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && suggestions.length) {
+                  event.preventDefault();
+                  const down = event.key === 'ArrowDown';
+                  const next = activeOption < 0 ? (down ? 0 : suggestions.length - 1)
+                    : (activeOption + (down ? 1 : -1) + suggestions.length) % suggestions.length;
+                  setSuggesting(true);
+                  setActiveOrigin(suggestions[next].origin);
+                } else if (event.key === 'Escape' && suggesting) {
+                  if (suggestionsOpen) { event.preventDefault(); event.stopPropagation(); }
+                  closeSuggestions();
+                } else if (event.key === 'Enter' && activeOption >= 0) {
+                  event.preventDefault();
+                  navigate(suggestions[activeOption].origin);
+                }
+              }} />
+          </div>
+        </PopoverAnchor>
+        <PopoverContent unstyled id={listId} role="listbox" aria-label="Browser history suggestions" align="start" collisionPadding={8}
+          className="z-50 max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] max-w-[var(--radix-popover-content-available-width)] overflow-auto rounded-md bg-popover p-1 text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10"
+          onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()}
+          onEscapeKeyDown={event => event.preventDefault()}
+          onPointerDownOutside={event => { if (event.target === addressField.current) event.preventDefault(); }}>
+          {suggestions.map(({ origin }, index) => <div key={origin} id={optionId(index)} role="option" aria-selected={index === activeOption}
+            className="cursor-pointer break-all rounded px-2 py-1 hover:bg-accent aria-selected:bg-accent"
+            onPointerDown={event => event.preventDefault()} onClick={() => navigate(origin)}>{origin}</div>)}
+        </PopoverContent>
+      </Popover>
+      <Button type="submit" variant="compact-outline" size="status" className={toolbarButton} aria-label="Go" title="Go" disabled={!address.trim()}
+        onMouseDown={event => {
+          // A pointer submission can still use an active draft after the page changed.
+          if (event.button === 0 && addressFocused && draft && draft.revision !== addressRevision.current) event.preventDefault();
+        }}>
         <ArrowRight aria-hidden="true" />
       </Button>
       <Button type="button" variant="compact-outline" size="status" className={toolbarButton}
         aria-label={state?.loading ? 'Stop loading' : 'Reload'} title={state?.loading ? 'Stop loading' : 'Reload'}
-        disabled={!state?.loading && !address.trim()} onClick={() => void run(state?.loading
-          ? { action: 'cancel' }
-          : state?.url ? { action: 'reload' } : { action: 'navigate', url: address })}>
+        disabled={!state?.loading && !address.trim()} onClick={() => {
+          if (state?.loading) void run({ action: 'cancel' });
+          else if (state?.url) void run({ action: 'reload' });
+          else navigate(address);
+        }}>
         {state?.loading ? <X aria-hidden="true" /> : <RotateCw aria-hidden="true" />}
       </Button>
+      <BrowserHistoryPicker root={root} open={visible && historyOpen} onOpenChange={setHistoryOpen} snapshot={history} onNavigate={navigate} buttonClass={toolbarButton} />
       {state?.sharedAttachment
         ? <ModuleReference moduleId={sharingWith?.moduleId}>
           {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}

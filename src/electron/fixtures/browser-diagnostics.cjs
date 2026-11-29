@@ -65,7 +65,7 @@ function diagnosticsSite() {
 
 async function checkBrowserDiagnostics({ desktop, page, right, origin, external, tool, site, until, changeConversation }) {
   const browser = right.getByRole('region', { name: 'Workspace Browser' });
-  const address = browser.getByRole('textbox', { name: 'Browser address' });
+  const address = browser.getByRole('combobox', { name: 'Browser address' });
   const share = browser.getByRole('button', { name: 'Share with Pi' });
   const stop = browser.getByRole('button', { name: 'Stop sharing' });
   const tab = (name) => right.getByRole('tab', { name, exact: true });
