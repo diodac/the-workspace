@@ -13,6 +13,11 @@ export type BrowserCommand =
 export const browserKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab', 'Space', 'Home', 'End', 'PageUp', 'PageDown'] as const;
 export type BrowserKey = typeof browserKeys[number];
 export const browserScreenshotLimit = 1200;
+export const browserScrollDirections = ['up', 'down', 'left', 'right'] as const;
+export type BrowserScrollDirection = typeof browserScrollDirections[number];
+export const browserScrollDefault = 600;
+export const browserScrollLimit = 1200;
+export const browserSelectValueLimit = 4096;
 export const browserWaitDefault = 5_000;
 export const browserWaitLimit = 30_000;
 export const browserDomId = /^[A-Za-z0-9_:.\-]{1,160}$/;
@@ -31,7 +36,10 @@ export type BrowserToolAction =
   | { action: 'click'; ref: string }
   | { action: 'click-point'; screenshotId: string; x: number; y: number }
   | { action: 'press'; ref: string; key: BrowserKey }
-  | { action: 'fill'; ref: string; text: string };
+  | { action: 'fill'; ref: string; text: string }
+  | { action: 'scroll'; ref?: string; direction: BrowserScrollDirection; pixels: number }
+  | { action: 'hover'; ref: string }
+  | { action: 'select'; ref: string; value: string };
 export type BrowserToolReply = { text: string } | { image: string; screenshotId: string; width: number; height: number };
 
 export function browserUrl(value: unknown): URL | undefined {
@@ -95,7 +103,24 @@ export function readBrowserToolAction(value: unknown): BrowserToolAction {
   if (action === 'click-point' && typeof screenshotId === 'string' && new RegExp(`^${uuid}$`).test(screenshotId) && pixel(x) && pixel(y)) {
     return { action, screenshotId, x, y };
   }
-  if (typeof ref === 'string' && new RegExp(`^${uuid}:[1-9]\\d{0,2}$`).test(ref)) {
+  const validRef = typeof ref === 'string' && new RegExp(`^${uuid}:[1-9]\\d{0,2}$`).test(ref);
+  if (action === 'scroll') {
+    const { direction, pixels = browserScrollDefault } = input;
+    if (!only(input, ['action', 'ref', 'direction', 'pixels'])) throw new Error('Unexpected browser scroll parameter.');
+    if (!browserScrollDirections.includes(direction as BrowserScrollDirection)) throw new Error('Browser scroll direction must be up, down, left, or right.');
+    if (typeof pixels !== 'number' || !Number.isInteger(pixels) || pixels < 1 || pixels > browserScrollLimit) {
+      throw new Error(`Browser scroll pixels must be an integer from 1 to ${browserScrollLimit}.`);
+    }
+    if (ref !== undefined && !validRef) throw new Error('Use a scroll region ref from a fresh snapshot, or omit ref to scroll the page.');
+    return { action, direction: direction as BrowserScrollDirection, pixels, ...(validRef ? { ref } : {}) };
+  }
+  if (validRef) {
+    if (action === 'hover' && only(input, ['action', 'ref'])) return { action, ref };
+    if (action === 'select' && only(input, ['action', 'ref', 'value'])) {
+      const { value } = input;
+      if (typeof value !== 'string' || value.length > browserSelectValueLimit) throw new Error(`Browser select requires an exact option value of at most ${browserSelectValueLimit} characters.`);
+      return { action, ref, value };
+    }
     if (action === 'click') return { action, ref };
     if (action === 'press' && browserKeys.includes(key as BrowserKey)) return { action, ref, key: key as BrowserKey };
     if (action === 'fill' && typeof text === 'string' && text.length <= 4096) return { action, ref, text };

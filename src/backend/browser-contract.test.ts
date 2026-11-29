@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { browserAddress, browserUrl, browserWaitDefault, browserWaitLimit, isLocalBrowserUrl, readBrowserToolAction } from '../shared/browser';
+import { browserAddress, browserScrollDefault, browserScrollLimit, browserSelectValueLimit, browserUrl, browserWaitDefault, browserWaitLimit, isLocalBrowserUrl, readBrowserToolAction } from '../shared/browser';
 
 test('Browser accepts HTTP(S) without credentials and distinguishes loopback origins', () => {
   for (const input of ['http://localhost:3000', 'http://127.0.0.1', 'https://[::1]:8000/ui']) assert.equal(isLocalBrowserUrl(browserUrl(input)!), true);
@@ -40,6 +40,45 @@ test('Browser tool commands restrict operations and bound inputs', () => {
   assert.throws(() => readBrowserToolAction({ action: 'open', url: 'file:///tmp/private' }));
   assert.throws(() => readBrowserToolAction({ action: 'open', url: 'google.pl' }));
   assert.deepEqual(readBrowserToolAction({ action: 'open', url: 'https://example.test' }), { action: 'open', url: 'https://example.test' });
+});
+
+test('Browser scroll uses one bounded axis and an optional snapshot ref', () => {
+  const ref = '01234567-0123-4567-8901-012345678901:101';
+  const scroll = { action: 'scroll', direction: 'down' };
+  assert.deepEqual(readBrowserToolAction(scroll), { ...scroll, pixels: browserScrollDefault });
+  for (const direction of ['up', 'down', 'left', 'right']) {
+    for (const pixels of [1, browserScrollLimit]) {
+      const panel = { action: 'scroll', direction, pixels, ref };
+      assert.deepEqual(readBrowserToolAction(panel), panel);
+    }
+  }
+  for (const direction of [undefined, null, 'diagonal', 'Down', ['down']]) {
+    assert.throws(() => readBrowserToolAction({ ...scroll, direction }), /direction/);
+  }
+  for (const pixels of [-1, 0, 1.5, browserScrollLimit + 1, '600', NaN, Infinity, null]) {
+    assert.throws(() => readBrowserToolAction({ ...scroll, pixels }), /pixels/);
+  }
+  for (const ref of [null, '', '#panel', 'scrollable-panel']) assert.throws(() => readBrowserToolAction({ ...scroll, ref }), /scroll region ref/);
+  assert.throws(() => readBrowserToolAction({ ...scroll, selector: '#panel' }), /Unexpected/);
+  assert.throws(() => readBrowserToolAction({ ...scroll, x: 8 }), /Unexpected/);
+});
+
+test('Browser hover and select require a ref and select preserves the exact option value', () => {
+  const ref = '01234567-0123-4567-8901-012345678901:1';
+  const hover = { action: 'hover', ref };
+  assert.deepEqual(readBrowserToolAction(hover), hover);
+  for (const value of ['', ' value ', 'x'.repeat(browserSelectValueLimit)]) {
+    const select = { action: 'select', ref, value };
+    assert.deepEqual(readBrowserToolAction(select), select);
+  }
+  for (const value of [undefined, null, 0, ['value'], 'x'.repeat(browserSelectValueLimit + 1)]) {
+    assert.throws(() => readBrowserToolAction({ action: 'select', ref, value }), /exact option value/);
+  }
+  for (const action of [hover, { action: 'select', ref, value: 'x' }]) {
+    for (const ref of [undefined, 'select[name=study]']) assert.throws(() => readBrowserToolAction({ ...action, ref }));
+    assert.throws(() => readBrowserToolAction({ ...action, code: 'alert(0)' }));
+  }
+  assert.throws(() => readBrowserToolAction({ ...hover, x: 20, y: 20 }));
 });
 
 test('Browser scopes use a form or dialog name or DOM id, not a selector', () => {

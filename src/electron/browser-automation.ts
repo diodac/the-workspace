@@ -11,9 +11,12 @@ type Point = { x: number; y: number };
 type Screenshot = { id: string; expires: number; viewport: Viewport; width: number; height: number; hash: string };
 export type BrowserAutomationState = { snapshot?: string; screenshot?: Screenshot };
 type WaitAction = Extract<BrowserToolAction, { action: 'wait' }>;
+type HoverTarget = { point: Point; viewport: Viewport };
+type ModalScope = 'single' | 'multiple' | 'shadow' | null;
 type DomAction = { action: 'snapshot'; token: string; scope?: BrowserSnapshotScope } | { action: 'viewport' }
-  | ({ action: 'click-point'; viewport: Viewport } & Point) | Extract<BrowserToolAction, { ref: string }> | Omit<WaitAction, 'timeoutMs'>;
-type PointerTarget = [kind: 'click' | 'fill', x: number, y: number, rect?: { width: number; height: number }];
+  | ({ action: 'click-point'; viewport: Viewport } & Point) | Extract<BrowserToolAction, { ref: string } | { action: 'scroll' }> | Omit<WaitAction, 'timeoutMs'>
+  | ({ action: 'verify-hover' | 'mark-hover'; ref: string } & HoverTarget);
+type PointerTarget = [kind: 'click' | 'fill' | 'hover', x: number, y: number, rect?: { width: number; height: number }];
 
 const keyCodes: Record<BrowserKey, number> = {
   ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Escape: 27, Tab: 9,
@@ -87,9 +90,10 @@ function showPointer(svg: string, ...[kind, x, y, rect]: PointerTarget) {
 }
 
 // Serialized into a dedicated isolated world. Only this code and validated data enter the page.
-function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate: (...args: PointerTarget) => void) {
+function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate: (...args: PointerTarget) => void, modalScope?: ModalScope) {
   if (location.origin !== origin) throw new Error('The page changed origins.');
-  const world = globalThis as typeof globalThis & { workspaceBrowserRefs?: Map<string, HTMLElement> };
+  type Ref = { node: HTMLElement; kind: 'control' | 'scroll' };
+  const world = globalThis as typeof globalThis & { workspaceBrowserRefs?: Map<string, Ref> };
   const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
   const clean = (text: string) => normalize(text).slice(0, 160);
   const viewport = () => ({ url: location.href, documentTime: performance.timeOrigin, width: innerWidth, height: innerHeight, scrollX, scrollY });
@@ -97,6 +101,7 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
   // Slim Select marks disabled options with a class rather than aria-disabled.
   const unavailable = '[inert], [aria-hidden="true"], [aria-disabled="true"], :disabled, .ss-option.ss-disabled';
   const protectedInput = 'input:is([type="file"], [type="password"], [type="hidden"])';
+  const embedded = 'iframe, frame, object, embed';
   const controlSelector = 'button, a[href], input, textarea, select, summary, [role="button"], [role="link"], [role="combobox"], [role="option"], [role="listbox"][tabindex], [role="checkbox"], [role="switch"]';
   const rendered = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
   const visible = (node: HTMLElement) => rendered(node) && !node.closest(unavailable);
@@ -124,6 +129,18 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
   const branches = new WeakMap<Element, boolean>();
   const hiddenInDetails = (parent: Element | null, child: Node) => parent instanceof HTMLDetailsElement && !parent.open
     && child !== parent.querySelector(':scope > summary');
+  // The host's top-layer query can see shadow dialogs, but its ordering may be
+  // stale. Never pick among stacked dialogs. For the single-dialog case, use
+  // the actual element from this document in the same task as the DOM action.
+  const modals = modalScope === undefined ? [] : [...document.querySelectorAll('dialog:modal')];
+  const ambiguousModal = modalScope === 'multiple' || modals.length > 1
+    || (modalScope === 'single' && modals.length !== 1) || (modalScope === null && modals.length !== 0);
+  const activeModal = modalScope === 'single' && !ambiguousModal ? modals[0] : undefined;
+  const modalBlocked = modalScope === 'shadow' || ambiguousModal;
+  const insideModal = (node: Element) => !modalBlocked && (!activeModal || activeModal.contains(node));
+  const checkUnambiguousModal = () => {
+    if (ambiguousModal) throw new Error('Multiple or changing modal dialogs make this action unavailable. Close extra dialogs and take a fresh snapshot.');
+  };
   const branchShown = (node: Element) => {
     const path: Element[] = [];
     let shown = true;
@@ -273,6 +290,33 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
   };
   const control = (node: Element): node is HTMLElement => node instanceof HTMLElement && !node.matches(protectedInput)
     && !backingSelect(node) && (exposed(node) || tomFocusProxy(node)) && !inClosedPopup(node);
+  const viewportOverflow = () => {
+    const root = document.documentElement;
+    const body = document.body;
+    const rootStyle = styleOf(root);
+    const standalone = (style: CSSStyleDeclaration) => style.display === 'none' || style.display === 'contents'
+      || style.contain !== 'none' || style.contentVisibility !== 'visible' || /(?:^|\s)(?:inline-)?size(?:\s|$)/.test(style.containerType);
+    // Chromium propagates the body's overflow as a pair, not independently per axis.
+    const delegates = root instanceof HTMLHtmlElement && body instanceof HTMLBodyElement
+      && rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible'
+      && !standalone(rootStyle) && !standalone(styleOf(body));
+    return { style: delegates ? styleOf(body) : rootStyle, delegatedBody: delegates ? body : null };
+  };
+  const scrollableAxes = (node: HTMLElement, delegatedBody: HTMLElement | null) => {
+    if (node === document.documentElement || node === document.scrollingElement || node === delegatedBody || !insideModal(node)) return;
+    const wide = node.clientWidth > 0 && node.scrollWidth > node.clientWidth;
+    const tall = node.clientHeight > 0 && node.scrollHeight > node.clientHeight;
+    if (!wide && !tall) return;
+    const style = styleOf(node);
+    const allowedOverflow = /^(auto|scroll|overlay)$/;
+    const horizontal = wide && allowedOverflow.test(style.overflowX);
+    const vertical = tall && allowedOverflow.test(style.overflowY);
+    if ((horizontal || vertical) && !node.closest(`${embedded}, ${protectedInput}, ${unavailable}`)
+      && !backingSelect(node) && exposed(node)) return { horizontal, vertical };
+  };
+  const selectable = (node: HTMLElement): node is HTMLSelectElement => node instanceof HTMLSelectElement
+    && !backingSelect(node) && exposed(node) && !node.closest(embedded) && node.getAttribute('aria-readonly') !== 'true';
+  const optionAvailable = (option: HTMLOptionElement) => !option.closest(unavailable) && branchShown(option) && styleOf(option).visibility === 'visible';
   const isInvalid = (node: HTMLElement) => {
     const aria = node.getAttribute('aria-invalid');
     return Boolean(aria && aria !== 'false') || ((node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement)
@@ -295,32 +339,91 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     const controlRoot = command.scope && root ? root : document;
     let match: HTMLElement | undefined;
     for (const node of controlRoot.querySelectorAll(controlSelector)) {
-      if (!control(node) || label(node, controlRoot) !== targetLabel) continue;
+      if (!control(node) || !insideModal(node) || label(node, controlRoot) !== targetLabel) continue;
       if (match) throw new Error('Browser wait control label is ambiguous. Narrow the scope or use a unique label.');
       match = node;
     }
     return !!match && visible(match) && !blockedLink(match) && match.getAttribute('aria-readonly') !== 'true'
       && (!(match instanceof HTMLInputElement || match instanceof HTMLTextAreaElement) || !match.readOnly);
   }
-  if (command.action === 'click-point') {
-    if (JSON.stringify(viewport()) !== JSON.stringify(command.viewport)) throw new Error('The page moved. Take a fresh screenshot.');
-    const { x, y } = command;
-    let hit = document.elementFromPoint(x, y);
+  const checkPoint = (target: Element | null, x: number, y: number) => {
+    let hit = target;
     while (hit?.shadowRoot) {
       const inner = hit.shadowRoot.elementFromPoint(x, y);
       if (!inner || inner === hit) break;
       hit = inner;
     }
-    if (!hit || hit.closest(`iframe, frame, object, embed, ${protectedInput}, ${unavailable}`) || inClosedPopup(hit)) {
+    if (!hit || hit.closest(`${embedded}, ${protectedInput}, ${unavailable}`) || inClosedPopup(hit)) {
       throw new Error('This point is outside the available page controls.');
     }
     checkLink(hit);
+  };
+  const samplePoints = (rect: Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>): Point[] => {
+    const left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top);
+    const right = Math.min(innerWidth, rect.right);
+    const bottom = Math.min(innerHeight, rect.bottom);
+    if (left >= right || top >= bottom) return [];
+    return [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]].map(([x, y]) =>
+      ({ x: left + x * (right - left), y: top + y * (bottom - top) }));
+  };
+  const hitAt = ({ x, y }: Point) => document.elementFromPoint(x, y);
+  const assertScrollReachable = (panel?: HTMLElement) => {
+    const points = samplePoints(panel?.getBoundingClientRect() ?? { left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    const candidates = new Map<HTMLElement, Point[]>();
+    for (const point of points) {
+      // A viewport scroll targets the main document, not the content at a point.
+      // For a panel the ordinary hit must already belong to its visible surface.
+      const hit = panel ? hitAt(point) : document.documentElement;
+      if (!hit || (panel && (!panel.contains(hit) || !branchShown(hit)
+        || hit.closest(`${embedded}, ${protectedInput}, ${unavailable}`)))) continue;
+      let host: Element | null = hit;
+      // A real IMG, CANVAS or SVG hit cannot be retargeted by an author shadow
+      // root, but won't render an HTML probe. Don't climb from SVG <use>, which
+      // can retarget a hit from its instance tree, or from ordinary HTML hosts.
+      if (panel && (hit instanceof HTMLImageElement || hit instanceof HTMLCanvasElement
+        || (hit instanceof SVGElement && !(hit instanceof SVGUseElement)))) {
+        host = hit.parentElement;
+        while (host && !(host instanceof HTMLElement)) host = host.parentElement;
+      }
+      if (!(host instanceof HTMLElement) || (panel && !panel.contains(host))) continue;
+      const sameHost = candidates.get(host);
+      if (sameHost) sameHost.push(point);
+      else candidates.set(host, [point]);
+    }
+    const unavailableScroll = () => new Error('This scroll target is not reachable in the active page. It may be offscreen, covered, or blocked by a modal dialog.');
+    if (!candidates.size) throw unavailableScroll();
+    // The probe only narrows the first test: Chromium must hit this exact child
+    // at the *same* point. When the hit is a shadow host, the probe stays
+    // unassigned there, so a retargeted hit is not proof of reachability.
+    // Scrolling runs in this same renderer task, after the probe is removed.
+    const probe = document.createElement('span');
+    probe.slot = `workspace-${crypto.getRandomValues(new Uint32Array(4)).join('-')}`;
+    const css = { all: 'initial', display: 'block', position: 'fixed', inset: '0', opacity: '0', 'pointer-events': 'auto', 'z-index': '2147483647' };
+    for (const [name, value] of Object.entries(css)) probe.style.setProperty(name, value, 'important');
+    for (const [host, hits] of candidates) {
+      try {
+        host.append(probe);
+        if (hits.some(point => hitAt(point) === probe)) return;
+      } finally { probe.remove(); }
+    }
+    throw unavailableScroll();
+  };
+  if (command.action === 'click-point') {
+    if (JSON.stringify(viewport()) !== JSON.stringify(command.viewport)) throw new Error('The page moved. Take a fresh screenshot.');
+    const { x, y } = command;
+    checkPoint(document.elementFromPoint(x, y), x, y);
     indicate('click', x, y);
     return { x, y };
   }
   if (command.action === 'snapshot') {
     const root = command.scope ? within(command.scope) : document;
-    const refs = new Map<string, HTMLElement>();
+    const refs = new Map<string, Ref>();
+    const addRef = (node: HTMLElement, kind: Ref['kind']) => {
+      const ref = `${command.token}:${refs.size + 1}`;
+      refs.set(ref, { node, kind });
+      return ref;
+    };
     const options: HTMLElement[] = [];
     const other: HTMLElement[] = [];
     const unavailableControls: { type: string; label: string; checked?: ReturnType<typeof checked> }[] = [];
@@ -329,7 +432,7 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     for (const node of candidates) {
       if (!control(node)) continue;
       const isOption = typeOf(node) === 'option';
-      if (node.closest(unavailable)) {
+      if (node.closest(unavailable) || !insideModal(node)) {
         if (!isOption && unavailableControls.length < 30) {
           const name = label(node, root);
           if (name) unavailableControls.push({ type: typeOf(node), label: name, checked: checked(node) });
@@ -347,12 +450,28 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
       if (message) messagesLeft--;
       return message;
     };
+    let optionBudget = 60;
+    const availableOptions = (node: HTMLElement) => {
+      if (!optionBudget || !selectable(node) || node.multiple || blockedLink(node)) return;
+      const values = new Map<string, HTMLOptionElement | null>();
+      for (const option of node.options) {
+        const value = option.value;
+        if (value.length <= 160 && optionAvailable(option)) values.set(value, values.has(value) ? null : option);
+      }
+      const result: { label: string; value: string }[] = [];
+      for (const [value, option] of values) {
+        if (!option) continue;
+        result.push({ label: clean(option.label), value });
+        if (!--optionBudget || result.length === 20) break;
+      }
+      return result;
+    };
     const returned = new Set([...other.slice(0, 100 - options.length), ...options]);
     const controls = Array.from(returned, node => {
-      const ref = `${command.token}:${refs.size + 1}`;
-      refs.set(ref, node);
+      const ref = addRef(node, 'control');
       const type = typeOf(node);
       const selection = selectedOptions(node, root);
+      const choices = availableOptions(node);
       const open = node.getAttribute('aria-expanded');
       const toggled = checked(node);
       const invalid = isInvalid(node);
@@ -364,11 +483,24 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
         ...(node === document.activeElement ? { focused: true } : {}),
         ...(open === 'true' || open === 'false' ? { expanded: open === 'true' } : {}),
         ...(selection ? { selectedOptions: selection } : {}),
+        ...(choices ? { availableOptions: choices } : {}),
         ...(type === 'option' && node.id && activeIds.has(node.id) ? { active: true } : {}),
         // Tom Select sets aria-selected on the highlighted option, not the committed selection.
         ...(type === 'option' && node.hasAttribute('aria-selected') && !node.closest('.ts-dropdown') ? { selected: node.getAttribute('aria-selected') === 'true' } : {}),
       };
     });
+    const scrollRegions: { ref: string; label: string; axes: string[] }[] = [];
+    const { delegatedBody } = viewportOverflow();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    let panel = root instanceof HTMLElement ? root : walker.nextNode();
+    for (let scanned = 0; panel && scanned < 10_000 && scrollRegions.length < 20; scanned++, panel = walker.nextNode()) {
+      if (!(panel instanceof HTMLElement)) continue;
+      const axes = scrollableAxes(panel, delegatedBody);
+      if (!axes) continue;
+      const name = ariaName(panel, root) || panel.id || textOf(panel, 160);
+      scrollRegions.push({ ref: addRef(panel, 'scroll'), label: clean(name),
+        axes: [...(axes.horizontal ? ['horizontal'] : []), ...(axes.vertical ? ['vertical'] : [])] });
+    }
     world.workspaceBrowserRefs = refs;
     const validation: { type: string; label: string; message?: string }[] = [];
     for (const node of candidates) {
@@ -385,13 +517,88 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
       if (scopes.length >= 30) break;
     }
     return { title: clean(document.title), text: textOf(root === document ? document.body : root as HTMLElement, 6000), controls,
+      ...(scrollRegions.length ? { scrollRegions } : {}),
       ...(validation.length ? { validation } : {}),
       ...(unavailableControls.length ? { unavailableControls } : {}),
       ...(!command.scope ? { scopes } : {}),
     };
   }
-  const node = world.workspaceBrowserRefs?.get(command.ref);
-  if (!node?.isConnected || node.matches(protectedInput) || !visible(node) || inClosedPopup(node)) throw new Error('This control is stale or unavailable. Take a fresh snapshot.');
+  if (command.action === 'mark-hover') {
+    if (performance.timeOrigin === command.viewport.documentTime && location.href === command.viewport.url) {
+      indicate('hover', command.point.x, command.point.y);
+    }
+    return null;
+  }
+  const target = command.ref ? world.workspaceBrowserRefs?.get(command.ref) : undefined;
+  if (command.action === 'scroll') {
+    checkUnambiguousModal();
+    const horizontal = command.direction === 'left' || command.direction === 'right';
+    const amount = command.direction === 'up' || command.direction === 'left' ? -command.pixels : command.pixels;
+    const delta: ScrollToOptions = { left: horizontal ? amount : 0, top: horizontal ? 0 : amount, behavior: 'instant' };
+    const { style, delegatedBody } = viewportOverflow();
+    if (!command.ref) {
+      if (activeModal || modalBlocked) throw new Error('The page viewport is unavailable while a modal dialog is active.');
+      const overflow = horizontal ? style.overflowX : style.overflowY;
+      if (overflow === 'hidden' || overflow === 'clip') throw new Error('The page does not allow viewport scrolling on this axis.');
+      const before = horizontal ? scrollX : scrollY;
+      assertScrollReachable();
+      window.scrollBy(delta);
+      return before !== (horizontal ? scrollX : scrollY);
+    }
+    const region = target?.kind === 'scroll' ? target.node : undefined;
+    const axes = region?.isConnected && scrollableAxes(region, delegatedBody);
+    if (!region || !axes) throw new Error('This scroll region is stale or unavailable. Use a scroll region ref from a fresh snapshot.');
+    if (!(horizontal ? axes.horizontal : axes.vertical)) throw new Error('This scroll region does not scroll on that axis.');
+    const before = horizontal ? region.scrollLeft : region.scrollTop;
+    assertScrollReachable(region);
+    region.scrollBy(delta);
+    return before !== (horizontal ? region.scrollLeft : region.scrollTop);
+  }
+  const node = target?.node;
+  if (target?.kind !== 'control' || !node?.isConnected || node.matches(protectedInput) || !visible(node) || inClosedPopup(node)) {
+    throw new Error('This control is stale or unavailable. Take a fresh snapshot.');
+  }
+  if (command.action === 'select') {
+    checkUnambiguousModal();
+    if (!(node instanceof HTMLSelectElement) || backingSelect(node)) throw new Error('Use select with a native select control, not a custom dropdown.');
+    if (!selectable(node) || !insideModal(node)) throw new Error('This select is unavailable. Take a fresh snapshot.');
+    if (node.multiple) throw new Error('Browser select does not support multiple-selection controls.');
+    checkLink(node);
+    let index = -1;
+    for (const option of node.options) {
+      // :disabled includes options in a disabled optgroup; reject hidden options too.
+      if (option.value !== command.value || !optionAvailable(option)) continue;
+      if (index !== -1) throw new Error('More than one enabled option has that exact value.');
+      index = option.index;
+    }
+    if (index === -1) throw new Error('No enabled option matches that exact value.');
+    // The host's modal observation can be stale, particularly for closed shadow
+    // DOM. A native select cannot host an author shadow root; require that the
+    // browser can hit the select itself in the same task as the mutation.
+    if (!samplePoints(node.getBoundingClientRect()).some(point => hitAt(point) === node)) {
+      throw new Error('This select is not reachable in the active page. It may be offscreen, covered, or blocked by a modal dialog.');
+    }
+    if (node.selectedIndex === index) return false;
+    node.selectedIndex = index;
+    node.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  }
+  if (command.action === 'hover' || command.action === 'verify-hover') {
+    checkLink(node);
+    if (!exposed(node) || node.closest(embedded)) throw new Error('This control is unavailable. Take a fresh snapshot.');
+    const view = viewport();
+    const { left, top, right, bottom } = node.getBoundingClientRect();
+    const x = Math.floor((Math.max(0, left) + Math.min(innerWidth, right)) / 2);
+    const y = Math.floor((Math.max(0, top) + Math.min(innerHeight, bottom)) / 2);
+    if (command.action === 'verify-hover' && (x !== command.point.x || y !== command.point.y || JSON.stringify(view) !== JSON.stringify(command.viewport))) {
+      throw new Error('The hover target moved. Take a fresh snapshot.');
+    }
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !node.contains(hit)) throw new Error('This control is covered or outside the viewport. Scroll it into view before hovering.');
+    checkPoint(hit, x, y);
+    return { point: { x, y }, viewport: view };
+  }
   if (command.action === 'press') {
     checkLink(node);
     if (document.activeElement !== node) node.focus();
@@ -477,8 +684,9 @@ async function waitForBrowser(contents: WebContents, action: WaitAction, probe: 
 }
 
 export async function automateBrowser(contents: WebContents, origin: string, action: Exclude<BrowserToolAction, { action: 'open' }>, state: BrowserAutomationState, check: () => void, signal: AbortSignal): Promise<BrowserToolReply> {
-  async function run<T>(command: DomAction): Promise<T> {
-    const call = `(${inspectPage.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},${browserDomId},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}))`;
+  async function run<T>(command: DomAction, modalScope?: ModalScope): Promise<T> {
+    check();
+    const call = `(${inspectPage.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},${browserDomId},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}),${JSON.stringify(modalScope)})`;
     // Electron replaces uncaught renderer exceptions with a generic IPC error.
     const result: { value: T; error?: string } = await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{
       code: `(() => { try { return { value: ${call} }; } catch (error) { return { error: error.message }; } })()`,
@@ -503,17 +711,54 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     try { return await send(api.sendCommand.bind(api)); }
     finally { if (api.isAttached()) api.detach(); }
   }
+  async function inspectModalScope(send: WebContents['debugger']['sendCommand']): Promise<ModalScope> {
+    await send('DOM.enable');
+    // Initialize the DOM agent. A top-layer node can belong to a local child
+    // frame; only modal dialogs belonging to the main document affect its refs.
+    await send('DOM.getDocument', { depth: 0 });
+    const { nodeIds } = await send('DOM.getTopLayerElements');
+    let executionContextId: number | undefined;
+    let scope: ModalScope = null;
+    for (const nodeId of nodeIds) {
+      check();
+      const { node } = await send('DOM.describeNode', { nodeId });
+      if (node.localName !== 'dialog') continue;
+      if (executionContextId === undefined) {
+        const { frameTree } = await send('Page.getFrameTree');
+        const world = await send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'Workspace modal inspection' });
+        executionContextId = world.executionContextId;
+      }
+      const { object } = await send('DOM.resolveNode', { nodeId, executionContextId, objectGroup: 'workspace-modal' });
+      const { result, exceptionDetails } = await send('Runtime.callFunctionOn', {
+        objectId: object.objectId, returnByValue: true,
+        functionDeclaration: `function () {
+          if (this.ownerDocument !== document || !this.matches('dialog:modal')) return null;
+          return this.getRootNode() === document ? 'single' : 'shadow';
+        }`,
+      });
+      if (exceptionDetails) throw new Error('The modal dialog changed. Take a fresh snapshot.');
+      await send('Runtime.releaseObjectGroup', { objectGroup: 'workspace-modal' });
+      if (result.value !== 'single' && result.value !== 'shadow') continue;
+      if (scope) return 'multiple';
+      scope = result.value;
+    }
+    return scope;
+  }
+  const runWithModal = <T,>(command: DomAction) => dispatch(async send => run<T>(command, await inspectModalScope(send)));
+  async function checkMainFrame(send: WebContents['debugger']['sendCommand'], point: Point) {
+    const { frameTree } = await send('Page.getFrameTree');
+    const hit = await send('DOM.getNodeForLocation', point);
+    const { frameId, backendNodeId } = hit;
+    // Chromium can return the frame owner in the main document for an out-of-process frame.
+    const { node } = await send('DOM.describeNode', { backendNodeId });
+    if (frameId !== frameTree.frame.id || ['iframe', 'frame', 'object', 'embed'].includes(node.localName)) {
+      throw new Error('Pointer input must be on the main page, not an embedded frame.');
+    }
+    return hit;
+  }
   async function click(point: Point, checkFrame = false) {
     await dispatch(async send => {
-      if (checkFrame) {
-        const { frameTree } = await send('Page.getFrameTree');
-        const { frameId, backendNodeId } = await send('DOM.getNodeForLocation', { x: point.x, y: point.y });
-        // Chromium can return the frame owner in the main document for an out-of-process frame.
-        const { node } = await send('DOM.describeNode', { backendNodeId });
-        if (frameId !== frameTree.frame.id || ['iframe', 'frame', 'object', 'embed'].includes(node.localName)) {
-          throw new Error('Click points must be on the main page, not an embedded frame.');
-        }
-      }
+      if (checkFrame) await checkMainFrame(send, point);
       check();
       const mouse = { ...point, button: 'left', clickCount: 1 };
       await send('Input.dispatchMouseEvent', { ...mouse, type: 'mousePressed' });
@@ -522,10 +767,13 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     });
     return { text: 'Clicked. Take a fresh snapshot to see the result.' };
   }
-  if (action.action === 'wait') return waitForBrowser(contents, action, run<boolean>, signal, check);
+  if (action.action === 'wait') {
+    const probe = action.until.kind === 'control-ready' ? runWithModal<boolean> : run<boolean>;
+    return waitForBrowser(contents, action, probe, signal, check);
+  }
   if (action.action === 'snapshot') {
     const token = randomUUID();
-    const page = await run<object>({ ...action, token });
+    const page = await runWithModal<object>({ ...action, token });
     state.snapshot = token;
     return { text: JSON.stringify({ url: contents.getURL(), ...page }, null, 2) };
   }
@@ -550,7 +798,36 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     const y = Math.floor((action.y + 0.5) * viewport.height / height);
     return click(await run<Point>({ action: 'click-point', x, y, viewport }), true);
   }
-  if (!state.snapshot || !action.ref.startsWith(`${state.snapshot}:`)) throw new Error('This control is stale or unavailable. Take a fresh snapshot.');
+  if (action.ref !== undefined && (!state.snapshot || !action.ref.startsWith(`${state.snapshot}:`))) {
+    throw new Error('This ref is stale or unavailable. Take a fresh snapshot.');
+  }
+  if (action.action === 'scroll') {
+    const moved = await runWithModal<boolean>(action);
+    return { text: moved ? 'Scrolled. Take a fresh snapshot or screenshot to see the result.' : 'No scroll movement (the target may be at its boundary).' };
+  }
+  if (action.action === 'hover') {
+    const target = await dispatch(async send => {
+      const target = await run<HoverTarget>(action);
+      const { point } = target;
+      const first = await checkMainFrame(send, point);
+      await run({ action: 'verify-hover', ref: action.ref, ...target });
+      const latest = await send('DOM.getNodeForLocation', point);
+      if (latest.frameId !== first.frameId || latest.backendNodeId !== first.backendNodeId) {
+        throw new Error('The hover target changed. Take a fresh snapshot.');
+      }
+      check();
+      await send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
+      return target;
+    });
+    // A page can react to the marker via CSS or a mutation observer. Never let it
+    // affect hit-testing for this move, and don't draw after navigation or revoke.
+    await run({ action: 'mark-hover', ref: action.ref, ...target }).catch(() => {});
+    return { text: 'Hovered. Take a fresh snapshot to see the result.' };
+  }
+  if (action.action === 'select') {
+    const changed = await runWithModal<boolean>(action);
+    return { text: `${changed ? 'Selected the option.' : 'The option was already selected.'} Take a fresh snapshot to verify selectedOptions.` };
+  }
   if (action.action === 'click') return click(await run<Point>(action));
   if (action.action === 'press') {
     const { key } = action;

@@ -12,6 +12,7 @@ const electron = require('electron');
 const { _electron } = require('playwright');
 const { browserInputRoutes, checkBrowserInputs } = require('./fixtures/browser-input.cjs');
 const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
+const { actionsPage, actionFramePage, modalFramePage, checkBrowserActions } = require('./fixtures/browser-actions.cjs');
 
 const appDir = path.resolve(__dirname, '../..');
 const exec = promisify(execFile);
@@ -2803,7 +2804,9 @@ test('Workspace Browser selects custom options and accepts keyboard and screensh
 
 test('Workspace Browser fills, saves, waits, and verifies scoped forms', { timeout: 60_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkForms: true }));
 
-async function runBrowserFixture({ checkInputs = false, checkForms = false } = {}) {
+test('Workspace Browser scrolls the page and panels, hovers and selects native values', { timeout: 60_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkActions: true }));
+
+async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -2826,7 +2829,13 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false } = {
     <h1>Native Browser Page</h1><label>Name <input id="name"></label>
     <input type="password" aria-label="Private password"><button onclick="document.querySelector('output').textContent = document.querySelector('#name').value">Apply name</button>
     <output></output>`;
-  const inputRoutes = checkInputs ? await browserInputRoutes() : undefined;
+  const inputRoutes = checkInputs || checkActions ? await browserInputRoutes() : undefined;
+  if (checkActions) {
+    const mime = 'text/html; charset=utf-8';
+    inputRoutes.set('/actions', { mime, body: actionsPage });
+    inputRoutes.set('/action-frame', { mime, body: actionFramePage });
+    inputRoutes.set('/modal-frame', { mime, body: modalFramePage });
+  }
   const external = 'https://preview.example.test';
   const visited = [];
   let finishSlowPage;
@@ -2952,7 +2961,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false } = {
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs && !checkForms) {
+    if (!checkInputs && !checkForms && !checkActions) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -2997,7 +3006,12 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false } = {
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
-    if (checkInputs || checkForms) {
+    if (checkActions) {
+      const denied = await tool({ action: 'scroll', direction: 'down' });
+      assert.equal(denied.isError, true);
+      assert.match(denied.content[0].text, /Share a Browser/);
+    }
+    if (checkInputs || checkForms || checkActions) {
       await share.click();
       await stop.waitFor();
       const { id } = await readGuest();
@@ -3022,6 +3036,24 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false } = {
             await stop.waitFor();
           },
         });
+      } else if (checkActions) {
+        const opened = await tool({ action: 'open', url: `${origin}/actions` });
+        assert.equal(opened.isError, false, JSON.stringify(opened.content));
+        await right.getByRole('tab', { name: 'Browser actions fixture', exact: true }).locator('svg.lucide-globe').waitFor();
+        const beforeDomActionInRenderer = (action, script) => desktop.evaluate(({ webContents }, { id, action, script }) => {
+          const guest = webContents.fromId(id);
+          const execute = guest.executeJavaScriptInIsolatedWorld.bind(guest);
+          guest.executeJavaScriptInIsolatedWorld = async (world, scripts, userGesture) => {
+            // Exercise the gap after the host's top-layer inspection, at a deterministic point.
+            if (scripts.some(({ code }) => code.includes(`{"action":"${action}",`))) {
+              guest.executeJavaScriptInIsolatedWorld = execute;
+              await guest.executeJavaScript(script);
+            }
+            return execute(world, scripts, userGesture);
+          };
+        }, { id, action, script });
+        await checkBrowserActions({ origin, tool, evaluateGuest, beforeDomActionInRenderer,
+          stopSharing: async () => { await stop.click(); await share.waitFor(); } });
       } else await checkBrowserInputs({ origin, tool, evaluateGuest });
       return;
     }
