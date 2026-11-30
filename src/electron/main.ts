@@ -23,7 +23,7 @@ import { createJiraCredentialStore } from './jira-credentials';
 import { installApplicationMenu, updateApplicationMenu } from './application-menu';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
-import { browserProfile } from './browser-profile';
+import { browserPopupProfiles, browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
@@ -41,6 +41,8 @@ const browserHistory = createBrowserHistoryStore(join(app.getPath('userData'), '
 const browser = createBrowserViews({
   View: WebContentsView,
   profile: browserProfile,
+  // Re-audit the native child creation and navigation order before bumping this version.
+  popupProfiles: process.versions.electron === '45.4.1' ? browserPopupProfiles : undefined,
   openExternal: (url) => shell.openExternal(url),
   history: browserHistory,
   historyChanged(root) {
@@ -183,7 +185,16 @@ async function openWindow(): Promise<void> {
     },
   });
   window = next;
-  next.on('close', () => saveWindowState(stateFile, next));
+  next.on('close', () => {
+    browser.suspendPopups(next, true);
+    saveWindowState(stateFile, next);
+  });
+  next.on('blur', () => browser.suspendPopups(next, false));
+  next.on('hide', () => browser.suspendPopups(next, true));
+  next.on('minimize', () => browser.suspendPopups(next, true));
+  next.on('resize', () => browser.resizePopupSurfaces(next));
+  next.on('show', () => browser.suspendPopups(next, true));
+  next.on('restore', () => browser.suspendPopups(next, true));
   next.on('closed', () => {
     if (window !== next) return;
     resetWindowViews();
@@ -492,6 +503,11 @@ app.whenReady().then(async () => {
   ipcMain.handle(channels.browserCommand, (event, scope: unknown, command: unknown) => {
     const owner = requireApplicationWindow(event);
     return browser.command(owner, ...readBrowserRequest(activeRoot, scope, command));
+  });
+  ipcMain.handle(channels.browserPopupCommand, (event, scope: unknown, command: unknown) => {
+    const owner = requireApplicationWindow(event);
+    if (!rendererReady) throw new Error('Workspace is not ready.');
+    return browser.popupCommand(owner, activeRoot, scope, command);
   });
   ipcMain.handle(channels.openBrowserExternally, (event, scope: unknown, page: unknown) => {
     const owner = requireApplicationWindow(event);

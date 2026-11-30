@@ -7,7 +7,7 @@ import type { McpApp } from './mcp-app';
 import type { PiHistory, PiHistoryRef } from './pi-history';
 import type { ChangedRepo, PatchRequest } from './git-changes';
 import type { PiAlertNavigation, PiAlertsSnapshot, PiAlertsUpdate } from './pi-alerts';
-import type { BrowserCommand, BrowserFindEvent, BrowserOpenRequest, BrowserScope, BrowserState, BrowserVisit } from './browser';
+import type { BrowserCommand, BrowserFindEvent, BrowserOpenRequest, BrowserPopupCommand, BrowserScope, BrowserState, BrowserVisit } from './browser';
 import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxNowChange, InboxRef, InboxSnapshot } from './inbox';
 
 export type BackendStatus = { state: 'ready' };
@@ -117,6 +117,8 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   markPiAlertsRead(root: string): Promise<void>;
   openPiAlert(root: string, id: string): Promise<PiAlertNavigation>;
   browserCommand(scope: BrowserScope, command: BrowserCommand): Promise<void>;
+  // A positive placement is complete only on a literal true response.
+  browserPopupCommand?(scope: BrowserScope, command: BrowserPopupCommand): Promise<boolean | void>;
   openBrowserExternally(scope: BrowserScope, page: string): Promise<void>;
   browserHistory(root: string): Promise<BrowserVisit[]>;
   clearBrowserHistory(root: string): Promise<void>;
@@ -207,6 +209,7 @@ export const channels = {
   readFile: 'workspace:read-file',
   fileVersion: 'workspace:file-version',
   browserCommand: 'browser:command',
+  browserPopupCommand: 'browser:popup-command',
   openBrowserExternally: 'browser:open-externally',
   browserHistory: 'browser:history',
   clearBrowserHistory: 'browser:clear-history',

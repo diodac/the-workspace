@@ -7,7 +7,16 @@ export type BrowserVisit = { origin: string; visitedAt: number };
 export type BrowserState = {
   id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean;
   externalPage?: string; sharedAttachment?: string; error?: string;
+  popupSetup?: string; privatePopup?: BrowserPopupState; privateLayout?: { token: string };
 };
+export const browserPopupBarHeight = 72;
+export type BrowserPopupState =
+  | { kind: 'idle'; token?: string; notice?: string }
+  | { kind: 'armed'; token: string }
+  | { kind: 'open'; token: string; page?: { token: string; url: string } };
+export type BrowserPopupControl = { action: 'prepare' | 'arm' | 'disarm' | 'close'; token: string };
+export type BrowserPopupCommand = BrowserPopupControl
+  | { action: 'present'; token: string; sequence: number; bounds: BrowserBounds | null; chrome: BrowserBounds | null; viewport: { width: number; height: number } };
 export const browserFindTextLimit = 256;
 export type BrowserFindCommand = { session: string } & (
   | { action: 'find-open'; fromGuest: boolean }

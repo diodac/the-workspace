@@ -1,0 +1,278 @@
+import { randomUUID } from 'node:crypto';
+import type { BrowserWindow, HandlerDetails, Rectangle, Session, WebContents, WebContentsView, WebPreferences, WindowOpenHandlerResponse } from 'electron';
+import { browserUrl, type BrowserPopupControl, type BrowserPopupState } from '../shared/browser';
+
+const consentMs = 30_000;
+const initialLoadMs = 30_000;
+export const browserPopupPresentationMs = 4_000;
+const presentationFailure = 'The popup was closed because the Browser could not display it. Check the source page and try again.';
+const deny = { action: 'deny' } as const;
+const notAvailable = 'The private popup is no longer available. Check the source page and try again.';
+
+export const privateBrowserPreferences = {
+  sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInWorker: false,
+  nodeIntegrationInSubFrames: false, webviewTag: false, enableWebSQL: false, webSecurity: true,
+  allowRunningInsecureContent: false, javascript: true, zoomFactor: 1, devTools: false,
+  disableDialogs: true, navigateOnDragDrop: false, spellcheck: false, plugins: false,
+  disableHtmlFullscreenWindowResize: true, focusOnNavigation: false,
+} satisfies WebPreferences;
+
+export function lockPrivateBrowserSurface(contents: WebContents) {
+  // window.moveTo/resizeTo are not allowed to resize the app window or its views.
+  contents.on('content-bounds-updated', event => event.preventDefault());
+  // Electron's default Bluetooth chooser can select a device without a host UI.
+  contents.on('select-bluetooth-device', (event, _devices, select) => {
+    event.preventDefault();
+    select('');
+  });
+  contents.on('select-client-certificate', (event, _url, _certificates, select) => {
+    event.preventDefault();
+    // Electron accepts no argument to decline its default first-certificate choice.
+    (select as (certificate?: Parameters<typeof select>[0]) => void)();
+  });
+}
+
+function committedPage(contents: WebContents) {
+  try {
+    if (!contents.isDestroyed()) {
+      const frame = contents.mainFrame;
+      const url = browserUrl(frame.url)?.href;
+      if (!frame.detached && !frame.isDestroyed() && url) return { url, process: frame.processId, routing: frame.routingId };
+    }
+  } catch { /* No verifiable primary frame. */ }
+}
+
+type Child = {
+  token: string;
+  loadTimer?: ReturnType<typeof setTimeout>;
+  presentation?: { until: number; timer: ReturnType<typeof setTimeout> };
+  contents?: WebContents;
+  view?: WebContentsView;
+  page?: NonNullable<ReturnType<typeof committedPage>> & { token: string };
+  hasCommitted?: true;
+};
+
+export function createBrowserPopups({ View, owner, session, source, eligible, sourceDocument, changed }: {
+  View: typeof WebContentsView; owner: BrowserWindow; session: Session; source: WebContents;
+  eligible(page: string): boolean; sourceDocument(): string | undefined; changed(): void;
+}) {
+  let offer: { page: string; token: string } | undefined;
+  let armed: { page: string; token: string; until: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  let child: Child | undefined;
+  let bounds: Rectangle | undefined;
+  let notice: string | undefined;
+  const closing = new Set<Promise<void>>();
+
+  function disarm() {
+    offer = undefined;
+    if (!armed) return false;
+    clearTimeout(armed.timer);
+    armed = undefined;
+    return true;
+  }
+
+  function retire(contents: WebContents) {
+    if (contents.isDestroyed()) return;
+    const done = new Promise<void>(resolve => contents.once('destroyed', resolve));
+    closing.add(done);
+    void done.then(() => {
+      closing.delete(done);
+      if (!closing.size) changed();
+    });
+    contents.close({ waitForBeforeUnload: false });
+  }
+
+  function finish(target: Child, message?: string) {
+    if (child !== target) return;
+    child = undefined;
+    clearTimeout(target.loadTimer);
+    clearPresentation(target);
+    if (target.view) {
+      target.view.setVisible(false);
+      if (!owner.isDestroyed()) owner.contentView.removeChildView(target.view);
+    }
+    if (target.contents) retire(target.contents);
+    notice = message;
+    changed();
+  }
+
+  function clearPresentation(target: Child) {
+    clearTimeout(target.presentation?.timer);
+    target.presentation = undefined;
+  }
+
+  function awaitPresentation(target: Child) {
+    // Do not renew an unacknowledged deadline on history/URL churn.
+    if (target.presentation) return;
+    const timer = setTimeout(() => finish(target, presentationFailure), browserPopupPresentationMs);
+    timer.unref();
+    target.presentation = { timer, until: performance.now() + browserPopupPresentationMs };
+  }
+
+  function attach(target: Child, guest: WebContents, sourcePage: string) {
+    // Never use parsed BrowserWindow options. Adopt *only* Electron's native
+    // guest to keep Blink's opener/referrer/method/cookie semantics intact.
+    guest.setWindowOpenHandler(() => deny);
+    guest.on('login', event => event.preventDefault());
+    lockPrivateBrowserSurface(guest);
+    const guard = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
+      if (child === target && browserUrl(details.url)) return;
+      details.preventDefault();
+      if (details.isMainFrame) finish(target, 'The popup was closed: only HTTP(S) addresses without credentials are allowed.');
+    };
+    guest.on('will-frame-navigate', guard);
+    guest.on('will-redirect', guard);
+    if (child !== target || !bounds || sourceDocument() !== sourcePage || guest.session !== session) {
+      retire(guest);
+      finish(target, notAvailable);
+      return;
+    }
+    target.contents = guest;
+    guest.once('destroyed', () => finish(target));
+    try {
+      // v45.4.1 replaces preferences when adopting an existing WebContents.
+      // Repeat the exact policy for the child's later renderer processes.
+      target.view = new View({ webContents: guest, webPreferences: { ...privateBrowserPreferences, session } });
+      target.view.setVisible(false);
+      owner.contentView.addChildView(target.view);
+    } catch { finish(target, 'Could not attach the private popup.'); return; }
+    guest.on('did-start-navigation', ({ isMainFrame }) => {
+      if (child !== target || !isMainFrame || !target.page) return;
+      // Do not display a new document underneath the previous address.
+      target.view?.setVisible(false);
+      target.page = undefined;
+      target.loadTimer = setTimeout(() => finish(target, 'The popup did not finish navigating in time.'), initialLoadMs);
+      target.loadTimer.unref();
+      changed();
+    });
+    function commit(url: string) {
+      if (child !== target) return;
+      // Chromium starts with an empty document even for an HTTP(S) target.
+      // It gets no presentation token and remains hidden until a real commit.
+      if (!target.hasCommitted && url === 'about:blank') return;
+      const actual = committedPage(guest);
+      if (!actual || actual.url !== browserUrl(url)?.href) {
+        finish(target, 'The popup was closed: its address could not be verified.');
+        return;
+      }
+      clearTimeout(target.loadTimer);
+      target.view?.setVisible(false);
+      target.hasCommitted = true;
+      target.page = { token: randomUUID(), ...actual };
+      awaitPresentation(target);
+      changed();
+    }
+    guest.on('did-navigate', (_event, url) => commit(url));
+    guest.on('did-navigate-in-page', (_event, url, main, process, routing) => {
+      const live = committedPage(guest);
+      if (main && live?.url === browserUrl(url)?.href && live?.process === process && live?.routing === routing) commit(url);
+    });
+    guest.on('did-fail-load', (_event, code, _description, url, main, process, routing) => {
+      if (!main || code === -3) return;
+      const page = target.page;
+      // A late failure from a superseded frame must not hide a presented page.
+      if (page && (browserUrl(url)?.href !== page.url || (process >= 0 && process !== page.process)
+        || (routing >= 0 && routing !== page.routing))) return;
+      finish(target, 'The popup page could not be loaded.');
+    });
+    guest.on('render-process-gone', () => finish(target, 'The popup page stopped.'));
+  }
+
+  function open(details: HandlerDetails): WindowOpenHandlerResponse {
+    if (!armed || child) return deny;
+    const consent = armed;
+    disarm(); // The first request consumes consent, including a refused request.
+    if (!bounds || performance.now() >= consent.until || !eligible(consent.page)) { changed(); return deny; }
+    if (!browserUrl(details.url) || !['foreground-tab', 'background-tab', 'new-window'].includes(details.disposition)) {
+      notice = 'Popup blocked: only new HTTP(S) pages without credentials are supported.';
+      changed();
+      return deny;
+    }
+    const document = sourceDocument();
+    if (!document) { changed(); return deny; }
+    const target: Child = { token: randomUUID() };
+    target.loadTimer = setTimeout(() => finish(target, 'The popup did not open a verifiable page in time.'), initialLoadMs);
+    target.loadTimer.unref();
+    child = target;
+    changed();
+    return {
+      action: 'allow', outlivesOpener: false,
+      overrideBrowserWindowOptions: { webPreferences: { ...privateBrowserPreferences, session } },
+      createWindow(options) {
+        // Electron 45.4.1 supplies a native child and requires that exact
+        // WebContents back. It does not emit did-create-window on this path.
+        // electron.d.ts omits the injected webContents on this callback type.
+        const { webContents } = options as typeof options & { webContents?: WebContents };
+        if (!webContents) throw new Error('Electron did not supply the native popup contents.');
+        attach(target, webContents, document);
+        return webContents;
+      },
+    };
+  }
+  source.setWindowOpenHandler(open);
+
+  return {
+    active: () => Boolean(child),
+    state(page: string | undefined): BrowserPopupState {
+      if (child) return { kind: 'open', token: child.token,
+        page: child.page && { token: child.page.token, url: child.page.url } };
+      if (armed) return { kind: 'armed', token: armed.token };
+      if (!page || !bounds || closing.size) offer = undefined;
+      else if (offer?.page !== page) offer = { page, token: randomUUID() };
+      return { kind: 'idle', token: offer?.token, notice };
+    },
+    sourcePosition(next: Rectangle | undefined) {
+      bounds = next;
+      if (!bounds) disarm();
+    },
+    conceal() {
+      child?.view?.setVisible(false);
+      if (child?.page) awaitPresentation(child);
+    },
+    hide() {
+      bounds = undefined;
+      const wasArmed = disarm();
+      if (child) finish(child);
+      else if (wasArmed) changed();
+    },
+    present(expected: string, next: Rectangle, unchanged: boolean) {
+      const target = child;
+      const page = target?.page;
+      if (!target?.view || !target.contents || page?.token !== expected) return false;
+      if (target.presentation && performance.now() >= target.presentation.until) {
+        finish(target, presentationFailure);
+        return false;
+      }
+      const live = committedPage(target.contents);
+      if (!live || live.url !== page.url || live.process !== page.process || live.routing !== page.routing) return false;
+      if (!unchanged) {
+        target.view.setVisible(false);
+        target.view.setBounds(next);
+        target.view.setVisible(true);
+      }
+      clearPresentation(target);
+      return true;
+    },
+    reset(close: boolean) {
+      const hadOffer = Boolean(offer);
+      const wasArmed = disarm();
+      if (child && (close || !child.contents)) finish(child);
+      else if (wasArmed || hadOffer) changed();
+    },
+    async whenClosed() { await Promise.all(closing); },
+    command({ action, token }: BrowserPopupControl) {
+      if (action === 'arm') {
+        if (!bounds || child || armed || closing.size || offer?.token !== token || !eligible(offer.page)) throw new Error(notAvailable);
+        const page = offer.page;
+        offer = undefined;
+        notice = undefined;
+        const timer = setTimeout(() => { disarm(); changed(); }, consentMs);
+        timer.unref();
+        armed = { token: randomUUID(), page, timer, until: performance.now() + consentMs };
+        changed();
+      } else if (action === 'disarm') {
+        if (armed?.token === token && disarm()) changed();
+      } else if (action === 'close' && child?.token === token) finish(child);
+    },
+  };
+}

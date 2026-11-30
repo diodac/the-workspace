@@ -119,7 +119,7 @@ Use **Open Browser** again to add another independent card in the same or a diff
 
 **Stop sharing** revokes access only to that card without undoing actions already sent. If no grants remain and Pi opens a page without an ID, it gets a new card, not access to the old one. Entering an address on another origin also revokes access to that card. While sharing is active, links and redirects to another origin are blocked. After a Workspace restart, Browser cards return to their saved zones and reopen their last URLs when shown. Unsent forms and Pi access do not return. Closing a card removes it from the layout.
 
-Browser cards in the same workspace share a profile that keeps persistent cookies and site data across app restarts. Sites decide how long sign-ins last. The profile is separate from other workspaces and Chrome. Browser blocks popups and downloads.
+Ordinary Browser cards in the same workspace share a profile that keeps persistent cookies and site data across app restarts. Sites decide how long sign-ins last. The profile is separate from other workspaces and Chrome. Ordinary cards block popups, even when they are not shared. Downloads are blocked in all Browser cards.
 
 Use the clock button beside the address bar to see or clear this workspace’s Browser history. Suggestions come only from this local history; typing or highlighting a suggestion makes no network request. Use ↑/↓ and Enter or click an option to open it. Escape dismisses suggestions without changing what you typed. Enter with no option selected opens the typed address. If the page navigates independently, the bar keeps an active edit until you leave the field, then shows the current address.
 
@@ -140,6 +140,16 @@ Press **⌘F** on macOS or **Ctrl+F** on other supported desktop platforms when 
 Click **Open in default browser** (the arrow-out-of-a-square icon) in the card’s toolbar to open its current, loaded HTTP(S) page outside Workspace. An edited address must be loaded before you can open it. If the page changes before Workspace can handle the click, check the displayed address and click again. If a stopped or failed navigation leaves the action unavailable, reload the page first.
 
 The default browser gets the full page address, including any query or fragment. It uses its own profile: Workspace does not copy cookies, sign-ins, form data, or other session state. This does not change which cards are shared. Only the user can use this toolbar action; it is not available to pages or to Pi.
+
+### Allow a native popup in a private card
+
+Open a new, blank Browser card and choose **Start private popup session** before entering the site address. A separate, temporary profile keeps cookies and site data for private popup cards in this workspace only. Existing Browser sign-ins are not copied. The source card cannot be shared with Pi, even after the popup closes. The popup is not a shareable card and never appears in Pi’s Browser list. Open a separate ordinary card to work with Pi.
+
+When the source page is ready, click **Allow next popup**, then use the site. This authorizes the next new-window request from the card (including its frames) for up to 30 seconds; Workspace cannot tell whether that request came from your next click. A refused request also uses up the permission. Cancel it from the toolbar, or hide the card, leave the Workspace window, or navigate to revoke it. Switching tabs in the same panel hides the source; selecting another panel does not hide a source that is still visible. An open child closes when the source navigates, is hidden or closes, or when you click **Close popup**. If the Browser cannot display a committed child promptly, it closes the child and returns to the source as soon as the source layout is ready. It cannot open another popup. The read-only **Private popup address** shows the child’s committed main-frame URL, not a title or a URL supplied by the opener.
+
+The child uses Chromium’s real `window.open`, `target="_blank"` and form-submission behavior, including the original POST and redirects when allowed. Chromium and the site decide whether there is an opener (`noopener`, cross-origin rules and isolation headers still apply) and which cookies are sent. Popup targets and navigations must be HTTP(S) without embedded credentials. Blank-window-then-navigate flows (`about:blank`, `window.open()` with no URL), non-web protocols, permissions and downloads are not supported. This does not bypass Google or other providers’ restrictions on embedded sign-in.
+
+Private source addresses are not saved to the layout or Browser history; the popup’s address is not saved there either. Electron can still include the full attempted URL in a local warning on a failed navigation. This is profile isolation, not anonymity: the app declines TLS client certificates for requests attributed to the private view, but Electron may select a platform certificate for an unattributed request (for example, from a worker). **Browser → Clear browsing data…** also closes these popups and clears their separate profile. Private sign-ins and popup permission do not survive restart.
 
 ## MCP Apps in the Workspace
 
