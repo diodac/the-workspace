@@ -1,6 +1,6 @@
 import { installGitViewer, viewerOrigin } from './git-viewer';
 import { webUrl } from '../shared/web-url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, shell, WebContentsView } from 'electron';
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
 import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
@@ -23,6 +23,7 @@ import { createJiraCredentialStore } from './jira-credentials';
 import { installApplicationMenu, updateApplicationMenu } from './application-menu';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
+import { browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
@@ -38,6 +39,9 @@ let rendererReady = false;
 let settingsRequested = false;
 const browserHistory = createBrowserHistoryStore(join(app.getPath('userData'), 'browser-history'));
 const browser = createBrowserViews({
+  View: WebContentsView,
+  profile: browserProfile,
+  openExternal: (url) => shell.openExternal(url),
   history: browserHistory,
   historyChanged(root) {
     if (root === activeRoot && window && !window.isDestroyed()) window.webContents.send(channels.browserHistoryChanged, root);
@@ -488,6 +492,11 @@ app.whenReady().then(async () => {
   ipcMain.handle(channels.browserCommand, (event, scope: unknown, command: unknown) => {
     const owner = requireApplicationWindow(event);
     return browser.command(owner, ...readBrowserRequest(activeRoot, scope, command));
+  });
+  ipcMain.handle(channels.openBrowserExternally, (event, scope: unknown, page: unknown) => {
+    const owner = requireApplicationWindow(event);
+    if (!rendererReady) throw new Error('Workspace is not ready.');
+    return browser.openExternally(owner, activeRoot, scope, page);
   });
   ipcMain.handle(channels.browserHistory, async (event, input: unknown) => {
     requireApplicationWindow(event);

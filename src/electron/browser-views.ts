@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { WebContentsView, type BrowserWindow } from 'electron';
+import type { BrowserWindow, Session, WebContentsView } from 'electron';
 import { browserAddress, browserFindTextLimit, browserUrl, isLocalBrowserUrl, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserFindEvent, type BrowserOpenRequest, type BrowserScope, type BrowserState } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
 import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } from './browser-automation';
@@ -7,7 +7,6 @@ import { createBrowserChannels, type BrowserPiEndpoint } from './browser-bridge'
 import { browserDiagnosticsWindowMs, readBrowserDiagnostics } from './browser-diagnostics';
 import { createBrowserFind } from './browser-find';
 import type { createBrowserHistoryStore } from './browser-history';
-import { browserProfile } from './browser-profile';
 import { createBrowserSessions, type BrowserSessionWork } from './browser-sessions';
 
 type BrowserView = ReturnType<typeof createBrowserView>;
@@ -18,14 +17,19 @@ type ResolvePi = (scope: BrowserTask, attachment: string) => BrowserPiEndpoint |
 type ResolvePiPath = (scope: BrowserTask, attachment: string) => string | undefined;
 type AgentChannel = { explicitCardId: boolean; sessions: ReturnType<typeof createBrowserSessions> };
 const sameTask = (a: BrowserTask, b: BrowserTask) => a.root === b.root && a.taskId === b.taskId;
+const unavailableExternalPage = 'This Browser page is no longer available. Check the address and try again.';
 
-export function readBrowserRequest(root: string | undefined, scope: unknown, input: unknown): [BrowserScope, BrowserCommand] {
+function readBrowserScope(root: string | undefined, scope: unknown): BrowserScope {
   const { root: requestedRoot, id, taskId } = (scope ?? {}) as Record<string, unknown>;
   if (!root || requestedRoot !== root || !isTerminalKey(id) || typeof taskId !== 'string' || !taskId || taskId.length > 512) {
     throw new Error('Invalid browser scope.');
   }
+  return { root, id, taskId };
+}
+
+export function readBrowserRequest(root: string | undefined, scope: unknown, input: unknown): [BrowserScope, BrowserCommand] {
+  const key = readBrowserScope(root, scope);
   const { action, bounds, attachment, url, session, token, text, forward, fromGuest, restorePageFocus } = (input ?? {}) as Record<string, unknown>;
-  const key = { root, id, taskId };
   if (action === 'mount' || action === 'unmount' || action === 'back' || action === 'forward' || action === 'reload' || action === 'cancel' || action === 'stop') return [key, { action }];
   if (action === 'share' && isTerminalKey(attachment)) return [key, { action, attachment }];
   if (isTerminalKey(session)) {
@@ -45,7 +49,10 @@ export function readBrowserRequest(root: string | undefined, scope: unknown, inp
   throw new Error('Invalid browser command.');
 }
 
-export function createBrowserViews({ resolvePi, watchPiEnd, publish, publishFind, requestOpen, approveOrigin, history, historyChanged }: {
+export function createBrowserViews({ View, profile, openExternal, resolvePi, watchPiEnd, publish, publishFind, requestOpen, approveOrigin, history, historyChanged }: {
+  View: typeof WebContentsView;
+  profile(root: string): Session;
+  openExternal(url: string): Promise<void>;
   history: ReturnType<typeof createBrowserHistoryStore>;
   historyChanged(root: string): void;
   resolvePi: ResolvePi;
@@ -62,7 +69,10 @@ export function createBrowserViews({ resolvePi, watchPiEnd, publish, publishFind
   const resolvePath: ResolvePiPath = (scope, attachment) => resolvePi(scope, attachment)?.path;
 
   function makeView(owner: BrowserWindow, scope: BrowserScope) {
-    return createBrowserView(owner, scope, resolvePath, (state) => publish(owner, state), (event) => publishFind(owner, event), (url) => {
+    const surface = new View({ webPreferences: {
+      session: profile(scope.root), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, disableDialogs: true,
+    } });
+    return createBrowserView(surface, owner, scope, resolvePath, (state) => publish(owner, state), (event) => publishFind(owner, event), (url) => {
       if (clearing.has(scope.root)) return;
       void history.record(scope.root, url).then((stored) => {
         if (stored) historyChanged(scope.root);
@@ -212,6 +222,18 @@ export function createBrowserViews({ resolvePi, watchPiEnd, publish, publishFind
       await entry.view.command(command);
       if (command.action === 'place' && entry.view.isPlaced()) pending.get(scope.id)?.(entry.view);
     },
+    async openExternally(owner: BrowserWindow, root: string | undefined, request: unknown, page: unknown) {
+      const scope = readBrowserScope(root, request);
+      const entry = views.get(scope.id);
+      if (!entry || entry.owner !== owner || !sameTask(entry.scope, scope) || clearing.has(scope.root) || !isTerminalKey(page)) {
+        throw new Error(unavailableExternalPage);
+      }
+      const url = entry.view.externalUrl(page);
+      if (!url) throw new Error(unavailableExternalPage);
+      // Do not yield between validating the live view and submitting this exact URL.
+      try { await openExternal(url); }
+      catch { throw new Error('Could not open this page in the default browser.'); }
+    },
     clearHistory,
     async clearData(root: string) {
       if (clearing.has(root)) throw new Error('The Workspace is already clearing browser data.');
@@ -233,9 +255,9 @@ export function createBrowserViews({ resolvePi, watchPiEnd, publish, publishFind
         }
         const [historyResult, profileResult] = await Promise.allSettled([clearHistory(root), (async () => {
           await Promise.all(closedViews);
-          const profile = browserProfile(root);
-          await profile.clearData();
-          await profile.cookies.flushStore();
+          const session = profile(root);
+          await session.clearData();
+          await session.cookies.flushStore();
         })()]);
         if (historyResult.status === 'rejected' || profileResult.status === 'rejected') throw new Error('Could not clear browsing data.');
       } finally {
@@ -260,11 +282,8 @@ export function createBrowserViews({ resolvePi, watchPiEnd, publish, publishFind
   };
 }
 
-function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi: ResolvePiPath,
+function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: BrowserScope, resolvePi: ResolvePiPath,
   publish: (state: BrowserState) => void, publishFind: (event: BrowserFindEvent) => void, recordVisit: (url: string) => void) {
-  const view = new WebContentsView({ webPreferences: {
-    session: browserProfile(scope.root), sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, disableDialogs: true,
-  } });
   const contents = view.webContents;
   // A card that was closed or navigated by the user while an origin prompt
   // was pending cannot subsequently become an automatically granted card.
@@ -292,12 +311,69 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   const find = createBrowserFind(owner, contents, scope.id, () => !closed && placed && Boolean(state.url) && !state.loading
     && !owner.isDestroyed() && !owner.isMinimized() && !contents.isDestroyed() && !contents.isLoadingMainFrame(), publishFind);
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
+  // An issued command is fenced before Electron reports its start. A late
+  // did-stop-loading from the previous navigation must not clear that fence.
+  type ExternalNavigation = { observed: boolean; stopping?: boolean };
+  type ExternalInPage = { url: string; stopping?: boolean };
+  type ExternalFrame = { url: URL; processId: number; routingId: number };
+  let externalNavigation: ExternalNavigation | undefined;
+  let externalInPage: ExternalInPage | undefined;
+  let externalDocument: (ExternalFrame & { finished: boolean }) | undefined;
+  function externalFrame(): ExternalFrame | undefined {
+    if (closed || contents.isDestroyed()) return;
+    try {
+      const frame = contents.mainFrame;
+      if (frame.detached || frame.isDestroyed()) return;
+      const url = browserUrl(frame.url);
+      if (url) return { url, processId: frame.processId, routingId: frame.routingId };
+    } catch { /* No verifiable main frame. */ }
+  }
+  const sameFrame = (a: ExternalFrame, b: ExternalFrame) => a.processId === b.processId && a.routingId === b.routingId;
+  function approvedExternalUrl() {
+    if (closed || !placed || !externalDocument?.finished || externalNavigation || externalInPage || contents.isDestroyed() || contents.isLoadingMainFrame()) return;
+    // Match both the finished document's frame and the exact committed address.
+    const frame = externalFrame();
+    if (frame && sameFrame(frame, externalDocument) && frame.url.href === externalDocument.url.href
+      && frame.url.href === state.url && (!grant || frame.url.origin === grant.origin)) return frame.url.href;
+  }
   const send = () => {
     if (closed) return;
+    if (approvedExternalUrl()) state.externalPage ??= randomUUID();
+    else delete state.externalPage;
     state.canGoBack = contents.navigationHistory.canGoBack();
     state.canGoForward = contents.navigationHistory.canGoForward();
     publish({ ...state });
   };
+
+  function startExternalNavigation(observed = false) {
+    externalInPage = undefined;
+    const pending = externalNavigation = { observed };
+    if (state.externalPage) send();
+    return pending;
+  }
+
+  function settleExternalAfterTurn(pending: ExternalNavigation | undefined, inPage?: ExternalInPage) {
+    // A prevented navigation or stop may not emit did-stop-loading. Wait for
+    // Chromium to unwind the callback, without releasing a replacement start.
+    if (!pending && !inPage) return;
+    setImmediate(() => {
+      if (closed || contents.isDestroyed() || contents.isLoadingMainFrame()) return;
+      const settleNavigation = pending && externalNavigation === pending;
+      const settleInPage = inPage && externalInPage === inPage && !contents.isLoading();
+      if (settleNavigation) externalNavigation = undefined;
+      if (settleInPage) externalInPage = undefined;
+      if (settleNavigation || settleInPage) send();
+    });
+  }
+
+  function stopLoading() {
+    const pending = externalNavigation;
+    const inPage = externalInPage;
+    if (pending) pending.stopping = true;
+    if (inPage) inPage.stopping = true;
+    contents.stop();
+    settleExternalAfterTurn(pending, inPage);
+  }
 
   function share(origin: string, attachment: string, channel: string) {
     discardVisit();
@@ -334,21 +410,28 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
 
   function guardNavigation(details: { url: string; isMainFrame: boolean; preventDefault(): void }) {
     const url = browserUrl(details.url);
-    if (!url) {
-      details.preventDefault();
-      if (details.isMainFrame) { discardVisit(); state.error = 'Browser only opens HTTP(S) pages.'; send(); }
-    } else if (details.isMainFrame && grant && url.origin !== grant.origin) {
-      details.preventDefault();
-      discardVisit();
-      state.error = 'Stop sharing to navigate to another origin.';
-      send();
-    }
+    const error = !url ? 'Browser only opens HTTP(S) pages.'
+      : details.isMainFrame && grant && url.origin !== grant.origin ? 'Stop sharing to navigate to another origin.' : undefined;
+    if (!error) return;
+    details.preventDefault();
+    if (!details.isMainFrame) return;
+    if (externalNavigation?.observed) settleExternalAfterTurn(externalNavigation);
+    discardVisit();
+    state.error = error;
+    send();
   }
 
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('login', (event) => event.preventDefault());
   contents.on('did-start-navigation', ({ isMainFrame, isSameDocument, url }) => {
     if (!isMainFrame) return;
+    if (isSameDocument) {
+      // A fragment navigation can be the result of a command, but it does not
+      // complete a cross-document navigation already observed by Chromium.
+      if (externalNavigation && !externalNavigation.observed) externalNavigation = undefined;
+      externalInPage = { url: browserUrl(url)?.href ?? url };
+      if (state.externalPage) send();
+    } else startExternalNavigation(true);
     find.reset();
     invalidateDocument();
     if (!visit) return;
@@ -368,13 +451,14 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     loadingTimer = undefined;
   }
   contents.on('did-start-loading', () => {
+    if (externalNavigation && contents.isLoadingMainFrame()) externalNavigation.observed = true;
     clearLoadingTimer();
     state.loading = true;
     state.error = undefined;
     loadingTimer = setTimeout(() => {
       loadingTimer = undefined;
       discardVisit();
-      contents.stop();
+      stopLoading();
       state.loading = false;
       find.resume();
       state.error = 'The page took too long to load. Check your connection and try again.';
@@ -384,22 +468,28 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   });
   contents.on('did-stop-loading', () => {
     clearLoadingTimer();
-    if (visit?.started && !contents.isLoadingMainFrame()) discardVisit();
+    if (!contents.isLoadingMainFrame()) {
+      if (visit?.started) discardVisit();
+      if (externalNavigation?.observed || externalNavigation?.stopping) externalNavigation = undefined;
+      if (externalInPage?.stopping) settleExternalAfterTurn(undefined, externalInPage);
+    }
     state.loading = false;
     // This can end a subframe load without a main-frame navigation or layout change.
     find.resume();
     send();
   });
-  function updateTitle(title: string) {
-    const next = state.url ? title.replace(/\s+/g, ' ').trim().slice(0, 512) : '';
+  const pageTitle = (title: string) => state.url ? title.replace(/\s+/g, ' ').trim().slice(0, 512) : '';
+  contents.on('page-title-updated', (_event, title) => {
+    const next = pageTitle(title);
     if (state.title !== next) { state.title = next; send(); }
-  }
-  contents.on('page-title-updated', (_event, title) => updateTitle(title));
+  });
   contents.on('did-finish-load', () => {
     loaded = Boolean(browserUrl(contents.getURL()));
-    if (loaded) updateTitle(contents.getTitle());
+    if (loaded) state.title = pageTitle(contents.getTitle());
+    send();
   });
   const navigated = (url: string, inPage = false) => {
+    delete state.externalPage;
     find.reset();
     invalidateDocument();
     const current = browserUrl(url);
@@ -416,16 +506,31 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     if (!visit.started || visit.commit || !origin || status < 200 || status >= 300 || (grant && origin !== grant.origin)) discardVisit();
     else visit.commit = { origin, processId, routingId };
   });
-  contents.on('did-navigate', (_event, url) => { loaded = false; state.title = ''; navigated(url); });
+  contents.on('did-navigate', (_event, url) => {
+    loaded = false;
+    state.title = '';
+    externalInPage = undefined;
+    const frame = externalFrame();
+    externalDocument = frame && frame.url.href === browserUrl(url)?.href ? { ...frame, finished: false } : undefined;
+    navigated(url);
+  });
   contents.on('did-navigate-in-page', (_event, url, main, processId, routingId) => {
     if (!main) return;
     // Only routing within this ticket's committed document can keep it alive.
     const commit = visitInFrame(processId, routingId);
     if (visit && (!commit || browserUrl(url)?.origin !== commit.origin)) discardVisit();
+    const frame = externalFrame();
+    if (frame && frame.processId === processId && frame.routingId === routingId && frame.url.href === browserUrl(url)?.href) {
+      if (externalInPage?.url === frame.url.href) externalInPage = undefined;
+      if (externalDocument && sameFrame(frame, externalDocument)) externalDocument.url = frame.url;
+    }
     navigated(url, true);
   });
   contents.on('did-frame-finish-load', (_event, main, processId, routingId) => {
     if (!main || closed || contents.isDestroyed()) return;
+    const live = externalFrame();
+    if (live && live.processId === processId && live.routingId === routingId
+      && externalDocument && sameFrame(live, externalDocument) && live.url.href === externalDocument.url.href) externalDocument.finished = true;
     const commit = visitInFrame(processId, routingId);
     if (!commit) return;
     discardVisit();
@@ -438,12 +543,22 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   contents.on('did-fail-load', (_event, code, description, _url, main, processId, routingId) => {
     if (!main) return;
     if (visitInFrame(processId, routingId)) discardVisit();
-    if (code !== -3) { loaded = false; state.error = `Could not load this page (${description}).`; send(); }
+    if (code !== -3) {
+      // A late failure known to belong to a different frame cannot invalidate
+      // the currently verified document. Fail closed if the frame is unknown.
+      const frame = externalFrame();
+      if (!frame || processId == null || processId < 0 || routingId == null || routingId < 0
+        || (frame.processId === processId && frame.routingId === routingId)) externalDocument = undefined;
+      loaded = false;
+      state.error = `Could not load this page (${description}).`;
+      send();
+    }
   });
   contents.on('render-process-gone', () => {
     find.reset();
     discardVisit();
     loaded = false;
+    externalDocument = externalNavigation = externalInPage = undefined;
     revoke();
     state.loading = false;
     state.title = '';
@@ -456,11 +571,12 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   async function load(url: URL, signal?: AbortSignal, record = false) {
     signal?.throwIfAborted();
     cancelInitialApproval();
+    const pending = startExternalNavigation();
     invalidateDocument();
     const current = ++navigation;
     visit = record ? { requested: url.href, started: false } : undefined;
     const abort = () => {
-      if (current === navigation && !contents.isDestroyed() && contents.isLoadingMainFrame()) contents.stop();
+      if (current === navigation && !contents.isDestroyed() && contents.isLoadingMainFrame()) stopLoading();
     };
     signal?.addEventListener('abort', abort, { once: true });
     // Keep view/Pi command completion unchanged. History follows the native
@@ -472,7 +588,12 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
       if (current !== navigation) return;
       throw new Error(state.error ?? 'Could not load this page.');
     }
-    finally { signal?.removeEventListener('abort', abort); }
+    finally {
+      signal?.removeEventListener('abort', abort);
+      // Only a command that did not receive a native navigation start may
+      // settle here; native loading owns the later transitions.
+      if (externalNavigation === pending && !pending.observed) settleExternalAfterTurn(pending);
+    }
     return current === navigation;
   }
 
@@ -497,6 +618,10 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
   return {
     initialApproval: initialApproval.signal,
     isPlaced: () => placed && !closed && !owner.isMinimized(),
+    externalUrl(page: string) {
+      if (page !== state.externalPage || owner.isDestroyed() || owner.isMinimized() || !owner.isVisible() || !owner.isFocused()) return;
+      return approvedExternalUrl();
+    },
     sharedCard(channel: string, attachments?: ReadonlySet<string>) {
       if (closed || !grant || grant.channel !== channel || (attachments && !attachments.has(grant.attachment)) || resolvePi(scope, grant.attachment) !== channel) return;
       const approvedPage = browserUrl(state.url)?.origin === grant.origin;
@@ -563,7 +688,15 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
     async command(command: BrowserCommand) {
       if (command.action === 'place') {
         const bounds = command.bounds;
-        if (!bounds) { placed = false; find.reset(); view.setVisible(false); void clearPointer(); return; }
+        const wasPlaced = placed;
+        if (!bounds) {
+          placed = false;
+          find.reset();
+          view.setVisible(false);
+          void clearPointer();
+          if (wasPlaced) send();
+          return;
+        }
         const zoom = owner.webContents.getZoomFactor();
         const [width, height] = owner.getContentSize();
         const x = Math.min(width, Math.round(bounds.x * zoom));
@@ -575,6 +708,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         else find.reset();
         view.setVisible(placed && Boolean(state.url));
         if (placed) find.resume();
+        if (wasPlaced !== placed) send();
       } else if (command.action === 'navigate' || command.action === 'restore') {
         const url = browserAddress(command.url);
         if (!url) throw new Error('Enter a web address, such as example.com or localhost:3000.');
@@ -584,6 +718,7 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         const history = contents.navigationHistory;
         const back = command.action === 'back';
         if (back ? !history.canGoBack() : !history.canGoForward()) return;
+        startExternalNavigation();
         const target = history.getEntryAtIndex(history.getActiveIndex() + (back ? -1 : 1));
         if (grant && browserUrl(target?.url)?.origin !== grant.origin) revoke();
         else invalidateDocument();
@@ -593,11 +728,11 @@ function createBrowserView(owner: BrowserWindow, scope: BrowserScope, resolvePi:
         else history.goForward();
       } else if (command.action === 'reload') {
         const url = browserUrl(state.url);
-        if (url) { navigation++; discardVisit(); invalidateDocument(); contents.reload(); }
+        if (url) { startExternalNavigation(); navigation++; discardVisit(); invalidateDocument(); contents.reload(); }
       } else if (command.action === 'cancel') {
         navigation++;
         discardVisit();
-        contents.stop();
+        stopLoading();
         clearLoadingTimer();
         state.loading = false;
         find.resume();

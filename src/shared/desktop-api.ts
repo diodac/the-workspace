@@ -117,6 +117,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   markPiAlertsRead(root: string): Promise<void>;
   openPiAlert(root: string, id: string): Promise<PiAlertNavigation>;
   browserCommand(scope: BrowserScope, command: BrowserCommand): Promise<void>;
+  openBrowserExternally(scope: BrowserScope, page: string): Promise<void>;
   browserHistory(root: string): Promise<BrowserVisit[]>;
   clearBrowserHistory(root: string): Promise<void>;
   onBrowserHistoryChanged(listener: (root: string) => void): () => void;
@@ -206,6 +207,7 @@ export const channels = {
   readFile: 'workspace:read-file',
   fileVersion: 'workspace:file-version',
   browserCommand: 'browser:command',
+  openBrowserExternally: 'browser:open-externally',
   browserHistory: 'browser:history',
   clearBrowserHistory: 'browser:clear-history',
   browserHistoryChanged: 'browser:history-changed',

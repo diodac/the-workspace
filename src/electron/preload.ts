@@ -76,6 +76,10 @@ const api: DesktopApi = {
   },
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
   browserCommand: (scope, command) => ipcRenderer.invoke(channels.browserCommand, scope, command),
+  openBrowserExternally: (scope, page) => {
+    if (!navigator.userActivation.isActive) return Promise.reject(new Error('Use the Browser toolbar to open this page.'));
+    return ipcRenderer.invoke(channels.openBrowserExternally, scope, page);
+  },
   browserHistory: (root) => ipcRenderer.invoke(channels.browserHistory, root),
   clearBrowserHistory: (root) => ipcRenderer.invoke(channels.clearBrowserHistory, root),
   onBrowserHistoryChanged: (listener) => {

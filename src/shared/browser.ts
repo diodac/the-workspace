@@ -4,7 +4,10 @@ export type BrowserBounds = { x: number; y: number; width: number; height: numbe
 export type BrowserScope = { root: string; taskId: string; id: string };
 export type BrowserOpenRequest = BrowserScope & { attachments: string[] };
 export type BrowserVisit = { origin: string; visitedAt: number };
-export type BrowserState = { id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean; sharedAttachment?: string; error?: string };
+export type BrowserState = {
+  id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean;
+  externalPage?: string; sharedAttachment?: string; error?: string;
+};
 export const browserFindTextLimit = 256;
 export type BrowserFindCommand = { session: string } & (
   | { action: 'find-open'; fromGuest: boolean }

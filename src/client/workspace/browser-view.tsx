@@ -1,11 +1,12 @@
 import { Button } from '@/ui/shadcn/button';
 import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
-import { ArrowLeft, ArrowRight, ChevronDown, RotateCw, Search, X } from 'lucide-react';
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink, RotateCw, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { BrowserCommand, BrowserScope, BrowserState } from '../../shared/browser';
 import { ModuleReference } from '../layout/module-reference';
 import { useNativeSurface } from '../ui/use-native-surface';
+import { browserAddressBar, browserAddressControls, createBrowserAddressNavigation, initialBrowserAddress } from './browser-address-bar';
 import { BrowserHistoryPicker, browserSuggestions, useBrowserHistory } from './browser-history';
 import { findAriaShortcut, findShortcut, useBrowserFind } from './browser-find';
 import { displayError } from './display-error';
@@ -14,6 +15,7 @@ export type BrowserPiChoice = { moduleId: string; attachment: string; label: str
 export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
 
 const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
+const openExternallyLabel = 'Open in default browser';
 const shareDescription = 'Share this card without stopping access to other cards. Use Stop sharing on this card to revoke access.';
 
 function BrowserSharePicker({ terminals, disabled, onShare }: {
@@ -43,10 +45,10 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
 }) {
   const scope = useMemo(() => ({ root, taskId, id }), [root, taskId, id]);
   const [state, setState] = useState<BrowserState>();
-  const [currentAddress, setCurrentAddress] = useState(initialUrl ?? '');
+  const [addressBar, dispatchAddress] = useReducer(browserAddressBar, initialUrl, initialBrowserAddress);
   const addressRevision = useRef(0);
   const [draft, setDraft] = useState<{ text: string; revision: number }>();
-  const address = draft?.text ?? currentAddress;
+  const { address, externalPage: addressPage } = browserAddressControls(addressBar, draft?.text, state);
   const [addressFocused, setAddressFocused] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [activeOrigin, setActiveOrigin] = useState<string>();
@@ -54,6 +56,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const history = useBrowserHistory(root, visible && (addressFocused || historyOpen));
   const suggestions = browserSuggestions(history.entries, address);
   const suggestionsOpen = visible && addressFocused && suggesting && !historyOpen && suggestions.length > 0;
+  const externalPage = visible && !suggestionsOpen && !historyOpen ? addressPage : undefined;
   const activeOption = suggestionsOpen ? suggestions.findIndex(entry => entry.origin === activeOrigin) : -1;
   const listId = useId();
   const optionId = (index: number) => `${listId}-${index}`;
@@ -89,7 +92,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       }
       if (next.addressRevision !== addressRevision.current) {
         addressRevision.current = next.addressRevision;
-        if (next.url) setCurrentAddress(next.url);
+        dispatchAddress({ kind: 'commit', url: next.url });
         if (document.activeElement !== addressField.current) discardStaleDraft();
       }
     });
@@ -133,9 +136,19 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
     return () => { active = false; };
   }, [scope, visible]);
 
-  async function run(command: BrowserCommand) {
+  const run = useCallback(async (command: BrowserCommand, isCurrent?: () => boolean) => {
     setError(undefined);
-    try { await window.workspace.browserCommand(scope, command); }
+    try { await window.workspace.browserCommand(scope, command); return true; }
+    catch (error) {
+      if (!isCurrent || isCurrent()) setError(displayError(error));
+      return false;
+    }
+  }, [scope]);
+  const addressNavigation = useMemo(() => createBrowserAddressNavigation(dispatchAddress, run), [run]);
+
+  async function openExternally(page: string) {
+    setError(undefined);
+    try { await window.workspace.openBrowserExternally(scope, page); }
     catch (error) { setError(displayError(error)); }
   }
 
@@ -153,8 +166,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
     closeSuggestions();
     addressField.current?.blur();
     setDraft(undefined);
-    setCurrentAddress(url);
-    void run({ action: 'navigate', url });
+    void addressNavigation.navigate(url);
   }
 
   function share(attachment: string) {
@@ -168,10 +180,10 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       event.preventDefault();
       navigate(address);
     }}>
-      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Back" title="Back" disabled={!state?.canGoBack} onClick={() => { setDraft(undefined); void run({ action: 'back' }); }}>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Back" title="Back" disabled={!state?.canGoBack} onClick={() => { setDraft(undefined); void addressNavigation.replace('back'); }}>
         <ArrowLeft aria-hidden="true" />
       </Button>
-      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Forward" title="Forward" disabled={!state?.canGoForward} onClick={() => { setDraft(undefined); void run({ action: 'forward' }); }}>
+      <Button type="button" variant="compact-outline" size="status" className={toolbarButton} aria-label="Forward" title="Forward" disabled={!state?.canGoForward} onClick={() => { setDraft(undefined); void addressNavigation.replace('forward'); }}>
         <ArrowRight aria-hidden="true" />
       </Button>
       <Popover open={suggestionsOpen} onOpenChange={open => { if (!open) closeSuggestions(); }}>
@@ -188,6 +200,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
                 const text = event.target.value;
                 const revision = addressRevision.current;
                 setDraft(current => ({ text, revision: current?.revision ?? revision }));
+                dispatchAddress({ kind: 'edit' });
                 setActiveOrigin(undefined);
                 setSuggesting(true);
               }}
@@ -230,8 +243,8 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       <Button type="button" variant="compact-outline" size="status" className={toolbarButton}
         aria-label={state?.loading ? 'Stop loading' : 'Reload'} title={state?.loading ? 'Stop loading' : 'Reload'}
         disabled={!state?.loading && !address.trim()} onClick={() => {
-          if (state?.loading) void run({ action: 'cancel' });
-          else if (state?.url) void run({ action: 'reload' });
+          if (state?.loading) void addressNavigation.cancel();
+          else if (state?.url && addressBar.entry?.kind !== 'retry') void addressNavigation.replace('reload');
           else navigate(address);
         }}>
         {state?.loading ? <X aria-hidden="true" /> : <RotateCw aria-hidden="true" />}
@@ -242,6 +255,12 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
         <Search aria-hidden="true" />
       </Button>
       <BrowserHistoryPicker root={root} open={visible && historyOpen} onOpenChange={setHistoryOpen} snapshot={history} onNavigate={navigate} buttonClass={toolbarButton} />
+      {/* Replace the control when its page changes, discarding any in-progress activation. */}
+      <Button key={externalPage} type="button" variant="compact-outline" size="status" className={toolbarButton}
+        aria-label={openExternallyLabel} title={openExternallyLabel} disabled={!externalPage}
+        onClick={event => { if (event.isTrusted && externalPage) void openExternally(externalPage); }}>
+        <ExternalLink aria-hidden="true" />
+      </Button>
       {state?.sharedAttachment
         ? <ModuleReference moduleId={sharingWith?.moduleId}>
           {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}

@@ -135,6 +135,12 @@ Press **⌘F** on macOS or **Ctrl+F** on other supported desktop platforms when 
 
 **Escape** or **Close find** clears the highlights. Navigating or hiding the page (for example by switching tabs or opening the history panel) also clears the search. Find does not change the address or Browser history. The query stays local to Workspace and Chromium: it is not saved, sent to the site, or exposed to Pi. It does not change which cards are shared.
 
+### Open a page in the default browser
+
+Click **Open in default browser** (the arrow-out-of-a-square icon) in the card’s toolbar to open its current, loaded HTTP(S) page outside Workspace. An edited address must be loaded before you can open it. If the page changes before Workspace can handle the click, check the displayed address and click again. If a stopped or failed navigation leaves the action unavailable, reload the page first.
+
+The default browser gets the full page address, including any query or fragment. It uses its own profile: Workspace does not copy cookies, sign-ins, form data, or other session state. This does not change which cards are shared. Only the user can use this toolbar action; it is not available to pages or to Pi.
+
 ## MCP Apps in the Workspace
 
 When a tool opens an MCP App, Workspace adds an **MCP Apps** module for that Pi terminal. In a two-column layout, a terminal on the left opens the module in the existing right zone without moving keyboard focus. Later calls add views to the same list, even when they call the same tool. Switch between views without resetting them, or close them individually. Closing the module closes all its views. Views belong to the live Pi process, not the saved layout or chat history.

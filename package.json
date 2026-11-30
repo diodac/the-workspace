@@ -10,7 +10,7 @@
     "dev": "electron-vite dev",
     "start": "electron .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/backend/*.test.ts src/electron/browser-find.test.ts",
+    "test": "tsx --test src/backend/*.test.ts src/client/workspace/browser-address-bar.test.ts src/electron/browser-find.test.ts src/electron/browser-external.test.ts",
     "workspace:init": "node tools/init-workspace.mjs",
     "workspace:pack": "node tools/pack-workspace.mjs",
     "pi:install": "node tools/install-pi.mjs",
