@@ -184,7 +184,10 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
     }
 
     const input = terminal.onData((text) => {
-      if (id) void api.writeTerminal(id, text).catch((error: unknown) => { if (active) setState({ kind: 'attached', message: displayError(error) }); });
+      const attachment = id;
+      if (attachment) void api.writeTerminal(attachment, text).catch((error: unknown) => {
+        if (active && id === attachment) setState({ kind: 'attached', message: displayError(error) });
+      });
     });
     let lastSize = measure() ?? { cols: 80, rows: 24 };
     const observer = new ResizeObserver(() => {
@@ -276,9 +279,13 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
     if (attachment && historySessionId) onOpenHistory({ attachment, sessionId: historySessionId });
   }
 
-  async function end() {
+  async function closeTab() {
+    if (state.kind === 'closed') {
+      onClose();
+      return;
+    }
     const attachment = current.current;
-    if (!attachment || !window.confirm('End this session and close its terminal tab?')) return;
+    if (state.kind !== 'attached' || !attachment || !window.confirm('End this session and close its terminal tab?')) return;
     setEnding(true);
     try {
       if (program === 'pi') {
@@ -299,8 +306,8 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
           onClick={() => { setState({ kind: 'connecting' }); setAttempt((value) => value + 1); }}><Plug /></ZoneIconButton>}
         {state.kind === 'attached' && historySessionId && <ZoneIconButton label="Open full conversation history"
           disabled={ending} onClick={openHistory}><History /></ZoneIconButton>}
-        <ZoneIconButton label={state.kind === 'connecting' ? 'Connecting…' : 'End session'}
-          disabled={state.kind !== 'attached' || ending} onClick={() => void end()}><X /></ZoneIconButton>
+        <ZoneIconButton label={state.kind === 'connecting' ? 'Connecting…' : state.kind === 'closed' ? 'Close terminal tab' : 'End session'}
+          disabled={state.kind === 'connecting' || ending} onClick={() => void closeTab()}><X /></ZoneIconButton>
       </>, actionsHost)}
       {state.message && <p role="status" className="shrink-0 truncate px-2 py-1 text-xs text-muted-foreground" title={state.message}>{state.message}</p>}
       {/* FitAddon measures the host's full box, so keep padding on its wrapper. */}

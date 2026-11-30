@@ -26,7 +26,7 @@ async function clickAppMenu(desktop, id) {
   }, id);
 }
 
-async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = false } = {}) {
+async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = false, disconnectSubagent = false } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-pi-popovers-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -52,7 +52,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   // Drive the real renderer and xterm with fixture replies instead of starting any Pi or Herdr sessions.
-  await desktop.evaluate(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId, delayTerminalAttach }) => {
+  const endedTerminals = await desktop.evaluateHandle(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent }) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     const webContents = BrowserWindow.getAllWindows()[0].webContents;
     const parentKey = 'a'.repeat(64);
@@ -106,14 +106,20 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       return id;
     });
     mock('terminal:read', (_event, id) => {
-      if (!output.has(id)) return new Promise(() => {});
+      if (!output.has(id)) {
+        if (disconnectSubagent && id === `subagent:${childId}`) return { closed: 'Fixture terminal disconnected' };
+        return new Promise(() => {});
+      }
       const bytes = new TextEncoder().encode(output.get(id));
       output.delete(id);
       return { bytes };
     });
     mock('pi:view-state', () => ({ apps: [] }));
     for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
-  }, { root, terminalKey, childId, delayTerminalAttach });
+    const endedTerminals = [];
+    mock('terminal:end', (_event, id) => { endedTerminals.push(id); });
+    return endedTerminals;
+  }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent });
   await clickAppMenu(desktop, 'open-workspace');
   const task = page.getByRole('button', { name: /^Rollout review/ });
   await task.waitFor();
@@ -128,7 +134,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       seenSubagents: detachedSubagent ? [childId] : [] }));
   }, { root, terminalKey, childId, detachedSubagent });
   await task.click();
-  return { desktop, page };
+  return { desktop, page, endedTerminals };
 }
 
 async function assertFocus(locator) {
@@ -155,6 +161,24 @@ test('a late Pi attachment does not take focus from an already open popover', { 
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await firstAction.and(page.locator(':focus')).count(), 1,
     'Connecting Pi must not close the popover or steal its keyboard focus');
+});
+
+test('the close button removes a disconnected subagent tab without ending a session', { timeout: 20_000 }, async t => {
+  const { page, endedTerminals } = await openFixture(t, { disconnectSubagent: true });
+  const childTab = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
+  const childPanel = page.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true });
+  const childActions = childTab.locator('..');
+  let confirmations = 0;
+  page.on('dialog', async dialog => { confirmations++; await dialog.dismiss(); });
+
+  await childTab.click();
+  await childPanel.getByRole('status').filter({ hasText: 'Fixture terminal disconnected' }).waitFor();
+  await childActions.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+  await childActions.getByRole('button', { name: 'Close terminal tab', exact: true }).click();
+  await childTab.waitFor({ state: 'detached' });
+  await page.getByRole('tab', { name: 'rollout', exact: true, selected: true }).waitFor();
+  assert.equal(confirmations, 0);
+  assert.deepEqual(await endedTerminals.jsonValue(), []);
 });
 
 test('a detached subagent and overflowed module show the same live signals as their tabs', { timeout: 20_000 }, async t => {
