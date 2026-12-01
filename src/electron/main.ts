@@ -23,7 +23,7 @@ import { createJiraCredentialStore } from './jira-credentials';
 import { installApplicationMenu, updateApplicationMenu } from './application-menu';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
-import { browserPopupProfiles, browserProfile } from './browser-profile';
+import { browserManualProfiles, browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
@@ -42,7 +42,8 @@ const browser = createBrowserViews({
   View: WebContentsView,
   profile: browserProfile,
   // Re-audit the native child creation and navigation order before bumping this version.
-  popupProfiles: process.versions.electron === '45.4.1' ? browserPopupProfiles : undefined,
+  manualProfiles: browserManualProfiles,
+  nativePopups: process.versions.electron === '45.4.1',
   openExternal: (url) => shell.openExternal(url),
   history: browserHistory,
   historyChanged(root) {

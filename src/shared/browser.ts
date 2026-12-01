@@ -7,14 +7,18 @@ export type BrowserVisit = { origin: string; visitedAt: number };
 export type BrowserState = {
   id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean;
   externalPage?: string; sharedAttachment?: string; error?: string;
-  popupSetup?: string; privatePopup?: BrowserPopupState; privateLayout?: { token: string };
+  manualOnly?: true; addressReset?: true; popupBlocked?: true;
+  privatePopup?: BrowserPopupState; privateLayout?: { token: string };
 };
 export const browserPopupBarHeight = 72;
+// Use a custom (v8) UUID so existing Browser/layout IPC still accepts the ID.
+// Previously all Browser IDs were v4; don't reinterpret their saved URLs.
+export const manualBrowserId = (uuid: string) => `${uuid.slice(0, 14)}8${uuid.slice(15)}`;
+export const isManualBrowserId = (id: string) => id[14] === '8';
 export type BrowserPopupState =
-  | { kind: 'idle'; token?: string; notice?: string }
-  | { kind: 'armed'; token: string }
+  | { kind: 'idle'; notice?: string }
   | { kind: 'open'; token: string; page?: { token: string; url: string } };
-export type BrowserPopupControl = { action: 'prepare' | 'arm' | 'disarm' | 'close'; token: string };
+export type BrowserPopupControl = { action: 'close'; token: string };
 export type BrowserPopupCommand = BrowserPopupControl
   | { action: 'present'; token: string; sequence: number; bounds: BrowserBounds | null; chrome: BrowserBounds | null; viewport: { width: number; height: number } };
 export const browserFindTextLimit = 256;
@@ -30,7 +34,8 @@ export type BrowserFindEvent = { id: string } & (
   | { kind: 'result'; session: string; token: string; matches: number; active: number }
 );
 export type BrowserCommand = BrowserFindCommand
-  | { action: 'mount' | 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
+  | { action: 'mount'; popupPresentation?: true }
+  | { action: 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
   | { action: 'place'; bounds: BrowserBounds | null }
   | { action: 'navigate' | 'restore'; url: string }
   | { action: 'share'; attachment: string };

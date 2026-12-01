@@ -1,5 +1,5 @@
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
-import { browserUrl } from '../../shared/browser';
+import { browserUrl, isManualBrowserId } from '../../shared/browser';
 import { createZone, findZone, type ZoneTree } from '../layout/zone-tree';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
@@ -9,7 +9,7 @@ import { decodePiHistoryState, isPiHistoryModule, type PiHistoryModule } from '.
 export type SubagentModule = `subagent:${string}`;
 export type ParentModule = `parent:${string}`;
 export type TaskPreviewModule = 'pi-response' | 'image-preview';
-export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule;
+export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'browser-for-pi' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule;
 export const isSubagentModule = (value: unknown): value is SubagentModule => typeof value === 'string' && value.startsWith('subagent:') && isTerminalKey(value.slice(9));
 export const isParentModule = (value: unknown): value is ParentModule => typeof value === 'string' && value.startsWith('parent:') && isPiSessionKey(value.slice(7));
 export const isLeadPiModule = (value: TaskModule) => value === 'pi' || isParentModule(value);
@@ -23,7 +23,7 @@ function readBrowserUrls(tree: ZoneTree<TaskModule>, stored: unknown): Record<st
   function visit(node: ZoneTree<TaskModule>) {
     if (node.kind === 'split') { visit(node.first); visit(node.second); return; }
     for (const { id, value } of node.modules) {
-      if (value !== 'browser' || !Object.hasOwn(entries, id)) continue;
+      if (value !== 'browser' || isManualBrowserId(id) || !Object.hasOwn(entries, id)) continue;
       const url = browserUrl(entries[id]);
       if (url) urls[id] = url.href;
     }
@@ -52,7 +52,7 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
 }
 
 export function saveTaskLayout(key: string, layout: TaskLayout) {
-  // Persist destinations, not live Browser sessions, Pi grants, or MCP Apps.
+  // Persist Pi-compatible Browser destinations, not manual addresses, live sessions, grants or MCP Apps.
   const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value));
   localStorage.setItem(key, JSON.stringify({ ...saved, seenSubagents: layout.seenSubagents, browserUrls: readBrowserUrls(saved.tree, layout.browserUrls),
     filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));

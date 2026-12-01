@@ -28,7 +28,7 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
   }
   async function addCard(url, title) {
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
     await address.fill(url);
     await address.press('Enter');
     await tab(title).waitFor();

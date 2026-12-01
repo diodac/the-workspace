@@ -7,7 +7,7 @@ import { GitChanges } from './git-changes';
 import { FileBrowser } from './file-browser';
 import { ImageViewer } from '../ui/image-viewer';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
-import type { BrowserOpenRequest } from '../../shared/browser';
+import { isManualBrowserId, manualBrowserId, type BrowserOpenRequest } from '../../shared/browser';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
 import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
 import { ZoneLayout } from '../layout/zone-layout';
@@ -28,8 +28,9 @@ import { isLeadPiModule, isParentModule, isPiModule, isSubagentModule, restoreTa
 import type { TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
 import { childValue, discoverSubagentTabs, isParentOf, ParentAgentMenu, parentValue, SubagentMenu } from './subagent-tabs';
 
-const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | TaskPreviewModule, string> = {
-  shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser', 'pi-response': 'Pi response', 'image-preview': 'Image preview',
+const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'browser-for-pi' | TaskPreviewModule, string> = {
+  shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser', 'browser-for-pi': 'Browser',
+  'pi-response': 'Pi response', 'image-preview': 'Image preview',
 };
 function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'conversation-source' }> {
   if (isParentModule(module)) return { kind: 'pi-session', key: module.slice(7) };
@@ -119,7 +120,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
     ...(canRun ? [{ value: 'pi', label: 'Open Pi terminal' }, { value: 'shell', label: 'Open Shell' }] as const : []),
     { value: 'briefing', label: 'Add Briefing' },
     { value: 'files', label: 'Browse files' },
-    ...(canRun ? [{ value: 'git', label: 'View Git changes' }, { value: 'browser', label: 'Open Browser' }] as const : []),
+    ...(canRun ? [{ value: 'git', label: 'View Git changes' }, { value: 'browser', label: 'Open Browser' },
+      { value: 'browser-for-pi', label: 'Open Browser for Pi' }] as const : []),
   ] as const;
   useAcknowledgeVisibleCompletions(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
   const { setTree, setMaximizedZone, close, controls, showPreview } = useZoneLayout<TaskModule, TaskLayout>(setLayout);
@@ -217,7 +219,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
   }
 
   function add(id: string, value: TaskModule) {
-    const module = { id: crypto.randomUUID(), value };
+    const uuid = crypto.randomUUID();
+    const module = { id: value === 'browser' ? manualBrowserId(uuid) : uuid, value: value === 'browser-for-pi' ? 'browser' as const : value };
     if (value === 'pi' || value === 'shell') setTerminalFocus({ moduleId: module.id, source: 'activation' });
     setTree((current) => addModule(current, id, module));
   }
@@ -320,7 +323,7 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
               else next.delete(moduleId);
               return next;
             })} onNavigate={(url) => setLayout((current) => {
-              if (current.browserUrls[moduleId] === url || !findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === moduleId))) return current;
+              if (isManualBrowserId(moduleId) || current.browserUrls[moduleId] === url || !findZone(current.tree, ({ modules }) => modules.some(({ id }) => id === moduleId))) return current;
               return { ...current, browserUrls: { ...current.browserUrls, [moduleId]: url } };
             })} />
           : module === 'pi-response'

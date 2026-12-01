@@ -3,11 +3,11 @@ import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink, RotateCw, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { browserPopupBarHeight, type BrowserCommand, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../../shared/browser';
+import { browserPopupBarHeight, isManualBrowserId, type BrowserCommand, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../../shared/browser';
 import { ModuleReference } from '../layout/module-reference';
 import { useNativeSurface } from '../ui/use-native-surface';
 import { browserAddressBar, browserAddressControls, createBrowserAddressNavigation, initialBrowserAddress } from './browser-address-bar';
-import { BrowserHistoryPicker, browserSuggestions, useBrowserHistory } from './browser-history';
+import { BrowserHistoryPicker, browserHistoryAvailable, browserSuggestions, useBrowserHistory } from './browser-history';
 import { findAriaShortcut, findShortcut, useBrowserFind } from './browser-find';
 import { displayError } from './display-error';
 
@@ -16,7 +16,7 @@ export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
 
 const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
 const openExternallyLabel = 'Open in default browser';
-const popupConsent = 'The page or one of its frames can open the next popup within 30 seconds, even without a click.';
+const manualCard = 'This card stays out of Pi’s reach. Choose Open Browser for Pi to open a separate card.';
 const shareDescription = 'Share this card without stopping access to other cards. Use Stop sharing on this card to revoke access.';
 
 function BrowserSharePicker({ terminals, disabled, onShare }: {
@@ -45,16 +45,20 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   visible: boolean; piTerminals: readonly BrowserPiChoice[]; initialUrl?: string; onNavigate(url: string): void; onTabInfo(info?: BrowserTabInfo): void;
 }) {
   const scope = useMemo(() => ({ root, taskId, id }), [root, taskId, id]);
+  const manualId = isManualBrowserId(id);
+  const restoredUrl = manualId ? undefined : initialUrl;
   const [state, setState] = useState<BrowserState>();
-  const [addressBar, dispatchAddress] = useReducer(browserAddressBar, initialUrl, initialBrowserAddress);
+  const [addressBar, dispatchAddress] = useReducer(browserAddressBar, restoredUrl, initialBrowserAddress);
   const addressRevision = useRef(0);
+  const addressGeneration = useRef(0);
   const [draft, setDraft] = useState<{ text: string; revision: number }>();
   const { address, externalPage: addressPage } = browserAddressControls(addressBar, draft?.text, state);
   const [addressFocused, setAddressFocused] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [activeOrigin, setActiveOrigin] = useState<string>();
   const [historyOpen, setHistoryOpen] = useState(false);
-  const history = useBrowserHistory(root, visible && (addressFocused || historyOpen));
+  const historyAvailable = browserHistoryAvailable();
+  const history = useBrowserHistory(root, historyAvailable && visible && (addressFocused || historyOpen));
   const suggestions = browserSuggestions(history.entries, address);
   const suggestionsOpen = visible && addressFocused && suggesting && !historyOpen && suggestions.length > 0;
   const popup = state?.privatePopup;
@@ -62,7 +66,9 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const popupPage = popupOpen?.page;
   const popupAvailable = typeof window.workspace.browserPopupCommand === 'function';
   const popupRecovery = popup?.kind === 'idle' ? popup.notice : undefined;
+  const manual = manualId || Boolean(state?.manualOnly || popup);
   const layoutToken = state?.privateLayout?.token;
+  const externalAvailable = typeof window.workspace.openBrowserExternally === 'function';
   const popupChrome = useRef<HTMLDivElement>(null);
   const lastLayoutSequence = useRef(0);
   const renderedLayout = useRef<string>(undefined);
@@ -73,12 +79,12 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const activeOption = suggestionsOpen ? suggestions.findIndex(entry => entry.origin === activeOrigin) : -1;
   const listId = useId();
   const optionId = (index: number) => `${listId}-${index}`;
-  const pendingUrl = useRef(initialUrl);
+  const pendingUrl = useRef(restoredUrl);
   const reportNavigation = useEffectEvent(onNavigate);
   const reportTabInfo = useEffectEvent(onTabInfo);
   const [error, setError] = useState<string>();
   const [sharing, setSharing] = useState(false);
-  const canShare = Boolean(!popup && state?.url && !state.loading && piTerminals.length && !sharing);
+  const canShare = Boolean(!manual && state?.url && !state.loading && piTerminals.length && !sharing);
   const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
   const sharingDescription = `${sharingWith ? `Shared with ${sharingWith.label}` : 'Shared with Pi'} · access continues in the background. Stop sharing revokes only this card.`;
   const addressField = useRef<HTMLInputElement>(null);
@@ -101,15 +107,23 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       }
       if (next.url !== lastUrl) {
         lastUrl = next.url;
-        if (next.url && !next.privatePopup) reportNavigation(next.url);
+        if (next.url && !manualId && !next.manualOnly && !next.privatePopup) reportNavigation(next.url);
       }
-      if (next.addressRevision !== addressRevision.current) {
+      if (next.addressReset) {
+        addressGeneration.current++;
+        addressRevision.current = next.addressRevision;
+        pendingUrl.current = undefined;
+        dispatchAddress({ kind: 'reset' });
+        setDraft(undefined);
+        setError(undefined);
+        closeSuggestions();
+      } else if (next.addressRevision !== addressRevision.current) {
         addressRevision.current = next.addressRevision;
         dispatchAddress({ kind: 'commit', url: next.url });
         if (document.activeElement !== addressField.current) discardStaleDraft();
       }
     });
-    void window.workspace.browserCommand(scope, { action: 'mount' }).catch((error: unknown) => {
+    void window.workspace.browserCommand(scope, popupAvailable ? { action: 'mount', popupPresentation: true } : { action: 'mount' }).catch((error: unknown) => {
       if (mounted) setError(displayError(error));
     });
     return () => {
@@ -118,7 +132,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
       reportTabInfo();
       void window.workspace.browserCommand(scope, { action: 'unmount' }).catch(() => {});
     };
-  }, [scope]);
+  }, [scope, manualId, popupAvailable]);
   useLayoutEffect(() => {
     renderedLayout.current = layoutToken;
     return () => { renderedLayout.current = undefined; };
@@ -126,7 +140,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const surface = useNativeSurface(visible, (bounds) => {
     if (renderedLayout.current !== layoutToken) return; // Cleanup of a retired layout effect.
     if (!layoutToken || !popupAvailable) {
-      if (!popup) void window.workspace.browserCommand(scope, { action: 'place', bounds }).catch(() => {});
+      if (!layoutToken) void window.workspace.browserCommand(scope, { action: 'place', bounds }).catch(() => {});
       return;
     }
     const rect = popupChrome.current?.getBoundingClientRect();
@@ -170,10 +184,11 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   }, [scope, visible]);
 
   const run = useCallback(async (command: BrowserCommand, isCurrent?: () => boolean) => {
+    const generation = addressGeneration.current;
     setError(undefined);
     try { await window.workspace.browserCommand(scope, command); return true; }
     catch (error) {
-      if (!isCurrent || isCurrent()) setError(displayError(error));
+      if (generation === addressGeneration.current && (!isCurrent || isCurrent())) setError(displayError(error));
       return false;
     }
   }, [scope]);
@@ -181,7 +196,7 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
 
   async function openExternally(page: string) {
     setError(undefined);
-    try { await window.workspace.openBrowserExternally(scope, page); }
+    try { await window.workspace.openBrowserExternally?.(scope, page); }
     catch (error) { setError(displayError(error)); }
   }
 
@@ -288,19 +303,19 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
         }}>
         {state?.loading ? <X aria-hidden="true" /> : <RotateCw aria-hidden="true" />}
       </Button>
-      <Button ref={find.trigger} type="button" variant="compact-outline" size="status" className={toolbarButton}
+      {find.available && <Button ref={find.trigger} type="button" variant="compact-outline" size="status" className={toolbarButton}
         aria-label="Find on page" title={`Find on page (${findShortcut})`} aria-keyshortcuts={findAriaShortcut}
         aria-expanded={find.open} aria-controls={find.open ? find.id : undefined} disabled={!canFind} onClick={() => find.openFromToolbar()}>
         <Search aria-hidden="true" />
-      </Button>
-      <BrowserHistoryPicker root={root} open={visible && historyOpen} onOpenChange={setHistoryOpen} snapshot={history} onNavigate={navigate} buttonClass={toolbarButton} />
+      </Button>}
+      {historyAvailable && <BrowserHistoryPicker root={root} open={visible && historyOpen} onOpenChange={setHistoryOpen} snapshot={history} onNavigate={navigate} buttonClass={toolbarButton} />}
       {/* Replace the control when its page changes, discarding any in-progress activation. */}
-      <Button key={externalPage} type="button" variant="compact-outline" size="status" className={toolbarButton}
+      {externalAvailable && <Button key={externalPage} type="button" variant="compact-outline" size="status" className={toolbarButton}
         aria-label={openExternallyLabel} title={openExternallyLabel} disabled={!externalPage}
         onClick={event => { if (event.isTrusted && externalPage) void openExternally(externalPage); }}>
         <ExternalLink aria-hidden="true" />
-      </Button>
-      {popup ? <span className="px-1 text-xs text-muted-foreground">Private · not shareable with Pi</span> : state?.sharedAttachment
+      </Button>}
+      {manual ? (!layoutToken && <span title={manualCard} className="px-1 text-xs text-muted-foreground">Not shareable with Pi</span>) : state?.sharedAttachment
         ? <ModuleReference moduleId={sharingWith?.moduleId}>
           {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}
             onClick={() => void run({ action: 'stop' })}>Stop sharing</Button>}
@@ -309,54 +324,40 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
         : <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
           title={shareDescription} aria-description={shareDescription} onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</Button>}
     </form>
-    {popupAvailable && popup && popup.kind !== 'open' && <div className="grid shrink-0 border-b border-border px-2 py-1 text-xs">
-      {/* Both sets size the same trusted row. A lost reply can leave the native
-          source visible, so swapping controls must not move its rectangle. */}
-      <div className={`col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1${needsPlacementRetry ? ' invisible' : ''}`}>
-        {popup.kind === 'armed' ? <>
-          <Button type="button" size="status" variant="compact-outline" onClick={event => {
-            if (event.isTrusted) void runPopup({ action: 'disarm', token: popup.token });
-          }}>Cancel popup permission</Button>
-          <span role="status">Allowed once. {popupConsent}</span>
-        </> : <>
-          <Button key={popup.token} type="button" size="status" variant="compact-outline" disabled={!visible || !popup.token || !externalPage}
-            title={popupConsent} aria-description={popupConsent}
-            onClick={event => { if (event.isTrusted && popup.token) void runPopup({ action: 'arm', token: popup.token }); }}>Allow next popup</Button>
-          <span>{popupConsent}</span>
-          {popupRecovery && <span role="status">{popupRecovery}</span>}
-        </>}
-      </div>
+    {!manual && state?.popupBlocked && <p role="status" className="border-b border-border px-2 py-1 text-xs text-muted-foreground">
+      This card blocks popups. Choose <strong>Open Browser</strong> to open a new card that supports them.
+    </p>}
+    {popupAvailable && layoutToken && !popupOpen && <div className="grid shrink-0 border-b border-border px-2 py-1 text-xs">
+      {/* Keep the retry reachable without moving a native source whose placement reply was lost. */}
+      <span role={popupRecovery ? 'status' : undefined} title={popupRecovery ? undefined : manualCard}
+        className={`col-start-1 row-start-1 self-center text-muted-foreground${needsPlacementRetry ? ' invisible' : ''}`}>
+        {popupRecovery ?? 'Not shareable with Pi'}
+      </span>
       <div className={`col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1${needsPlacementRetry ? '' : ' invisible'}`}>
         <Button type="button" size="status" variant="compact-outline" onClick={event => {
           if (!event.isTrusted) return;
           retryPlacement.current++;
           setFailedLayout(undefined);
         }}>Retry page display</Button>
-        <span role="status">The Browser could not confirm the private page was displayed.</span>
+        <span role="status">The Browser could not confirm the page was displayed.</span>
       </div>
     </div>}
     {find.bar}
     {message && <p role="alert" className="px-2 py-1 text-xs text-destructive">{message}</p>}
-    {popupOpen && <div ref={popupChrome} aria-label="Private popup" className="flex shrink-0 flex-col gap-1 overflow-hidden border-b border-border bg-background px-2 py-1"
+    {popupOpen && <div ref={popupChrome} aria-label="Browser popup" className="flex shrink-0 flex-col gap-1 overflow-hidden border-b border-border bg-background px-2 py-1"
         style={{ height: browserPopupBarHeight }}>
         <div className="flex items-center justify-between gap-1 text-xs font-medium">
-          Private popup
+          Popup
           {popupAvailable && <Button type="button" size="status" variant="compact-outline" onClick={event => {
             if (event.isTrusted) void runPopup({ action: 'close', token: popupOpen.token });
           }}>Close popup</Button>}
         </div>
-        {popupPage ? <Input aria-label="Private popup address" className="h-7 min-w-0 text-sm" readOnly dir="ltr"
+        {popupPage ? <Input aria-label="Popup address" className="h-7 min-w-0 text-sm" readOnly dir="ltr"
           value={popupPage.url} title={popupPage.url} /> : <span role="status" className="text-xs text-muted-foreground">Waiting for a verified page…</span>}
       </div>}
     <div ref={surface} className="min-h-0 min-w-0 flex-1 overflow-hidden" data-browser-surface>
       {!state?.url && !popupOpen && <div className="space-y-2 p-3 text-sm text-muted-foreground">
         <p>{state?.loading ? 'Loading…' : 'Enter a web address to preview a page here.'}</p>
-        {popupAvailable && state?.popupSetup && !initialUrl && <>
-          <Button key={state.popupSetup} type="button" size="compact" variant="compact-outline" onClick={event => {
-            if (event.isTrusted && state.popupSetup) void runPopup({ action: 'prepare', token: state.popupSetup });
-          }}>Start private popup session</Button>
-          <p>Use a separate, temporary sign-in session. This card won’t be shareable with Pi.</p>
-        </>}
       </div>}
     </div>
   </section>;

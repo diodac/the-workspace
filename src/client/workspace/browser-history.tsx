@@ -7,6 +7,12 @@ import { formatLocalDateTime } from '../../shared/local-date-time';
 
 type HistorySnapshot = { entries?: BrowserVisit[]; error?: string };
 
+export function browserHistoryAvailable() {
+  const api = window.workspace;
+  return typeof api.browserHistory === 'function' && typeof api.onBrowserHistoryChanged === 'function'
+    && typeof api.clearBrowserHistory === 'function';
+}
+
 export function useBrowserHistory(root: string, enabled: boolean): HistorySnapshot {
   const [snapshot, setSnapshot] = useState<HistorySnapshot>({});
   useLayoutEffect(() => {
@@ -15,15 +21,15 @@ export function useBrowserHistory(root: string, enabled: boolean): HistorySnapsh
     function refresh() {
       const current = ++request;
       setSnapshot({});
-      void window.workspace.browserHistory(root).then(entries => {
+      void window.workspace.browserHistory?.(root).then(entries => {
         if (current === request) setSnapshot({ entries });
       }, () => {
         if (current === request) setSnapshot({ error: 'Could not load Browser history.' });
       });
     }
-    const unsubscribe = window.workspace.onBrowserHistoryChanged(changedRoot => { if (root === changedRoot) refresh(); });
+    const unsubscribe = window.workspace.onBrowserHistoryChanged?.(changedRoot => { if (root === changedRoot) refresh(); });
     refresh();
-    return () => { ++request; unsubscribe(); };
+    return () => { ++request; unsubscribe?.(); };
   }, [root, enabled]);
   return enabled ? snapshot : {};
 }
@@ -42,6 +48,7 @@ export function BrowserHistoryPicker({ root, open, onOpenChange, snapshot, onNav
   const status = clearing ? 'Clearing history…' : clearStatus === 'cleared' ? 'History cleared.'
     : snapshot.error || snapshot.entries?.length ? '' : snapshot.entries ? 'No history yet.' : 'Loading history…';
   async function clear() {
+    if (!window.workspace.clearBrowserHistory) return;
     setClearStatus('clearing');
     try {
       await window.workspace.clearBrowserHistory(root);

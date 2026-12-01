@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { BrowserWindow, HandlerDetails, Rectangle, Session, WebContents, WebContentsView, WebPreferences, WindowOpenHandlerResponse } from 'electron';
 import { browserUrl, type BrowserPopupControl, type BrowserPopupState } from '../shared/browser';
 
-const consentMs = 30_000;
+// IPC scheduling headroom, not a user-facing permission. Electron 45.4.1
+// cannot attest that a request was caused by this input; the first request can
+// win the slot. The separate, never-shareable profile is the Pi boundary.
+export const browserPopupInputMs = 750;
 const initialLoadMs = 30_000;
 export const browserPopupPresentationMs = 4_000;
 const presentationFailure = 'The popup was closed because the Browser could not display it. Check the source page and try again.';
@@ -54,22 +57,51 @@ type Child = {
 
 export function createBrowserPopups({ View, owner, session, source, eligible, sourceDocument, changed }: {
   View: typeof WebContentsView; owner: BrowserWindow; session: Session; source: WebContents;
-  eligible(page: string): boolean; sourceDocument(): string | undefined; changed(): void;
+  eligible(): boolean; sourceDocument(): string | undefined; changed(): void;
 }) {
-  let offer: { page: string; token: string } | undefined;
-  let armed: { page: string; token: string; until: number; timer: ReturnType<typeof setTimeout> } | undefined;
+  let input: { document: string; until: number } | undefined;
+  let pressedSpace = false;
   let child: Child | undefined;
   let bounds: Rectangle | undefined;
   let notice: string | undefined;
   const closing = new Set<Promise<void>>();
 
-  function disarm() {
-    offer = undefined;
-    if (!armed) return false;
-    clearTimeout(armed.timer);
-    armed = undefined;
-    return true;
+  function clearInput() {
+    input = undefined;
+    pressedSpace = false;
   }
+
+  function canRoute() {
+    return bounds && !child && !closing.size && eligible();
+  }
+
+  function rememberInput() {
+    input = undefined;
+    if (!canRoute()) return;
+    const document = sourceDocument();
+    if (document) input = { document, until: performance.now() + browserPopupInputMs };
+  }
+
+  // Host WebContents input hooks; no guest preload, DOM event or renderer IPC.
+  // Use only one edge per click or key so a press/release pair cannot open twice.
+  source.on('before-mouse-event', (event, mouse) => {
+    if (mouse.type !== 'mouseDown' && mouse.type !== 'mouseUp') return;
+    clearInput();
+    if (!event.defaultPrevented && mouse.type === 'mouseUp' && (mouse.button === 'left' || mouse.button === 'middle')) rememberInput();
+  });
+  source.on('before-input-event', (event, key) => {
+    if (event.defaultPrevented || key.isComposing || key.alt || key.meta || key.control) { clearInput(); return; }
+    if (key.type === 'keyDown') {
+      input = undefined;
+      if (key.isAutoRepeat) return;
+      pressedSpace = key.key === ' ' && Boolean(canRoute());
+      if (key.key === 'Enter') rememberInput();
+    } else if (key.type === 'keyUp' && key.key === ' ') {
+      if (pressedSpace) rememberInput();
+      pressedSpace = false;
+    }
+  });
+  source.on('blur', clearInput);
 
   function retire(contents: WebContents) {
     if (contents.isDestroyed()) return;
@@ -179,17 +211,17 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   }
 
   function open(details: HandlerDetails): WindowOpenHandlerResponse {
-    if (!armed || child) return deny;
-    const consent = armed;
-    disarm(); // The first request consumes consent, including a refused request.
-    if (!bounds || performance.now() >= consent.until || !eligible(consent.page)) { changed(); return deny; }
+    const gesture = input;
+    clearInput(); // Even a refused request uses the slot.
+    if (!gesture || performance.now() >= gesture.until || !canRoute()) return deny;
+    const document = sourceDocument();
+    if (!document || document !== gesture.document) return deny;
     if (!browserUrl(details.url) || !['foreground-tab', 'background-tab', 'new-window'].includes(details.disposition)) {
       notice = 'Popup blocked: only new HTTP(S) pages without credentials are supported.';
       changed();
       return deny;
     }
-    const document = sourceDocument();
-    if (!document) { changed(); return deny; }
+    notice = undefined;
     const target: Child = { token: randomUUID() };
     target.loadTimer = setTimeout(() => finish(target, 'The popup did not open a verifiable page in time.'), initialLoadMs);
     target.loadTimer.unref();
@@ -213,17 +245,14 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
 
   return {
     active: () => Boolean(child),
-    state(page: string | undefined): BrowserPopupState {
+    state(): BrowserPopupState {
       if (child) return { kind: 'open', token: child.token,
         page: child.page && { token: child.page.token, url: child.page.url } };
-      if (armed) return { kind: 'armed', token: armed.token };
-      if (!page || !bounds || closing.size) offer = undefined;
-      else if (offer?.page !== page) offer = { page, token: randomUUID() };
-      return { kind: 'idle', token: offer?.token, notice };
+      return { kind: 'idle', notice };
     },
     sourcePosition(next: Rectangle | undefined) {
       bounds = next;
-      if (!bounds) disarm();
+      if (!bounds) clearInput();
     },
     conceal() {
       child?.view?.setVisible(false);
@@ -231,9 +260,8 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     },
     hide() {
       bounds = undefined;
-      const wasArmed = disarm();
+      clearInput();
       if (child) finish(child);
-      else if (wasArmed) changed();
     },
     present(expected: string, next: Rectangle, unchanged: boolean) {
       const target = child;
@@ -254,25 +282,12 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       return true;
     },
     reset(close: boolean) {
-      const hadOffer = Boolean(offer);
-      const wasArmed = disarm();
+      clearInput();
       if (child && (close || !child.contents)) finish(child);
-      else if (wasArmed || hadOffer) changed();
     },
     async whenClosed() { await Promise.all(closing); },
-    command({ action, token }: BrowserPopupControl) {
-      if (action === 'arm') {
-        if (!bounds || child || armed || closing.size || offer?.token !== token || !eligible(offer.page)) throw new Error(notAvailable);
-        const page = offer.page;
-        offer = undefined;
-        notice = undefined;
-        const timer = setTimeout(() => { disarm(); changed(); }, consentMs);
-        timer.unref();
-        armed = { token: randomUUID(), page, timer, until: performance.now() + consentMs };
-        changed();
-      } else if (action === 'disarm') {
-        if (armed?.token === token && disarm()) changed();
-      } else if (action === 'close' && child?.token === token) finish(child);
+    command({ token }: BrowserPopupControl) {
+      if (child?.token === token) finish(child);
     },
   };
 }

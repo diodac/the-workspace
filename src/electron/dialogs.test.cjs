@@ -87,7 +87,8 @@ async function withFixture(run) {
     const left = page.getByRole('region', { name: 'Zone', exact: true }).first();
     await left.getByRole('button', { name: 'Split side by side' }).click();
     const right = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
-    await right.getByRole('button', { name: 'Open Browser' }).click();
+    // A hidden test window exercises ordinary placement, not foreground-only popup placement.
+    await right.getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
     const address = right.getByRole('combobox', { name: 'Browser address' });
     await address.fill(url);
     await address.press('Enter');

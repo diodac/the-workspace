@@ -14,6 +14,7 @@ export function useBrowserFind({ scope, section, visible, ready, suggestionsId, 
   scope: BrowserScope; section: RefObject<HTMLElement | null>; visible: boolean; ready: boolean;
   suggestionsId: string; closeSuggestions(): void;
 }) {
+  const available = typeof window.workspace.onBrowserFind === 'function';
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const [match, setMatch] = useState<Match>();
@@ -36,7 +37,7 @@ export function useBrowserFind({ scope, section, visible, ready, suggestionsId, 
   }
 
   function canUseFind() {
-    return visible && ready && !document.hidden && section.current && !section.current.closest('[hidden], [inert]')
+    return available && visible && ready && !document.hidden && section.current && !section.current.closest('[hidden], [inert]')
       && !document.querySelector('dialog[open], [data-slot="dialog-overlay"], [role="menu"], [role="dialog"][aria-modal="true"]')
       && Array.from(document.querySelectorAll('[data-radix-popper-content-wrapper]')).every(overlay => overlay.contains(document.getElementById(suggestionsId)));
   }
@@ -119,11 +120,11 @@ export function useBrowserFind({ scope, section, visible, ready, suggestionsId, 
     }
   });
   useLayoutEffect(() => {
-    if (!visible) { clear(); return; }
+    if (!visible || !available) { clear(); return; }
     let live = true;
-    const unsubscribe = window.workspace.onBrowserFind(event => { void receive(event, () => live); });
-    return () => { live = false; unsubscribe(); };
-  }, [scope, visible]);
+    const unsubscribe = window.workspace.onBrowserFind?.(event => { void receive(event, () => live); });
+    return () => { live = false; unsubscribe?.(); };
+  }, [scope, visible, available]);
   useLayoutEffect(() => {
     if (open) focusField();
   }, [open]);
@@ -139,14 +140,14 @@ export function useBrowserFind({ scope, section, visible, ready, suggestionsId, 
     }
   });
   useLayoutEffect(() => {
-    if (!visible) return;
+    if (!visible || !available) return;
     const handler = (event: KeyboardEvent) => keyDown(event);
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [visible]);
+  }, [visible, available]);
 
   return {
-    trigger, open, id, openFromToolbar,
+    available, trigger, open, id, openFromToolbar,
     bar: visible && open && <div id={id} ref={bar} role="group" aria-label="Find on page" className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5"
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;

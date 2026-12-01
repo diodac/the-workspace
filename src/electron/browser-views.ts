@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow, Rectangle, Session, WebContentsView } from 'electron';
-import { browserAddress, browserFindTextLimit, browserPopupBarHeight, browserUrl, isLocalBrowserUrl, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserFindEvent, type BrowserOpenRequest, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
+import { browserAddress, browserFindTextLimit, browserPopupBarHeight, browserUrl, isLocalBrowserUrl, isManualBrowserId, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserFindEvent, type BrowserOpenRequest, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
 import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } from './browser-automation';
 import { createBrowserChannels, type BrowserPiEndpoint } from './browser-bridge';
@@ -19,9 +19,8 @@ type ResolvePiPath = (scope: BrowserTask, attachment: string) => string | undefi
 type AgentChannel = { explicitCardId: boolean; sessions: ReturnType<typeof createBrowserSessions> };
 const sameTask = (a: BrowserTask, b: BrowserTask) => a.root === b.root && a.taskId === b.taskId;
 const unavailableExternalPage = 'This Browser page is no longer available. Check the address and try again.';
-const popupCardKey = ({ root, taskId, id }: BrowserScope) => JSON.stringify([root, taskId, id]);
-const privateCard = 'This private Browser card cannot be shared with Pi.';
-const popupUnavailable = 'The private popup is no longer available. Check the source page and try again.';
+const manualCard = 'This Browser card cannot be shared with Pi. Use Open Browser for Pi to open a separate card.';
+const popupUnavailable = 'The popup is no longer available. Check the source page and try again.';
 const foreground = (owner: BrowserWindow) => !owner.isDestroyed() && owner.isVisible() && !owner.isMinimized() && owner.isFocused();
 const blankState = (id: string): BrowserState => ({ id, url: '', addressRevision: 0, title: '', loading: false, canGoBack: false, canGoForward: false });
 
@@ -43,8 +42,9 @@ function readBounds(value: unknown): BrowserBounds | null | undefined {
 
 export function readBrowserRequest(root: string | undefined, scope: unknown, input: unknown): [BrowserScope, BrowserCommand] {
   const key = readBrowserScope(root, scope);
-  const { action, bounds, attachment, url, session, token, text, forward, fromGuest, restorePageFocus } = (input ?? {}) as Record<string, unknown>;
-  if (action === 'mount' || action === 'unmount' || action === 'back' || action === 'forward' || action === 'reload' || action === 'cancel' || action === 'stop') return [key, { action }];
+  const { action, bounds, attachment, url, session, token, text, forward, fromGuest, restorePageFocus, popupPresentation } = (input ?? {}) as Record<string, unknown>;
+  if (action === 'mount') return [key, popupPresentation === true ? { action, popupPresentation } : { action }];
+  if (action === 'unmount' || action === 'back' || action === 'forward' || action === 'reload' || action === 'cancel' || action === 'stop') return [key, { action }];
   if (action === 'share' && isTerminalKey(attachment)) return [key, { action, attachment }];
   if (isTerminalKey(session)) {
     if (action === 'find-open' && typeof fromGuest === 'boolean') return [key, { action, session, fromGuest }];
@@ -60,10 +60,11 @@ export function readBrowserRequest(root: string | undefined, scope: unknown, inp
   throw new Error('Invalid browser command.');
 }
 
-export function createBrowserViews({ View, profile, popupProfiles, openExternal, resolvePi, watchPiEnd, publish, publishFind, requestOpen, approveOrigin, history, historyChanged }: {
+export function createBrowserViews({ View, profile, manualProfiles, nativePopups = false, openExternal, resolvePi, watchPiEnd, publish, publishFind, requestOpen, approveOrigin, history, historyChanged }: {
   View: typeof WebContentsView;
   profile(root: string): Session;
-  popupProfiles?: { acquire(root: string): Session; retire(root: string): () => Promise<void> };
+  manualProfiles?: { acquire(root: string): Session; retire(root: string): () => Promise<void> };
+  nativePopups?: boolean;
   openExternal(url: string): Promise<void>;
   history: ReturnType<typeof createBrowserHistoryStore>;
   historyChanged(root: string): void;
@@ -78,8 +79,6 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
   const pending = new Map<string, (view?: BrowserView) => void>();
   const opening = new Map<string, { root: string; attachment: string; controller: AbortController }>();
   const clearing = new Set<string>();
-  // Retain isolation even if a layout move or workspace switch remounts this ID.
-  const privateCards = new Set<string>();
   const closingViews = new Map<string, Set<Promise<void>>>();
   function closeView(root: string, view: BrowserView) {
     const closing = closingViews.get(root) ?? new Set<Promise<void>>();
@@ -94,19 +93,24 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
   }
   const resolvePath: ResolvePiPath = (scope, attachment) => resolvePi(scope, attachment)?.path;
 
-  function makeView(owner: BrowserWindow, scope: BrowserScope, isolated = privateCards.has(popupCardKey(scope))) {
+  function makeView(owner: BrowserWindow, scope: BrowserScope, popupPresentation: boolean) {
+    // The persistent role is part of the layout ID; a remount or clear does
+    // not migrate a Pi-touched document into the manual lane.
+    const manual = isManualBrowserId(scope.id);
     const regular = profile(scope.root);
-    const session = isolated ? popupProfiles?.acquire(scope.root) : regular;
-    if (!session || (isolated && session === regular)) throw new Error(popupUnavailable);
+    const isolated = manual ? manualProfiles?.acquire(scope.root) : undefined;
+    if (manual && (!isolated || isolated === regular)) throw new Error('The manual Browser profile is unavailable.');
+    const popupAvailable = nativePopups && popupPresentation;
+    const session = isolated || regular;
     const surface = new View({ webPreferences: isolated ? { ...privateBrowserPreferences, session } : {
       session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, disableDialogs: true,
     } });
     return createBrowserView(surface, owner, scope, resolvePath, (state) => publish(owner, state), (event) => publishFind(owner, event), (url) => {
-      if (isolated || clearing.has(scope.root)) return;
+      if (manual || clearing.has(scope.root)) return;
       void history.record(scope.root, url).then((stored) => {
         if (stored) historyChanged(scope.root);
       }).catch(() => console.error('Could not save Browser history.'));
-    }, isolated ? { View, session } : undefined, Boolean(popupProfiles));
+    }, isolated ? { View, session } : undefined, popupAvailable);
   }
 
   async function clearHistory(root: string) {
@@ -221,9 +225,9 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
       if (entry && (entry.owner !== owner || !sameTask(entry.scope, scope))) throw new Error('Invalid Browser card.');
       if (command.action === 'mount') {
         if (!entry) {
-          const view = makeView(owner, scope);
+          const view = makeView(owner, scope, command.popupPresentation === true);
           views.set(scope.id, { scope, owner, view });
-          if (view.private) view.publishState();
+          if (view.manual) view.publishState();
         }
         return;
       }
@@ -238,7 +242,7 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
         throw new Error('The Workspace is clearing browser data. Try again when it finishes.');
       }
       if (command.action === 'share') {
-        if (entry.view.private) throw new Error(privateCard);
+        if (entry.view.manual) throw new Error(manualCard);
         const endpoint = resolvePi(scope, command.attachment);
         if (!endpoint) throw new Error('Open a Pi terminal that supports Browser first.');
         const state = channels.state({ ...endpoint, owner, root: scope.root, taskId: scope.taskId }, command.attachment);
@@ -249,7 +253,7 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
         if (sharedCards(endpoint.path, owner, scope).length > 1) state.explicitCardId = true;
         return;
       }
-      if (command.action === 'place' && !entry.view.private) entry.placement = command;
+      if (command.action === 'place' && !entry.view.popupLayout) entry.placement = command;
       await entry.view.command(command);
       if (command.action === 'place' && entry.view.isPlaced()) pending.get(scope.id)?.(entry.view);
     },
@@ -259,22 +263,14 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
       if (!entry || entry.owner !== owner || !sameTask(entry.scope, scope) || clearing.has(scope.root)) throw new Error(popupUnavailable);
       const { action, token } = (input ?? {}) as Record<string, unknown>;
       if (!isTerminalKey(token)) throw new Error(popupUnavailable);
-      if (action === 'prepare') {
-        if (!popupProfiles || pending.has(scope.id) || !entry.view.canPreparePopup(token)) throw new Error(popupUnavailable);
-        // Never reuse a possibly Pi-touched document, input queue, or partition.
-        const isolated = makeView(owner, scope, true);
-        privateCards.add(popupCardKey(scope));
-        closeView(scope.root, entry.view);
-        entry.view = isolated;
-        isolated.publishState();
-      } else if (action === 'present') {
+      if (action === 'present') {
         const { sequence, bounds, chrome, viewport } = input as Record<string, unknown>;
         const boundsRect = readBounds(bounds), chromeRect = readBounds(chrome);
         const viewportRect = readBounds({ ...(viewport as object), x: 0, y: 0 });
         if (typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence <= 0 || !viewportRect
           || boundsRect === undefined || chromeRect === undefined) throw new Error(popupUnavailable);
         return entry.view.popupCommand({ action, token, sequence, bounds: boundsRect, chrome: chromeRect, viewport: viewportRect });
-      } else if (action === 'arm' || action === 'disarm' || action === 'close') {
+      } else if (action === 'close') {
         entry.view.popupCommand({ action, token });
       } else throw new Error(popupUnavailable);
     },
@@ -303,13 +299,13 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
       const replaced: BrowserEntry[] = [];
       try {
         for (const entry of opening.values()) if (entry.root === root) entry.controller.abort();
-        const clearPopupProfile = popupProfiles?.retire(root);
+        const clearManualProfile = manualProfiles?.retire(root);
         // Destroy live documents (including per-tab sessionStorage) before clearing shared data.
         for (const entry of views.values()) {
           const { owner, scope, view, placement } = entry;
           if (scope.root !== root) continue;
           closeView(root, view);
-          entry.view = makeView(owner, scope);
+          entry.view = makeView(owner, scope, view.popupAvailable);
           if (placement) void entry.view.command(placement);
           replaced.push(entry);
         }
@@ -322,12 +318,12 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
             await session.clearData();
             await session.cookies.flushStore();
           })(),
-          closedViews.then(() => clearPopupProfile?.()),
+          closedViews.then(() => clearManualProfile?.()),
         ]);
         if ([historyResult, profileResult, popupResult].some(result => result.status === 'rejected')) throw new Error('Could not clear browsing data.');
       } finally {
         clearing.delete(root);
-        for (const entry of replaced) if (views.get(entry.scope.id) === entry) entry.view.publishState();
+        for (const entry of replaced) if (views.get(entry.scope.id) === entry) entry.view.publishState(entry.view.manual);
       }
     },
     detachPi(attachment: string) {
@@ -347,13 +343,15 @@ export function createBrowserViews({ View, profile, popupProfiles, openExternal,
 
 function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: BrowserScope, resolvePi: ResolvePiPath,
   publish: (state: BrowserState) => void, publishFind: (event: BrowserFindEvent) => void, recordVisit: (url: string) => void,
-  isolation: { View: typeof WebContentsView; session: Session } | undefined, supportsPopups: boolean) {
+  isolation: { View: typeof WebContentsView; session: Session } | undefined, popupAvailable: boolean) {
+  const manual = Boolean(isolation);
   const contents = view.webContents;
   // A card that was closed or navigated by the user while an origin prompt
   // was pending cannot subsequently become an automatically granted card.
   const initialApproval = new AbortController();
   const cancelInitialApproval = () => initialApproval.abort(new Error('The Browser is no longer available for this request.'));
   const state = blankState(scope.id);
+  if (manual) state.manualOnly = true;
   type Grant = {
     cardId: string; origin: string; attachment: string; channel: string; controller: AbortController;
     document: AbortController; automation?: BrowserAutomationState & { session: AbortSignal; pointer: boolean };
@@ -378,7 +376,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   let placedLayout: { token: string; viewport: string; bounds: Rectangle } | undefined;
   let layoutCovered = false;
   let layoutViewport: string | undefined;
-  if (isolation) layout = { kind: 'source', token: randomUUID() };
+  if (isolation && popupAvailable) layout = { kind: 'source', token: randomUUID() };
   const find = createBrowserFind(owner, contents, scope.id, () => !closed && placed && !popup?.active() && Boolean(state.url) && !state.loading
     && !owner.isDestroyed() && !owner.isMinimized() && !contents.isDestroyed() && !contents.isLoadingMainFrame(), publishFind);
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -407,9 +405,6 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     if (frame && sameFrame(frame, externalDocument) && frame.url.href === externalDocument.url.href
       && frame.url.href === state.url && (!grant || frame.url.origin === grant.origin)) return frame.url.href;
   }
-  const isPopupSetupAvailable = () => supportsPopups && !isolation && !closed && placed && !grant && !busy
-    && !state.url && !state.loading && !externalNavigation && !externalInPage && !contents.isDestroyed()
-    && !contents.isLoadingMainFrame() && ['', 'about:blank'].includes(contents.getURL());
   function viewportKey() {
     const [width, height] = owner.getContentSize();
     const zoom = owner.webContents.getZoomFactor();
@@ -477,7 +472,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   function layoutPage() {
     const frame = externalFrame();
     // During a load the current committed source can remain visible (e.g. a
-    // beforeunload or auth dialog still needs to be handled). Popup consent is
+    // beforeunload or auth dialog still needs to be handled). Popup input is
     // separately tied to the settled, non-navigating main document.
     return frame && frame.url.href === state.url
       ? JSON.stringify([frame.url.href, frame.processId, frame.routingId, state.addressRevision]) : undefined;
@@ -497,21 +492,18 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     placedLayout = undefined;
     layout = { kind, page, token: randomUUID() };
   }
-  const send = (forceLayout = false) => {
+  const send = (forceLayout = false, addressReset = false) => {
     if (closed || contents.isDestroyed()) return;
     if (popup) {
-      state.privatePopup = popup.state(state.externalPage);
+      state.privatePopup = popup.state();
       syncLayout(forceLayout);
       state.privateLayout = { token: layout!.token };
     }
     if (approvedExternalUrl()) state.externalPage ??= randomUUID();
     else delete state.externalPage;
-    if (isPopupSetupAvailable()) state.popupSetup ??= randomUUID();
-    else delete state.popupSetup;
-    if (popup) state.privatePopup = popup.state(state.externalPage);
     state.canGoBack = contents.navigationHistory.canGoBack();
     state.canGoForward = contents.navigationHistory.canGoForward();
-    publish({ ...state });
+    publish({ ...state, ...(addressReset ? { addressReset: true } : {}) });
   };
   const showSource = () => {
     if (!popup) view.setVisible(!closed && placed && Boolean(state.url));
@@ -519,9 +511,11 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
 
   function startExternalNavigation(observed = false) {
     externalInPage = undefined;
+    const hadPopupHint = state.popupBlocked;
+    delete state.popupBlocked;
     const pending = externalNavigation = { observed };
     popup?.reset(true);
-    if (popup || state.externalPage || state.popupSetup) send();
+    if (popup || state.externalPage || hadPopupHint) send();
     return pending;
   }
 
@@ -594,10 +588,10 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     send();
   }
 
-  if (isolation) {
-    lockPrivateBrowserSurface(contents);
+  if (isolation) lockPrivateBrowserSurface(contents);
+  if (isolation && popupAvailable) {
     popup = createBrowserPopups({ ...isolation, owner, source: contents,
-      eligible: (page) => page === state.externalPage && Boolean(approvedExternalUrl()) && foreground(owner)
+      eligible: () => !grant && !busy && Boolean(approvedExternalUrl()) && foreground(owner) && contents.isFocused()
         && placedLayout?.token === layout?.token && placedLayout?.viewport === viewportKey().key,
       sourceDocument: () => foreground(owner) && !externalNavigation && !externalInPage ? layoutPage() : undefined,
       changed: () => {
@@ -607,7 +601,16 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
         send();
       },
     });
-  } else contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  } else contents.setWindowOpenHandler(() => {
+    // Existing/agent cards always deny, regardless of grants or input. The
+    // foreground notice is a fixed boolean; never forward request details.
+    if (!manual && popupAvailable && !state.popupBlocked && !closed && placed && state.url
+      && foreground(owner) && contents.isFocused()) {
+      state.popupBlocked = true;
+      send();
+    }
+    return { action: 'deny' };
+  });
   contents.on('login', (event) => event.preventDefault());
   contents.on('did-start-navigation', ({ isMainFrame, isSameDocument, url }) => {
     if (!isMainFrame) return;
@@ -617,7 +620,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       if (externalNavigation && !externalNavigation.observed) externalNavigation = undefined;
       externalInPage = { url: browserUrl(url)?.href ?? url };
       popup?.reset(true);
-      if (popup || state.externalPage || state.popupSetup) send();
+      if (popup || state.externalPage) send();
     } else startExternalNavigation(true);
     find.reset();
     invalidateDocument();
@@ -760,7 +763,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     clearLoadingTimer();
     popup?.reset(true);
     if (!owner.isDestroyed()) owner.contentView.removeChildView(view);
-    publish({ ...blankState(scope.id), privatePopup: { kind: 'idle' }, error: 'The private source closed. Open a new Browser card to try again.' });
+    publish({ ...blankState(scope.id), manualOnly: true, error: 'The source closed. Open a new Browser card to try again.' });
   });
   view.setVisible(false);
   owner.contentView.addChildView(view);
@@ -814,10 +817,11 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
 
   return {
     initialApproval: initialApproval.signal,
-    private: Boolean(isolation),
+    manual,
+    popupLayout: Boolean(layout),
+    popupAvailable,
     isPlaced: () => placed && !closed && !owner.isMinimized(),
-    canPreparePopup: (token: string) => state.popupSetup === token && isPopupSetupAvailable() && foreground(owner),
-    publishState: send,
+    publishState(addressReset = false) { send(false, addressReset); },
     suspendPopup(close: boolean) {
       if (!popup) return;
       if (close) {
@@ -848,7 +852,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       await clearPointer(true);
     },
     shareWithPi(attachment: string, channel: string) {
-      if (isolation) throw new Error(privateCard);
+      if (manual) throw new Error(manualCard);
       if (grant) throw new Error('Stop sharing before granting access to another Pi terminal.');
       if (busy) throw new Error('A previous Browser action is still finishing. Try sharing again after it finishes.');
       const url = browserUrl(contents.getURL());
@@ -857,7 +861,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     },
     async openForPi(channel: string, attachment: string, url: URL, signal: AbortSignal) {
       signal.throwIfAborted();
-      if (isolation) throw new Error(privateCard);
+      if (manual) throw new Error(manualCard);
       if (closed || !placed || owner.isMinimized() || resolvePi(scope, attachment) !== channel) throw new Error('The Browser or Pi terminal is no longer available.');
       if (grant || state.url || state.loading) throw new Error('Share the existing Browser with this Pi terminal first.');
       busy = true;
@@ -929,7 +933,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
         if (placed) find.resume();
         if (wasPlaced !== placed) send();
       } else if (command.action === 'navigate' || command.action === 'restore') {
-        if (isolation && command.action === 'restore') return;
+        if (manual && command.action === 'restore') return;
         const url = browserAddress(command.url);
         if (!url) throw new Error('Enter a web address, such as example.com or localhost:3000.');
         if (grant && grant.origin !== url.origin) revoke();

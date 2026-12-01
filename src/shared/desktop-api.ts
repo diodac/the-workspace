@@ -119,12 +119,12 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   browserCommand(scope: BrowserScope, command: BrowserCommand): Promise<void>;
   // A positive placement is complete only on a literal true response.
   browserPopupCommand?(scope: BrowserScope, command: BrowserPopupCommand): Promise<boolean | void>;
-  openBrowserExternally(scope: BrowserScope, page: string): Promise<void>;
-  browserHistory(root: string): Promise<BrowserVisit[]>;
-  clearBrowserHistory(root: string): Promise<void>;
-  onBrowserHistoryChanged(listener: (root: string) => void): () => void;
+  openBrowserExternally?(scope: BrowserScope, page: string): Promise<void>;
+  browserHistory?(root: string): Promise<BrowserVisit[]>;
+  clearBrowserHistory?(root: string): Promise<void>;
+  onBrowserHistoryChanged?(listener: (root: string) => void): () => void;
   onBrowserChanged(listener: (state: BrowserState) => void): () => void;
-  onBrowserFind(listener: (event: BrowserFindEvent) => void): () => void;
+  onBrowserFind?(listener: (event: BrowserFindEvent) => void): () => void;
   onBrowserOpenRequest(listener: (request: BrowserOpenRequest) => void): () => void;
   previewPiResponse(attachment: string, href: string): Promise<string>;
   getPiViewState(attachment: string): Promise<{ apps: McpApp[]; sessionId: string | null; historySessionId: string | null }>;

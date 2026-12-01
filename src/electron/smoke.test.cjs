@@ -862,7 +862,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     const modulePicker = page.getByRole('dialog', { name: 'Add module' });
     await addModule.press('Enter');
     await modulePicker.waitFor();
-    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Open Pi terminal', 'Open Shell', 'Add Briefing', 'Browse files', 'View Git changes', 'Open Browser']);
+    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Open Pi terminal', 'Open Shell', 'Add Briefing', 'Browse files', 'View Git changes', 'Open Browser', 'Open Browser for Pi']);
     await page.keyboard.press('Escape');
     await modulePicker.waitFor({ state: 'hidden' });
     await addModule.click();
@@ -1558,7 +1558,7 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
     const zones = page.getByRole('region', { name: 'Zone', exact: true });
     await zones.first().getByRole('button', { name: 'Split side by side' }).click();
     const right = zones.nth(1);
-    await right.getByRole('button', { name: 'Open Browser' }).click();
+    await right.getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
     const address = right.getByRole('combobox', { name: 'Browser address' });
     await address.fill(origin);
     await address.press('Enter');
@@ -2959,7 +2959,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     const terminal = zones.first();
     await terminal.getByRole('button', { name: 'Split side by side' }).click();
     const right = zones.nth(1);
-    await right.getByRole('button', { name: 'Open Browser' }).click();
+    await right.getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
     const browser = right.getByRole('region', { name: 'Workspace Browser' });
     const address = browser.getByRole('combobox', { name: 'Browser address' });
     await address.fill('file:///tmp/not-a-web-page');
@@ -3027,7 +3027,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       await share.and(page.locator(':enabled')).click();
       await stop.waitFor();
       await right.getByRole('button', { name: 'Add module' }).click();
-      await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
       const firstUrl = `${origin}/slow-page`;
       const secondUrl = `${origin}/card-b`;
       await address.fill(secondUrl);
@@ -3140,9 +3140,9 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     assert.equal(await browserTabs.getByText(longTitle, { exact: true }).evaluate((label) => label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis'), true);
     await setPageTitle('Local browser fixture');
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await page.getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
     const closeButtons = right.getByRole('button', { name: /^Close (Browser|Local browser fixture)$/ });
-    assert.equal(await browserTabs.count(), 2, 'Every Open Browser creates a module');
+    assert.equal(await browserTabs.count(), 2, 'Every Open Browser for Pi creates a module');
     assert.equal(await browserTabs.last().getAttribute('aria-label'), 'Browser');
     assert.equal(await address.inputValue(), '', 'The second module starts empty');
     await browserTabs.first().click();
@@ -3302,7 +3302,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     assert.equal(await piTabs.count(), 2);
     await terminal.locator('.xterm-rows:visible').getByText('offline-test', { exact: false }).waitFor();
     await right.getByRole('heading', { name: 'Empty zone' }).waitFor();
-    await right.getByRole('button', { name: 'Open Browser' }).click();
+    await right.getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
     await address.fill(`${origin}/choose`);
     await address.press('Enter');
     const picker = page.getByRole('dialog', { name: 'Choose Pi terminal' });
@@ -3359,7 +3359,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       await session.defaultSession.cookies.flushStore();
     }, { id: (await readGuest()).id, origin });
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await page.getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
     await address.fill(`${origin}/restore-active`);
     await address.press('Enter');
     await share.click();

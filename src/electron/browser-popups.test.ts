@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, Rectangle, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from 'electron';
-import { browserPopupBarHeight, readBrowserToolAction, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
+import { browserPopupBarHeight, manualBrowserId, readBrowserToolAction, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
-import { browserPopupPresentationMs } from './browser-popups';
+import { browserPopupInputMs, browserPopupPresentationMs } from './browser-popups';
+import type { BrowserPiEndpoint } from './browser-bridge';
 
 const sourceUrl = 'https://example.test/source';
 const targetUrl = 'https://example.test/child';
@@ -19,6 +22,8 @@ class FakeContents extends EventEmitter {
   navigationHistory = { canGoBack: () => false, canGoForward: () => false };
   handler?: Parameters<WebContents['setWindowOpenHandler']>[0];
   constructor(readonly session: Session) { super(); }
+  focused = true;
+  isFocused = () => this.focused;
   isDestroyed = () => this.destroyed;
   isLoadingMainFrame = () => false;
   isLoading = () => false;
@@ -27,6 +32,8 @@ class FakeContents extends EventEmitter {
   close() { this.closeRequested = true; if (!this.delayClose) this.destroy(); }
   destroy() { this.destroyed = true; this.emit('destroyed'); }
   setWindowOpenHandler(handler: NonNullable<typeof this.handler>) { this.handler = handler; }
+  click() { this.emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left' }); }
+  key(key: string, type = 'keyDown', extra = {}) { this.emit('before-input-event', {}, { type, key, ...extra }); }
   open(url = targetUrl, disposition = 'new-window') {
     return this.handler!({ url, disposition, features: 'frame=no,nodeIntegration=yes,zoomFactor=10', get postBody() {
       throw new Error('Host must not read or replay the POST body');
@@ -67,7 +74,7 @@ class FakeView {
 }
 
 function fixture(t: TestContext) {
-  const scope = { root: '/workspace', taskId: 'task', id: randomUUID() };
+  const scope = { root: '/workspace', taskId: 'task', id: manualBrowserId(randomUUID()) };
   const regular = { clearData: async () => {}, cookies: { flushStore: async () => {} } } as unknown as Session;
   const history = { clear: t.mock.fn(async () => {}), record: t.mock.fn(async () => false) };
   const profiles = new Map<string, Session>();
@@ -81,10 +88,11 @@ function fixture(t: TestContext) {
     webContents: { getZoomFactor: () => windowState.zoom }, getContentSize: () => [windowState.width, windowState.height],
     contentView: { addChildView: (view: FakeView) => views.add(view), removeChildView: (view: FakeView) => views.delete(view) },
   } as unknown as BrowserWindow;
-  const resolvePi = t.mock.fn(() => undefined);
+  const resolvePi = t.mock.fn((): BrowserPiEndpoint | undefined => undefined);
   const browser = createBrowserViews({
     View: FakeView as unknown as typeof WebContentsView, profile: () => regular,
-    popupProfiles: {
+    nativePopups: true,
+    manualProfiles: {
       acquire(root) { if (!profiles.has(root)) profiles.set(root, {} as Session); return profiles.get(root)!; },
       retire(root) { const profile = profiles.get(root); profiles.delete(root); return () => clearPrivate(profile); },
     },
@@ -108,24 +116,15 @@ function fixture(t: TestContext) {
       viewport: { width: Math.round(windowState.width / windowState.zoom), height: Math.round(windowState.height / windowState.zoom) }, ...options };
   };
   const present = (card = scope) => popup(layout(card), card);
-  const mount = async (card = scope) => {
-    await browser.command(owner, card, { action: 'mount' });
+  const mount = async (card = scope, compatible = true) => {
+    await browser.command(owner, card, compatible ? { action: 'mount', popupPresentation: true } : { action: 'mount' });
     await browser.command(owner, card, place);
     return latestView();
   };
-  async function prepare(card = scope) {
-    const token = states.get(card.id)?.popupSetup;
-    assert.ok(token);
-    await popup({ action: 'prepare', token }, card);
-    return latestView();
-  }
   const navigate = (url = sourceUrl, card = scope) => browser.command(owner, card, { action: 'navigate', url });
-  async function arm(card = scope) {
-    await present(card);
-    const state = status(card);
-    assert.ok(state?.kind === 'idle' && state.token);
-    await popup({ action: 'arm', token: state.token }, card);
-    return state.token;
+  async function click(source: FakeContents) {
+    assert.equal(await present(), true);
+    source.click();
   }
   function attach(source: FakeContents, reply = source.open(), session = source.session) {
     assert.equal(reply.action, 'allow');
@@ -136,79 +135,135 @@ function fixture(t: TestContext) {
     assert.equal(reply.createWindow(options), guest);
     return guest;
   }
-  return { scope, owner, browser, windowState, views, states, status, history, regular, clearPrivate, resolvePi, place, popup, layout, present, mount, prepare, navigate, arm, attach, latestView };
+  return { scope, owner, browser, windowState, views, states, status, history, regular, clearPrivate, resolvePi, place, popup, layout, present, mount, navigate, click, attach, latestView };
 }
 
 const denied = { action: 'deny' };
-const unavailable = /private popup is no longer available/;
+const unavailable = /popup is no longer available/;
 
-test('popup source is a fresh, isolated, never-shareable card and stale setup cannot retarget', async t => {
+test('manual cards share only a workspace-local transient session, never restore URLs or record history', async t => {
   const f = fixture(t);
-  const original = await f.mount();
-  assert.deepEqual(original.contents.open(), denied);
-  const setup = f.states.get(f.scope.id)!.popupSetup!;
-  await assert.rejects(f.popup({ action: 'prepare', token: setup }, { ...f.scope, taskId: 'another-task' }), unavailable);
-  await assert.rejects(f.browser.popupCommand({} as BrowserWindow, f.scope.root, f.scope, { action: 'prepare', token: setup }), unavailable);
-  const privateView = await f.prepare();
-  assert.notEqual(privateView.contents, original.contents);
-  assert.notEqual(privateView.contents.session, f.regular);
-  assert.equal(original.contents.destroyed, true);
-  assert.deepEqual(original.contents.open(), denied, 'Previously submitted input still uses the regular deny handler');
-  await assert.rejects(f.popup({ action: 'prepare', token: setup }), unavailable);
+  const open = await f.mount();
+  assert.notEqual(open.contents.session, f.regular);
+  const secondManual = { ...f.scope, id: manualBrowserId(randomUUID()) };
+  assert.equal((await f.mount(secondManual)).contents.session, open.contents.session);
   await f.browser.command(f.owner, f.scope, { action: 'restore', url: targetUrl });
-  assert.equal(privateView.contents.getURL(), 'about:blank');
+  assert.equal(open.contents.getURL(), 'about:blank');
   await f.navigate();
-  await assert.rejects(f.browser.command(f.owner, f.scope, { action: 'share', attachment: randomUUID() }), /cannot be shared with Pi/);
-  assert.equal(f.resolvePi.mock.callCount(), 0);
+  assert.equal(open.contents.getURL(), sourceUrl);
   assert.equal(f.history.record.mock.callCount(), 0);
+  await assert.rejects(f.browser.command(f.owner, f.scope, { action: 'share', attachment: randomUUID() }), /Open Browser for Pi/);
+  assert.equal(f.resolvePi.mock.callCount(), 0);
+  const presentation = f.layout();
+  await assert.rejects(f.popup(presentation, { ...f.scope, taskId: 'another-task' }), unavailable);
+  await assert.rejects(f.browser.popupCommand({} as BrowserWindow, f.scope.root, f.scope, presentation), unavailable);
   await f.browser.command(f.owner, f.scope, { action: 'unmount' });
-  assert.equal((await f.mount()).contents.session, privateView.contents.session, 'Remount must not downgrade isolation');
-  const alternate = { ...f.scope, root: '/another-workspace', id: randomUUID() };
-  await f.mount(alternate);
-  assert.notEqual((await f.prepare(alternate)).contents.session, privateView.contents.session);
-  const otherCard = { ...f.scope, id: randomUUID() };
-  const regularCard = await f.mount(otherCard);
-  await f.navigate(sourceUrl, otherCard);
-  assert.equal(regularCard.contents.session, f.regular);
-  assert.equal(f.history.record.mock.callCount(), 1);
-  assert.deepEqual(regularCard.contents.open(), denied);
+  const legacy = await f.mount(f.scope, false);
+  assert.equal(legacy.contents.session, open.contents.session, 'Remount must not downgrade isolation');
+  await f.navigate();
+  assert.equal(legacy.visible, true);
+  legacy.contents.click();
+  assert.deepEqual(legacy.contents.open(), denied);
+  assert.equal(f.states.get(f.scope.id)?.privateLayout, undefined);
+  await assert.rejects(f.browser.command(f.owner, f.scope, { action: 'share', attachment: randomUUID() }), /Open Browser for Pi/);
+  const alternate = { ...f.scope, root: '/another-workspace' };
+  await f.browser.command(f.owner, f.scope, { action: 'unmount' });
+  assert.notEqual((await f.mount(alternate)).contents.session, open.contents.session);
+  const token = randomUUID();
   for (const action of ['prepare', 'arm', 'disarm', 'present', 'close']) {
-    assert.throws(() => readBrowserToolAction({ action, token: setup }), /Invalid Workspace Browser action/);
-    assert.throws(() => readBrowserRequest(f.scope.root, f.scope, { action, token: setup }), /Invalid browser command/);
+    assert.throws(() => readBrowserToolAction({ action, token }), /Invalid Workspace Browser action/);
+    assert.throws(() => readBrowserRequest(f.scope.root, f.scope, { action, token }), /Invalid browser command/);
+  }
+  for (const action of ['prepare', 'arm', 'disarm']) {
+    await assert.rejects(f.browser.popupCommand(f.owner, alternate.root, alternate, { action, token }), unavailable);
   }
 });
 
-test('one-shot approval is narrow across refused requests, deadlines, navigation and visibility', async t => {
+test('Pi-assisted cards deny even previously submitted automation after grant revocation and remount', async t => {
+  const directory = await mkdtemp('/tmp/ws-popup-pi-mock-');
   const f = fixture(t);
-  await f.mount();
-  const { contents } = await f.prepare();
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const card = { ...f.scope, id: randomUUID() };
+  const { contents } = await f.mount(card);
+  await f.browser.command(f.owner, card, { action: 'restore', url: sourceUrl });
+  assert.equal(contents.getURL(), sourceUrl);
+  assert.equal(contents.session, f.regular);
+  assert.equal(f.history.record.mock.callCount(), 0);
+  await f.navigate(sourceUrl, card);
+  assert.deepEqual(f.history.record.mock.calls[0].arguments, [card.root, new URL(sourceUrl).origin]);
+  const attachment = randomUUID();
+  f.resolvePi.mock.mockImplementation(() => ({ path: join(directory, 'pi.sock'), coreId: 'test', address: 't1' }));
+  f.browser.attachPi(f.owner, card.root, card.taskId, attachment);
+  await f.browser.command(f.owner, card, { action: 'share', attachment });
+  assert.equal(f.states.get(card.id)?.sharedAttachment, attachment);
+  const queued = new Promise<ReturnType<FakeContents['open']>>(resolve => setImmediate(() => {
+    contents.click(); // Even if Chromium delivers synthetic input after revocation.
+    resolve(contents.open());
+  }));
+  const deniedTarget = 'https://other.example/denied?token=not-for-ui';
+  contents.focused = false;
+  assert.deepEqual(contents.open(deniedTarget), denied);
+  assert.equal(f.states.get(card.id)?.popupBlocked, undefined);
+  contents.focused = true;
+  const before = f.states.get(card.id);
+  assert.deepEqual(contents.open(deniedTarget), denied);
+  const hinted = f.states.get(card.id);
+  assert.deepEqual(hinted, { ...before, popupBlocked: true }, 'Only a fixed trusted hint; do not copy popup details or alter sharing');
+  assert.deepEqual(contents.open(), denied);
+  assert.equal(f.states.get(card.id), hinted, 'Repeated attempts do not republish the hint');
+  await f.browser.command(f.owner, card, { action: 'stop' });
+  assert.equal(f.states.get(card.id)?.sharedAttachment, undefined);
+  assert.deepEqual(await queued, denied);
+  await f.navigate(`${sourceUrl}?other=1`, card);
+  assert.equal(f.states.get(card.id)?.popupBlocked, undefined);
+  await f.browser.command(f.owner, card, { action: 'unmount' });
+  const remounted = await f.mount(card);
+  await f.navigate(sourceUrl, card);
+  remounted.contents.click();
+  assert.deepEqual(remounted.contents.open(), denied);
+});
+
+test('only recent foreground input can route one request; rejects timers, invalid targets and stale input', async t => {
+  const f = fixture(t);
+  const { contents } = await f.mount();
   await f.navigate();
+  await f.present();
+  assert.deepEqual(contents.open(), denied, 'No native input (including DOM-generated clicks and timers)');
+  contents.key('a');
+  assert.deepEqual(contents.open(), denied);
+  contents.key('Enter', 'keyDown', { isAutoRepeat: true });
+  assert.deepEqual(contents.open(), denied);
+  contents.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left' });
   assert.deepEqual(contents.open(), denied);
   for (const url of ['about:blank', 'javascript:void 0', 'file:///path', 'data:text/html,test', 'https://user:pass@example.test/', `https://example.test/${'x'.repeat(2048)}`]) {
-    const old = await f.arm();
+    await f.click(contents);
     assert.deepEqual(contents.open(url), denied);
     assert.deepEqual(contents.open(), denied);
-    await assert.rejects(f.popup({ action: 'arm', token: old }), unavailable);
   }
-  await f.arm();
+  await f.click(contents);
   assert.deepEqual(contents.open(targetUrl, 'save-to-disk'), denied);
   const now = t.mock.method(performance, 'now', () => 100);
-  await f.arm();
-  now.mock.mockImplementation(() => 30_100);
+  await f.click(contents);
+  now.mock.mockImplementation(() => 100 + browserPopupInputMs);
   assert.deepEqual(contents.open(), denied);
-  await f.arm();
+  await f.click(contents);
   f.windowState.focused = false;
   f.browser.suspendPopups(f.owner, false);
-  assert.deepEqual(contents.open(), denied);
   f.windowState.focused = true;
-  await f.arm();
-  contents.commit(`${sourceUrl}#next`, true); // Same-document commit without a start event.
   assert.deepEqual(contents.open(), denied);
-  await f.arm();
+  await f.click(contents);
+  contents.emit('blur');
+  assert.deepEqual(contents.open(), denied);
+  await f.click(contents);
+  contents.commit(`${sourceUrl}#next`, true);
+  assert.deepEqual(contents.open(), denied);
+  await f.click(contents);
   await f.popup(f.layout(f.scope, { bounds: null }));
   assert.deepEqual(contents.open(), denied);
-  await f.arm();
+  assert.equal(await f.present(), true);
+  contents.key('Enter');
   const pending = contents.open();
+  assert.deepEqual(contents.open(), denied);
   await f.navigate(`${sourceUrl}?other=1`); // Source command is blocked while a guest is pending.
   contents.start('https://different.test'); // Native main-document change invalidates the reservation.
   const lateGuest = f.attach(contents, pending);
@@ -218,10 +273,9 @@ test('one-shot approval is narrow across refused requests, deadlines, navigation
 
 test('native child is adopted as supplied, nested popup denied, actual address gates visibility, redirects stay native', async t => {
   const f = fixture(t);
-  await f.mount();
-  const opener = await f.prepare();
+  const opener = await f.mount();
   await f.navigate();
-  await f.arm();
+  await f.click(opener.contents);
   const response = opener.contents.open(targetUrl, 'foreground-tab');
   assert.equal(response.action, 'allow');
   assert.equal(response.overrideBrowserWindowOptions?.webPreferences?.sandbox, true);
@@ -284,10 +338,9 @@ test('native child is adopted as supplied, nested popup denied, actual address g
 test('unacknowledged committed child has a bounded lifetime even with URL churn', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture(t);
-  await f.mount();
-  const source = await f.prepare();
+  const source = await f.mount();
   await f.navigate();
-  await f.arm();
+  await f.click(source.contents);
   const child = f.attach(source.contents);
   child.commit(targetUrl);
   const childView = f.latestView();
@@ -305,7 +358,7 @@ test('unacknowledged committed child has a bounded lifetime even with URL churn'
   await f.present();
   assert.equal(source.visible, true);
 
-  await f.arm();
+  await f.click(source.contents);
   const resized = f.attach(source.contents);
   resized.commit(targetUrl);
   await f.present();
@@ -317,11 +370,10 @@ test('unacknowledged committed child has a bounded lifetime even with URL churn'
 
 test('resize fences delayed placements and an expired acknowledgement cannot beat the timer', async t => {
   const f = fixture(t);
-  await f.mount();
-  const source = await f.prepare();
+  const source = await f.mount();
   await f.navigate();
-  await f.arm();
   const clock = t.mock.method(performance, 'now', () => 1_000);
+  await f.click(source.contents);
   const child = f.attach(source.contents);
   child.commit(targetUrl);
   const first = f.layout();
@@ -357,10 +409,9 @@ test('resize fences delayed placements and an expired acknowledgement cannot bea
 
 test('a zoom change without resize rejects current-token geometry before it can flash either view', async t => {
   const f = fixture(t);
-  await f.mount();
-  const source = await f.prepare();
+  const source = await f.mount();
   await f.navigate();
-  await f.arm();
+  await f.click(source.contents);
   const child = f.attach(source.contents);
   child.commit(targetUrl);
   const childView = f.latestView();
@@ -399,29 +450,28 @@ test('a zoom change without resize rejects current-token geometry before it can 
 
 test('popup closes on user request, source hide or close, and data clear waits for retiring views', async t => {
   const f = fixture(t);
-  await f.mount();
-  const { contents } = await f.prepare();
+  const { contents } = await f.mount();
   await f.navigate();
-  await f.arm();
+  await f.click(contents);
   const child = f.attach(contents);
   const state = f.status();
   assert.ok(state?.kind === 'open');
   await f.popup({ action: 'close', token: state.token });
   assert.equal(child.destroyed, true);
-  await f.arm();
+  await f.click(contents);
   const hidden = f.attach(contents);
   f.browser.suspendPopups(f.owner, true);
   assert.equal(hidden.destroyed, true);
-  await f.arm();
+  await f.click(contents);
   const overlay = f.attach(contents);
   await f.popup(f.layout(f.scope, { bounds: null }));
   assert.equal(overlay.destroyed, true);
   assert.deepEqual(contents.open(), denied);
-  assert.equal(f.status()?.token, undefined);
-  await f.arm();
+  assert.equal(f.status()?.kind, 'idle');
+  await f.click(contents);
   const foreign = f.attach(contents, contents.open(), f.regular);
   assert.equal(foreign.destroyed, true);
-  await f.arm();
+  await f.click(contents);
   const delayed = f.attach(contents);
   delayed.delayClose = true;
   await f.browser.command(f.owner, f.scope, { action: 'unmount' });
@@ -431,11 +481,37 @@ test('popup closes on user request, source hide or close, and data clear waits f
   finally { delayed.destroy(); }
   await clear;
   assert.equal(f.clearPrivate.mock.calls[0].arguments[0], contents.session);
-  assert.notEqual((await f.mount()).contents.session, contents.session);
+  const { contents: fresh } = await f.mount();
+  assert.notEqual(fresh, contents);
+  assert.notEqual(fresh.session, contents.session);
   await f.navigate();
-  await f.arm();
-  const fresh = f.latestView().contents;
+  await f.click(fresh);
   const withOpener = f.attach(fresh);
   fresh.destroy();
   assert.equal(withOpener.destroyed, true);
+});
+
+test('clear data replaces a live manual view with a blank new session and cannot restore its URL', async t => {
+  const f = fixture(t);
+  const legacy = { ...f.scope, id: randomUUID() };
+  await f.mount(legacy);
+  const { contents } = await f.mount();
+  await f.navigate();
+  await f.click(contents);
+  const child = f.attach(contents);
+  child.commit(targetUrl);
+  const oldLayout = f.layout();
+  await f.browser.clearData(f.scope.root);
+  assert.equal(contents.destroyed, true);
+  assert.equal(child.destroyed, true);
+  assert.equal(f.clearPrivate.mock.calls[0].arguments[0], contents.session);
+  const fresh = f.latestView().contents;
+  assert.notEqual(fresh.session, contents.session);
+  assert.equal(f.states.get(f.scope.id)?.addressReset, true);
+  assert.equal(f.states.get(legacy.id)?.addressReset, undefined);
+  await f.browser.command(f.owner, f.scope, { action: 'restore', url: sourceUrl });
+  assert.equal(fresh.getURL(), 'about:blank');
+  assert.equal(await f.popup(oldLayout), false);
+  assert.equal(f.history.record.mock.callCount(), 0);
+  assert.equal(f.history.clear.mock.callCount(), 1);
 });

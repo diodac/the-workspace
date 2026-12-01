@@ -22,13 +22,13 @@ export function browserProfile(root: string): Session {
 
 // Chromium children are created in the opener's BrowserContext, before
 // createWindow runs. Both must start out in a partition never used by Pi.
-const popupProfiles = new Map<string, Session>();
-export const browserPopupProfiles = {
+const manualProfiles = new Map<string, Session>();
+export const browserManualProfiles = {
   acquire(root: string) {
-    let profile = popupProfiles.get(root);
+    let profile = manualProfiles.get(root);
     if (!profile) {
       const key = createHash('sha256').update(root).digest('hex');
-      profile = restrictedProfile(session.fromPartition(`workspace-browser-private-popup-${key}-${randomUUID()}`, { cache: false }));
+      profile = restrictedProfile(session.fromPartition(`workspace-browser-manual-${key}-${randomUUID()}`, { cache: false }));
       profile.setDevicePermissionHandler(() => false);
       profile.setDisplayMediaRequestHandler((_request, reply) => reply({}));
       profile.setSpellCheckerEnabled(false);
@@ -37,14 +37,14 @@ export const browserPopupProfiles = {
       profile.webRequest.onBeforeRequest(({ url, resourceType }, reply) => {
         reply({ cancel: (resourceType === 'mainFrame' || resourceType === 'subFrame') && !browserUrl(url) });
       });
-      popupProfiles.set(root, profile);
+      manualProfiles.set(root, profile);
     }
     return profile;
   },
   retire(root: string) {
-    const profile = popupProfiles.get(root);
-    // Never hand this context out again after clear, including if clearing fails.
-    popupProfiles.delete(root);
+    const profile = manualProfiles.get(root);
+    // Never use the old in-memory context again, even if clearing it fails.
+    manualProfiles.delete(root);
     return async () => {
       if (!profile) return;
       await profile.clearData();
