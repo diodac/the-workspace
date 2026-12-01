@@ -28,6 +28,7 @@ const providers = {
 const buckets = [['active', 'Needs attention', Inbox], ['snoozed', 'Snoozed', Clock3], ['done', 'Done', Check]] as const;
 const active = { kind: 'active' } as const;
 const done = { kind: 'done' } as const;
+const occurrenceKey = ({ id, version }: InboxRef) => `${id}:${version}`;
 
 type InboxContextValue = {
   root?: string;
@@ -35,6 +36,7 @@ type InboxContextValue = {
   error?: string;
   taskTitles: ReadonlyMap<string, { title: string }>;
   taskId?: string;
+  refresh(): Promise<void>;
   open(ref: InboxRef): Promise<void>;
   openConversation(href: string): Promise<void>;
 };
@@ -42,6 +44,7 @@ export const InboxContext = createContext<InboxContextValue | null>(null);
 
 export function useInboxSnapshot(root?: string) {
   const [state, setState] = useState<{ snapshot?: InboxSnapshot; error?: string }>({});
+  const readSnapshot = useRef<() => Promise<void>>(undefined);
   useEffect(() => {
     if (!root) return;
     let alive = true;
@@ -50,10 +53,12 @@ export function useInboxSnapshot(root?: string) {
       setState(current => current.snapshot?.root === root && current.snapshot.revision >= snapshot.revision ? current : { snapshot });
     };
     const unsubscribe = window.workspace.onInboxChanged(accept);
-    void window.workspace.getInbox(root).then(accept, error => { if (alive) setState(current => current.snapshot?.root === root ? current : { error: displayError(error) }); });
-    return () => { alive = false; unsubscribe(); };
+    const read = () => window.workspace.getInbox(root).then(accept);
+    readSnapshot.current = read;
+    void read().catch(error => { if (alive) setState(current => current.snapshot?.root === root ? current : { error: displayError(error) }); });
+    return () => { alive = false; readSnapshot.current = undefined; unsubscribe(); };
   }, [root]);
-  return state.snapshot && state.snapshot.root !== root ? {} : state;
+  return { ...(state.snapshot && state.snapshot.root !== root ? {} : state), refresh: async () => { await readSnapshot.current?.(); } };
 }
 
 function restoreBucket(key: string): InboxDisposition['kind'] {
@@ -220,7 +225,7 @@ export function InboxView() {
   const filterKey = `workspace-inbox-filters:v1:${JSON.stringify([root, 'sidebar'])}`;
   const [bucket, setBucket] = useState(() => restoreBucket(filterKey));
   const [undoChange, setUndoChange] = useState<InboxChange>();
-  const [actionError, setActionError] = useState<{ id?: string; text: string }>();
+  const [actionError, setActionError] = useState<{ occurrence?: string; text: string }>();
   const [pending, setPending] = useState(() => new Set<string>());
   useEffect(() => {
     try { localStorage.setItem(filterKey, JSON.stringify({ bucket })); } catch { /* Status filtering still works in this window. */ }
@@ -238,35 +243,42 @@ export function InboxView() {
   const canPinToNow = pinnedItems.length < (inbox.snapshot?.nowLimit ?? 0);
   const items = rows[bucket].filter(item => !item.inNow);
 
-  async function runAction(id: string, perform: () => Promise<void>, undo = false) {
-    const errorId = undo ? undefined : id;
+  async function runAction(ref: InboxRef, perform: () => Promise<void>, undo = false) {
+    const { id } = ref;
+    const occurrence = undo ? undefined : occurrenceKey(ref);
     setPending(previous => new Set(previous).add(id));
-    setActionError(current => current?.id === errorId ? undefined : current);
+    setActionError(current => current?.occurrence === occurrence ? undefined : current);
     try { await perform(); }
-    catch (error) { setActionError({ id: errorId, text: displayError(error) }); }
+    catch (error) {
+      // A missed update can leave a resolved or replaced case on screen. Never retry against a newer occurrence.
+      await inbox!.refresh().catch(() => {});
+      setActionError({ occurrence, text: displayError(error) });
+    }
     finally { setPending(previous => { const next = new Set(previous); next.delete(id); return next; }); }
   }
   function open({ id, version, conversationHref }: InboxItem) {
-    return runAction(id, () => conversationHref ? inbox!.openConversation(conversationHref) : inbox!.open({ id, version }));
+    return runAction({ id, version }, () => conversationHref ? inbox!.openConversation(conversationHref) : inbox!.open({ id, version }));
   }
   function moveToEnd({ id, version }: InboxRef) {
-    return runAction(id, async () => { await window.workspace.moveInboxToEnd(root!, { id, version }); });
+    return runAction({ id, version }, async () => { await window.workspace.moveInboxToEnd(root!, { id, version }); });
   }
   function deleteCase({ id, version }: InboxRef) {
-    return runAction(id, async () => {
+    return runAction({ id, version }, async () => {
       await window.workspace.deleteInboxItem(root!, { id, version });
       setUndoChange(current => current?.id === id && current.version === version ? undefined : current);
     });
   }
   function undoDelete({ id, version }: InboxRef) {
-    return runAction(id, () => window.workspace.undoInboxDelete(root!, { id, version }));
+    return runAction({ id, version }, () => window.workspace.undoInboxDelete(root!, { id, version }));
   }
   function apply(change: InboxChange, undo = false) {
-    return runAction(change.id, async () => {
+    return runAction(change, async () => {
       await window.workspace.changeInbox(root!, change);
       setUndoChange(current => undo
         ? current === change ? undefined : current
         : { ...change, disposition: change.expected, expected: change.disposition });
+      // Render the saved status even if the change notification was missed.
+      await inbox!.refresh().catch(() => {});
     }, undo);
   }
   async function add(fields: InboxFields, associate: boolean) {
@@ -278,11 +290,12 @@ export function InboxView() {
   }
   function renderCard(item: InboxItem) {
     const taskTitle = item.taskId ? inbox!.taskTitles.get(item.taskId)?.title : undefined;
-    return <InboxCard key={`${item.id}:${item.version}`} item={item} taskTitle={taskTitle}
-      pending={pending.has(item.id)} error={actionError?.id === item.id ? actionError.text : undefined} onOpen={() => void open(item)}
+    const occurrence = occurrenceKey(item);
+    return <InboxCard key={occurrence} item={item} taskTitle={taskTitle}
+      pending={pending.has(item.id)} error={actionError?.occurrence === occurrence ? actionError.text : undefined} onOpen={() => void open(item)}
       onEdit={fields => edit(item, fields)} onMoveToEnd={() => void moveToEnd(item)}
       onDelete={() => void deleteCase(item)} onUndoDelete={() => void undoDelete(item)}
-      onToggleNow={item.inNow || canPinToNow ? () => void runAction(item.id, () => window.workspace.setInboxNow(root!, {
+      onToggleNow={item.inNow || canPinToNow ? () => void runAction(item, () => window.workspace.setInboxNow(root!, {
         id: item.id, version: item.version, pinned: !item.inNow,
       })) : undefined}
       change={disposition => void apply({ id: item.id, version: item.version, expected: item.disposition, disposition })} />;
@@ -305,7 +318,7 @@ export function InboxView() {
           </ToggleGroup>
         </div>
         <div className="ml-auto flex min-w-0 items-center gap-1.5">
-          {actionError && !actionError.id && <span role="alert" className="wrap-anywhere text-xs text-destructive">{actionError.text}</span>}
+          {actionError && !actionError.occurrence && <span role="alert" className="wrap-anywhere text-xs text-destructive">{actionError.text}</span>}
           {undoChange && <Button type="button" variant="compact-outline" size="icon" aria-label="Undo" title="Undo last status change"
             disabled={pending.has(undoChange.id)} onClick={() => void apply(undoChange, true)}><Undo2 aria-hidden="true" /></Button>}
           <CaseEditor label="Add case" trigger={<><Plus aria-hidden="true" /> Add</>} triggerClass="ml-auto"
