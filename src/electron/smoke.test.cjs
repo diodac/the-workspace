@@ -360,15 +360,19 @@ test('Git changes opens parent and nested task worktree patches', { timeout: 30_
     await toolbar.getByRole('button', { name: 'Tree view' }).waitFor();
     await toolbar.getByRole('button', { name: 'Review notes (1)' }).waitFor();
     await page.getByRole('button', { name: /hello\.txt/ }).click();
-    await page.getByText(/\+Only in this checkout/).first().waitFor();
-    await selectWords(page.locator('article pre').filter({ hasText: 'Only in this checkout' }));
+    const diff = page.locator('article').filter({ hasText: 'Only in this checkout' });
+    await diff.getByText(/\+Only in this checkout/).waitFor();
+    const diffBeforeSelection = await diff.boundingBox();
+    await selectWords(diff.locator('pre'));
     await page.getByRole('button', { name: 'Add selection to Pi draft' }).click();
     const recipient = choose.getByRole('button', { name: `first · ${targets[0].slice(0, 8)}` });
     await recipient.hover();
     await piZone.locator('[role=tab][data-referenced=true]').waitFor();
     assert.equal(await piTabs.first().getAttribute('data-referenced'), 'true');
     await recipient.click();
-    await page.getByText(/^Selection added to first/).waitFor();
+    await piTabs.first().and(piZone.getByRole('tab', { selected: true })).waitFor();
+    assert.equal(await page.getByText(/^Selection added to /).count(), 0);
+    assert.deepEqual(await diff.boundingBox(), diffBeforeSelection, 'Adding a selection must not shrink or move the diff');
     const [batch, draft] = await desktop.evaluate(() => globalThis.gitDrafts);
     assert.deepEqual(batch.target, { kind: 'terminal', key: targets[1] });
     assert.match(batch.text, /Check this change\nSecond line/);
@@ -3577,7 +3581,6 @@ test('the Pi history module opens before and after compaction, quotes into Pi an
     await response.getByText('Pi answer', { exact: true }).click();
     await preview.getByRole('button', { name: 'Add selection to Pi draft' }).click();
     await page.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^Source Pi/ }).click();
-    await preview.getByText(/^Selection added to Source Pi/).waitFor();
     await page.waitForFunction((element) => document.activeElement === element, await input.elementHandle());
     const nativePasteAllowed = await input.evaluate((element) => {
       const key = { key: 'v', code: 'KeyV', metaKey: true, bubbles: true, cancelable: true };
@@ -4436,7 +4439,6 @@ test('new terminals are independent and saved terminals survive Electron restart
       await responseForReview.getByRole('heading', { name: 'New offline answer' }).click();
       await reviewZone.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Add selection to Pi draft' }).click();
       await reopened.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^first ·/ }).click();
-      await reviewZone.getByText(/^Selection added to first/).waitFor();
       const input = await restoredPi.locator('.xterm-helper-textarea').elementHandle();
       await reopened.waitForFunction((input) => document.activeElement === input, input, { timeout: 5000 });
     }
