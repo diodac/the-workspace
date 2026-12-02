@@ -2,7 +2,8 @@ import { LayoutDashboard, Plus } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { OpenedWorkspace, WorkspaceCatalog } from '../../shared/desktop-api';
-import { TaskLinkNavigation } from '../task-link-navigation';
+import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
+import { parseWorkspaceNavigationLink } from '../../shared/workspace-links';
 import { useSeenActivity } from './seen-activity';
 import { screenAgentSignals, useAgentActivity } from './agent-activity';
 import { JiraToolbar, TagEditor } from './task-metadata';
@@ -129,28 +130,31 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     await openPiSource(request, result.source, { kind: 'inbox-source', ...ref });
   }
 
-  async function openConversation(href: string) {
-    if (!root) return;
-    const request = ++navigation.current;
-    const { source, key } = await window.workspace.openPiConversation(root, href);
-    if (request !== navigation.current) return;
-    await openPiSource(request, source, { kind: 'conversation-source', key });
-  }
-
-  async function openPiSource(request: number, source: PiSourceNavigation['source'], target: PiSourceNavigation['target']) {
+  const openPiSource = useCallback(async (request: number, source: PiSourceNavigation['source'], target: PiSourceNavigation['target'], signal?: AbortSignal) => {
+    const cancelled = () => signal?.aborted || request !== navigation.current;
+    if (cancelled()) return;
     const { context } = source;
     if (context.kind === 'workspace') {
-      const tab = opened.find(entry => entry.kind === 'general' && entry.id === context.id);
       setPiDestination({ source, target, live: true });
-      openTab(tab ?? { kind: 'general', id: context.id, title: 'Recovered Pi' });
+      openTab({ kind: 'general', id: context.id, title: 'Recovered Pi' });
       return;
     }
     const task = currentTasks.current.get(context.id) ?? (await refreshCatalog())?.tasks.find(task => task.id === context.id);
-    if (request !== navigation.current) return;
+    if (cancelled()) return;
     if (!task || task.archived || task.error) throw new Error('The task for this Pi session is no longer available.');
     setPiDestination({ source, target, live: true });
-    openTask(task.id);
-  }
+    openTab({ kind: 'task', id: task.id });
+  }, [openTab, refreshCatalog]);
+
+  const openWorkspaceLink = useCallback(async (href: string, signal?: AbortSignal) => {
+    if (!root || signal?.aborted) return;
+    const link = parseWorkspaceNavigationLink(href);
+    if (!link) throw new Error('Invalid Workspace navigation link.');
+    if (link.kind === 'task') return openLinkedTask(link.id, signal);
+    const request = ++navigation.current;
+    const { source, key } = await window.workspace.openPiLink(root, href);
+    await openPiSource(request, source, { kind: 'navigation-source', key }, signal);
+  }, [root, openLinkedTask, openPiSource]);
 
   function moveTab(key: string, target: string, after: boolean) {
     if (key === target) return;
@@ -187,8 +191,8 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     setNameEditor(undefined);
   }
 
-  return <TaskLinkNavigation value={root ? openLinkedTask : null}>
-    <InboxContext value={{ root, ...inboxState, taskTitles: tasks, taskId: activeTask && tasks.has(activeTask.id) ? activeTask.id : undefined, open: openCase, openConversation }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
+  return <WorkspaceLinkNavigation value={root ? openWorkspaceLink : null}>
+    <InboxContext value={{ root, ...inboxState, taskTitles: tasks, taskId: activeTask && tasks.has(activeTask.id) ? activeTask.id : undefined, open: openCase, openConversation: openWorkspaceLink }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
       <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab}
         leadingToolbar={inboxSidebar.shortcut} sidebar={inboxSidebar.panel}
         toolbar={<div className="ml-auto flex shrink-0 items-center gap-1">{alerts.bell}</div>} afterHeader={alerts.content}
@@ -239,5 +243,5 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
       {nameEditor && <TabNameDialog title={nameEditor.kind === 'general' ? nameEditor.title : undefined}
         onSave={saveName} onCancel={() => setNameEditor(undefined)} />}
     </main></InboxContext>
-  </TaskLinkNavigation>;
+  </WorkspaceLinkNavigation>;
 }

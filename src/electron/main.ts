@@ -7,9 +7,9 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkHerdrInstallation, createServer } from '../backend/server';
+import { checkHerdrInstallation, createServer, formatPiSessionReference } from '../backend/server';
 import { channels, isAppTheme, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget } from '../shared/desktop-api';
-import { isPiLinkId, parsePiConversationLink, parsePiResponseLink } from '../shared/workspace-links';
+import { isPiLinkId, parsePiNavigationLink, parsePiResponseLink } from '../shared/workspace-links';
 import { isMcpAppId } from '../shared/mcp-app';
 import { alertPresentation, type PiAlertsUpdate } from '../shared/pi-alerts';
 import type { ApplicationMenuCommand, ApplicationMenuState, OpenedWorkspace, TabMenuAction, TerminalColors, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
@@ -381,7 +381,7 @@ app.whenReady().then(async () => {
         label: 'Copy Pi Session Reference', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('doc.on.doc') : undefined,
         click: () => {
           const ref = livePiReference();
-          if (ref) clipboard.writeText(`Pi session: Herdr terminal ${ref.address} (core ID: ${ref.coreId})`);
+          if (ref) clipboard.writeText(formatPiSessionReference(ref.address, ref.coreId));
           resolve(null);
         },
       });
@@ -691,10 +691,10 @@ app.whenReady().then(async () => {
   ipcMain.handle(channels.inboxNowLimit, (event, root: unknown, input: unknown) => server.setInboxNowLimit(validateActiveRoot(event, root), input));
   ipcMain.handle(channels.inboxMoveToEnd, (event, root: unknown, ref: unknown) => server.moveInboxToEnd(validateActiveRoot(event, root), ref));
   ipcMain.handle(channels.inboxOpen, (event, root: unknown, ref: unknown) => server.openInboxItem(validateActiveRoot(event, root), ref));
-  ipcMain.handle(channels.openPiConversation, (event, root: unknown, href: unknown) => {
-    const id = typeof href === 'string' && parsePiConversationLink(href);
-    if (!id) throw new Error('Invalid Pi conversation link.');
-    return server.openPiConversation(validateActiveRoot(event, root), id);
+  ipcMain.handle(channels.openPiLink, (event, root: unknown, href: unknown) => {
+    const link = typeof href === 'string' && parsePiNavigationLink(href);
+    if (!link) throw new Error('Invalid Pi link.');
+    return server.openPiLink(validateActiveRoot(event, root), link);
   });
   server.onInboxChanged(snapshot => {
     if (activeRoot === snapshot.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {

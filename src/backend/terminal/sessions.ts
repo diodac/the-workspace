@@ -526,6 +526,14 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     return active;
   }
 
+  function observedPiSource(scope: Observation, { coreId, address }: TerminalLinkRef): AlertSource | undefined {
+    if (observation !== scope) return;
+    for (const { context, sessions } of scope.screens.values()) {
+      const source = sessions.get(address);
+      if (source?.coreId === coreId) return { context, session: source.session, coreId, address };
+    }
+  }
+
   function interactiveView(id: string) {
     const active = view(id);
     if (active.readOnly) throw new Error('This terminal preview is read-only.');
@@ -598,17 +606,25 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         if (live.length !== 1) return;
         address = live[0].address;
       } finally { peer.close(); }
-      const identify = (): AlertSource | undefined => {
-        if (observation !== scope) return;
-        for (const { context, sessions } of scope.screens.values()) {
-          const source = sessions.get(address);
-          if (source?.coreId === coreId) return { context, session: source.session, coreId, address };
-        }
-      };
-      const known = identify();
+      const ref = { coreId, address };
+      const known = observedPiSource(scope, ref);
       if (known) return known;
       await restoreActivity(scope);
-      return identify();
+      return observedPiSource(scope, ref);
+    },
+    async resolveLivePi(root: string, ref: TerminalLinkRef): Promise<AlertSource> {
+      const scope = observation;
+      if (scope?.root !== root) throw new Error('The active workspace changed.');
+      const peer = await provider.connect();
+      try {
+        if (peer.coreId !== ref.coreId) throw new Error('This Pi session belongs to a different or previous Herdr Core.');
+        if (!observedPiSource(scope, ref)) await restoreActivity(scope);
+        const source = observedPiSource(scope, ref);
+        const live = source && await findAlertTerminal(peer, source);
+        if (observation !== scope) throw new Error('The active workspace changed.');
+        if (!live || !source) throw new Error('This Pi session is no longer live or does not belong to this workspace.');
+        return source;
+      } finally { peer.close(); }
     },
     async isAlertSourceLive(source: AlertSource) {
       const peer = await provider.connect();
@@ -690,7 +706,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
             return id;
           }
           let opened: OpenSession;
-          if (target.kind === 'alert-source' || target.kind === 'inbox-source' || target.kind === 'conversation-source') {
+          if (target.kind === 'alert-source' || target.kind === 'inbox-source' || target.kind === 'navigation-source') {
             if (!source || source.context.kind !== context.kind || source.context.id !== context.id) throw new Error('This Pi source is unavailable.');
             const live = await findAlertTerminal(peer, source);
             if (!live) throw new Error('The Pi source is no longer running.');

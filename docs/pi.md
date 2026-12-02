@@ -32,11 +32,17 @@ In a Pi 1.6 terminal started by this build on macOS or Linux, click **Open in Wo
 
 When a screen has exactly two zones side by side, opening a Pi answer or terminal image from the left selects its preview tab in the right zone without shifting keyboard focus to it. Outside that layout, a new preview opens beside the source. If the preview is already open, the app selects it where it is.
 
+## Create links from Pi
+
+Ask Pi for a clickable link to a **task** (give its ID), a **terminal** it started (give the local Herdr ID), or a **live Pi session** (paste the full **Copy Pi Session Reference**). Pi uses `workspace_link` and returns a Markdown link. The tool does not open a view or send a message; you decide whether to click.
+
+Task and live Pi links work in the Pi terminal and in rendered Markdown inside The Workspace. A live Pi link selects the existing tab or reattaches the running session in its own task or general tab. It does not resume a saved conversation, start another agent, or contact the target Pi. An expired link reports that the session is unavailable. Use `workspace_delegate` if you want Pi to send a request to the other agent.
+
 ## Watch a terminal from Pi
 
-Ask Pi to show a running command it started in a local Herdr terminal, such as a CI watcher. Pi can use `workspace_terminal_link` to include an **Open terminal …** link in its reply. Click it in the source Pi terminal to open a live preview beside Pi. It only works inside The Workspace and only while the child terminal is still running.
+Ask Pi to show a running command it started in a local Herdr terminal, such as a CI watcher. Click **Open terminal …** in the source Pi terminal to open a live preview beside Pi. The link only works there and only while the child terminal is still running.
 
-The preview is read-only: it does not send keys, resize the running terminal, or end the command when you close the tab. Clicking the same link again selects the existing preview, and preview tabs are not restored on app restart. This requires Herdr Core with observer support. After updating The Workspace, run `/reload` in existing Pi sessions to load the tool.
+The preview is read-only: it does not send keys, resize the running terminal, or end the command when you close the tab. Clicking the same link again selects the existing preview, and preview tabs are not restored on app restart. This requires Herdr Core with observer support. After updating The Workspace, run `/reload` in existing Pi sessions to load `workspace_link`. Existing terminal links still work.
 
 ## Full conversation history in Pi
 

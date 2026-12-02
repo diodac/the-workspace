@@ -18,7 +18,7 @@ const api: DesktopApi = {
   setInboxNowLimit: (root, limit) => ipcRenderer.invoke(channels.inboxNowLimit, root, limit),
   moveInboxToEnd: (root, ref) => ipcRenderer.invoke(channels.inboxMoveToEnd, root, ref),
   openInboxItem: (root, ref) => ipcRenderer.invoke(channels.inboxOpen, root, ref),
-  openPiConversation: (root, href) => ipcRenderer.invoke(channels.openPiConversation, root, href),
+  openPiLink: (root, href) => ipcRenderer.invoke(channels.openPiLink, root, href),
   onInboxChanged: listener => {
     const changed = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
     ipcRenderer.on(channels.inboxChanged, changed);

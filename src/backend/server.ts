@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiTarget, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
-import type { PiResponseRef } from '../shared/workspace-links';
+import { isTaskId, livePiLink, taskLink, type PiNavigationLink, type PiResponseRef, type WorkspaceLinkResult } from '../shared/workspace-links';
 import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status';
 import { createRepositorySync } from './repository-sync';
 import { createJiraSync } from './jira-sync';
@@ -14,7 +14,7 @@ import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
 import { createTerminalSessions } from './terminal/sessions';
 import { appendPiDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse, subagentForwarding } from './terminal/pi-channel';
-import { hasPiFeature, type PiLaunchProfile } from './terminal/pi-launch';
+import { hasPiFeature, parsePiSessionReference, type PiLaunchProfile } from './terminal/pi-launch';
 import { exportPiHistory, readPiHistory } from './terminal/pi-history';
 import type { PiHistory, PiHistoryRef } from '../shared/pi-history';
 import { herdrProvider } from './terminal/herdr-provider';
@@ -28,6 +28,7 @@ import { createPiInboxSource } from './inbox-pi';
 import { createInboxConversations, inboxConversationDirectory } from './inbox-conversations';
 
 export { checkHerdrInstallation } from './terminal/herdr-installation';
+export { formatPiSessionReference } from './terminal/pi-launch';
 
 type AttachRequest = { root: string; context: TerminalContext; target: TerminalTarget; size: TerminalSize; colors: TerminalColors };
 
@@ -42,7 +43,7 @@ type Commands = {
   'inbox.now': Commands['inbox.change'];
   'inbox.now-limit': Commands['inbox.change'];
   'inbox.open': { request: { root: string; input: unknown }; response: InboxDestination };
-  'pi.open-conversation': { request: { root: string; sessionId: string }; response: { source: AlertSource; key: string } };
+  'pi.open-link': { request: { root: string; link: PiNavigationLink }; response: { source: AlertSource; key: string } };
   'git.changes': { request: { root: string; id: string }; response: ChangedRepo[] };
   'git.patch': { request: { root: string; id: string; patch: PatchRequest }; response: string };
   'backend.status': { request: undefined; response: BackendStatus };
@@ -80,7 +81,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   const inboxStorage = inboxFile(options.profile);
   const inboxDirectory = options.profile && hasPiFeature(options.piExtensions, 'preview')
     ? (root: string) => inboxConversationDirectory(options.profile!, root) : undefined;
-  let active: { root: string; inbox: ReturnType<typeof createInbox>; inboxPi: ReturnType<typeof createPiInboxSource>; inboxConversations?: ReturnType<typeof createInboxConversations>; conversationSources: Map<string, AlertSource>; alerts: ReturnType<typeof createPiAlerts>; stopSettings?: () => void; stopTasks?: () => void; jira?: ReturnType<typeof createJiraSync> } | undefined;
+  let active: { root: string; inbox: ReturnType<typeof createInbox>; inboxPi: ReturnType<typeof createPiInboxSource>; inboxConversations?: ReturnType<typeof createInboxConversations>; navigationSources: Map<string, AlertSource>; alerts: ReturnType<typeof createPiAlerts>; stopSettings?: () => void; stopTasks?: () => void; jira?: ReturnType<typeof createJiraSync> } | undefined;
   const tagWrites = new Map<string, Promise<unknown>>();
 
   async function withTagWrite<T>(root: string, id: string, write: () => Promise<T>): Promise<T> {
@@ -155,24 +156,29 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     if (destination.kind === 'pi-conversation') throw new Error('Open the Pi conversation link instead.');
     return destination;
   });
-  bus.register('pi.open-conversation', async ({ root, sessionId }) => {
+  bus.register('pi.open-link', async ({ root, link }) => {
     const scope = active;
     if (scope?.root !== root) throw new Error('Invalid workspace selection.');
-    await scope.inboxConversations?.ready;
-    const record = scope.inboxConversations?.get(sessionId);
-    if (!record || active !== scope) throw new Error('This Pi conversation is not available in the active workspace.');
-    const source = await terminal.openConversation(root, record);
+    let source: AlertSource;
+    if (link.kind === 'live-pi') {
+      source = await terminal.resolveLivePi(root, link.ref);
+    } else {
+      await scope.inboxConversations?.ready;
+      const record = scope.inboxConversations?.get(link.sessionId);
+      if (!record || active !== scope) throw new Error('This Pi conversation is not available in the active workspace.');
+      source = await terminal.openConversation(root, record);
+    }
     if (active !== scope) throw new Error('The active workspace changed.');
     const key = randomUUID();
-    if (scope.conversationSources.size >= 256) scope.conversationSources.delete(scope.conversationSources.keys().next().value!);
-    scope.conversationSources.set(key, source);
+    if (scope.navigationSources.size >= 256) scope.navigationSources.delete(scope.navigationSources.keys().next().value!);
+    scope.navigationSources.set(key, source);
     return { source, key };
   });
   bus.register('terminal.attach', ({ root, context, target, size, colors }) => {
     const scope = active?.root === root ? active : undefined;
     const source = target.kind === 'alert-source' ? scope?.alerts.get(target.key)?.source
       : target.kind === 'inbox-source' ? scope?.inbox.piSource(target.id, target.version)
-        : target.kind === 'conversation-source' ? scope?.conversationSources.get(target.key) : undefined;
+        : target.kind === 'navigation-source' ? scope?.navigationSources.get(target.key) : undefined;
     return terminal.attach(root, context, target, size, colors, source);
   });
   bus.register('terminal.end', (id) => terminal.end(id));
@@ -206,6 +212,29 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     const source = scope && await terminal.identifyAlertSource(scope.root, token);
     if (!scope || active !== scope || !source) throw new Error('The source is not a live Pi terminal in the active workspace.');
     return { scope, source };
+  }
+
+  async function buildWorkspaceLink(token: string, input: unknown): Promise<WorkspaceLinkResult> {
+    const fields = input as { kind?: unknown; target?: unknown } | null;
+    const { kind, target } = fields ?? {};
+    if (typeof target !== 'string' || target.length > 256 || !target.length) throw new Error('Invalid Workspace link target.');
+    const { scope, source } = await identifyPiCaller(token);
+    let result: WorkspaceLinkResult;
+    if (kind === 'task' && isTaskId(target)) {
+      const { tasks } = await workspace.listTasks(scope.root);
+      if (!tasks.some(task => task.id === target)) throw new Error(`Task “${target}” was not found in this workspace.`);
+      result = { href: taskLink(target), label: `Open task ${target}` };
+    } else if (kind === 'terminal') {
+      result = { href: await terminal.childTerminalLink(source, target), label: `Open terminal ${target}` };
+    } else if (kind === 'pi') {
+      const ref = parsePiSessionReference(target);
+      await terminal.resolveLivePi(scope.root, ref);
+      result = { href: livePiLink(ref), label: `Open Pi ${ref.address}` };
+    } else {
+      throw new Error('Use a task ID, a child terminal ID, or a full Pi session reference.');
+    }
+    if (active !== scope) throw new Error('The active workspace changed.');
+    return result;
   }
 
   async function addInboxCase(token: string, input: unknown) {
@@ -260,7 +289,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       const inbox = createInbox(root, inboxStorage, snapshot => {
         if (active?.inbox === inbox) void bus.publish('inbox.changed', snapshot).catch(console.error);
       });
-      const scope: NonNullable<typeof active> = { root, inbox, inboxPi: createPiInboxSource(), conversationSources: new Map(), alerts: createPiAlerts(root) };
+      const scope: NonNullable<typeof active> = { root, inbox, inboxPi: createPiInboxSource(), navigationSources: new Map(), alerts: createPiAlerts(root) };
       active = scope;
       if (inboxDirectory) scope.inboxConversations = createInboxConversations(inboxDirectory(root), facts => inbox.reconcile('pi-conversations', facts));
       scope.stopTasks = watchActiveTasks(root, (taskIds) => {
@@ -278,13 +307,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     },
     deactivateWorkspace,
     startNotifyEndpoint: async () => notify ? startNotifyEndpoint(notify, {
-      reportAlert, addInboxCase,
-      async childTerminalLink(token, address) {
-        const { scope, source } = await identifyPiCaller(token);
-        const href = await terminal.childTerminalLink(source, address);
-        if (active !== scope) throw new Error('The active workspace changed.');
-        return href;
-      },
+      reportAlert, addInboxCase, buildWorkspaceLink,
       isPiAttended: token => !!active && !!options.isWindowAttentive?.() && terminal.isPiAttended(active.root, token),
     }) : undefined,
     getInbox: (root: string) => bus.execute('inbox.get', root),
@@ -298,7 +321,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     setInboxNowLimit: (root: string, input: unknown) => bus.execute('inbox.now-limit', { root, input }),
     moveInboxToEnd: (root: string, input: unknown) => bus.execute('inbox.move-to-end', { root, input }),
     openInboxItem: (root: string, input: unknown) => bus.execute('inbox.open', { root, input }),
-    openPiConversation: (root: string, sessionId: string) => bus.execute('pi.open-conversation', { root, sessionId }),
+    openPiLink: (root: string, link: PiNavigationLink) => bus.execute('pi.open-link', { root, link }),
     onInboxChanged: (listener: (snapshot: InboxSnapshot) => void) => bus.subscribe('inbox.changed', listener),
     getPiAlerts: (root: string) => active?.root === root ? active.alerts.snapshot() : { root, revision: 0, alerts: [] },
     onPiAlertsChanged: (listener: (change: AlertsChanged) => void) => bus.subscribe('agent.alerts-changed', listener),

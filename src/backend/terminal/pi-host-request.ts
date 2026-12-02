@@ -15,7 +15,7 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
   if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.()) throw new Error(unavailable);
   signal?.throwIfAborted();
 
-  return new Promise<{ attended: boolean; terminalLink?: string }>((resolve, reject) => {
+  return new Promise<{ attended: boolean; link?: { href: string; label: string } }>((resolve, reject) => {
     const socket = createConnection(endpoint);
     const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
     const notConfirmed = `The Workspace did not confirm the ${subject} request.`;
@@ -34,7 +34,10 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
     socket.once('end', () => {
       try {
         const reply = JSON.parse(response);
-        if (reply?.ok === true) resolve({ attended: reply.attended === true, terminalLink: typeof reply.terminalLink === 'string' ? reply.terminalLink : undefined });
+        if (reply?.ok === true) {
+          const { href, label } = reply.link ?? {};
+          resolve({ attended: reply.attended === true, link: typeof href === 'string' && typeof label === 'string' ? { href, label } : undefined });
+        }
         else fail(typeof reply?.error === 'string' ? reply.error : notConfirmed);
       } catch { fail(notConfirmed); }
     });

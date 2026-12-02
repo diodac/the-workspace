@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { applyDelegationPreset, delegationPresetGuidance, readAgentDelegationPresets, taskTypePattern } from './agent-delegation-presets';
-import { piChannelLabel, preparePiIntegration, readPiLaunchProfile } from './pi-launch';
+import { parsePiSessionReference, piChannelLabel, preparePiIntegration, readPiLaunchProfile } from './pi-launch';
 
 type Message = { role: string; stopReason?: string; content?: string | { type: string; text?: string }[] };
 type Context = { mode: string; cwd: string; isIdle(): boolean; sessionManager: { getBranch(): { type: string; message?: Message; customType?: string; content?: Message['content'] }[] }; ui: { getEditorText(): string; notify(text: string, level: 'warning'): void } };
@@ -181,9 +181,8 @@ function readReport({ state, text }: RecordValue): Report | undefined {
 }
 
 export function parsePeerTarget(ref: string) {
-  const match = /^Pi session: Herdr terminal (t[a-z0-9]{1,30}) \(core ID: ([a-f0-9]{32})\)$/.exec(ref.trim());
-  if (!match) throw new Error('Provide the full reference from Copy Pi session reference.');
-  return { terminal: match[1], coreId: match[2] };
+  const { address: terminal, coreId } = parsePiSessionReference(ref);
+  return { terminal, coreId };
 }
 
 function peerSocket(directory: unknown) {

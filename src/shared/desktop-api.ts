@@ -55,7 +55,7 @@ type PiSessionTarget = { kind: 'pi-session'; key: string };
 type SubagentTarget = { kind: 'subagent'; id: string };
 export type PiTarget = TerminalKeyTarget | PiSessionTarget | SubagentTarget;
 export type TerminalObserverTarget = { kind: 'observe-child'; source: string; href: TerminalLink };
-export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | { kind: 'conversation-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef) | TerminalObserverTarget;
+export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | { kind: 'navigation-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef) | TerminalObserverTarget;
 
 export function isPiTarget(value: unknown): value is PiTarget {
   if (!value || typeof value !== 'object') return false;
@@ -69,7 +69,7 @@ export function isTerminalTarget(value: unknown): value is TerminalTarget {
   return (kind === 'observe-child' && isTerminalKey(source) && isTerminalLink(href))
     || (kind === 'terminal' && isTerminalKey(key) && (program === 'pi' || program === 'shell'))
     || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id))
-    || ((kind === 'alert-source' || kind === 'conversation-source') && isTerminalKey(key)) || (kind === 'inbox-source' && isPiSessionKey(id) && isPiSessionKey(version));
+    || ((kind === 'alert-source' || kind === 'navigation-source') && isTerminalKey(key)) || (kind === 'inbox-source' && isPiSessionKey(id) && isPiSessionKey(version));
 }
 
 export type TerminalContext = { kind: 'task' | 'workspace'; id: string };
@@ -114,7 +114,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   setInboxNowLimit(root: string, limit: number): Promise<void>;
   moveInboxToEnd(root: string, ref: InboxRef): Promise<void>;
   openInboxItem(root: string, ref: InboxRef): Promise<InboxDestination>;
-  openPiConversation(root: string, href: string): Promise<{ source: import('./pi-alerts').AlertSource; key: string }>;
+  openPiLink(root: string, href: string): Promise<{ source: import('./pi-alerts').AlertSource; key: string }>;
   getPiAlerts(root: string): Promise<PiAlertsSnapshot>;
   onPiAlertsChanged(listener: (update: PiAlertsUpdate) => void): () => void;
   markPiAlertsRead(root: string): Promise<void>;
@@ -183,7 +183,7 @@ export const channels = {
   inboxNowLimit: 'inbox:now-limit',
   inboxMoveToEnd: 'inbox:move-to-end',
   inboxOpen: 'inbox:open',
-  openPiConversation: 'pi:open-conversation',
+  openPiLink: 'pi:open-link',
   piAlerts: 'pi:alerts',
   piAlertsChanged: 'pi:alerts-changed',
   piAlertsRead: 'pi:alerts-read',

@@ -549,7 +549,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'changeInbox', 'chooseWorkspace', 'closePiMcpApp', 'closeSubagentMcpApp', 'deleteInboxItem', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openInboxItem', 'openPiAlert', 'openPiConversation', 'openPiHistory', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'deleteInboxItem', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
     await assert.rejects(page.evaluate(() => window.workspace.previewPiResponse('ignored', 'file:///etc/hosts')), /Invalid Pi response link/);
 
@@ -1629,7 +1629,7 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
   }
 });
 
-test('Pi links open a read-only Herdr child preview without starting, resizing or ending a terminal', { timeout: 45_000, skip: !hcBinary || !piBinary }, async () => {
+async function withWorkspaceLinkFixture(run) {
   const scratch = await realpath(await mkdtemp('/tmp/ws-terminal-link-'));
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -1657,14 +1657,15 @@ test('Pi links open a read-only Herdr child preview without starting, resizing o
           models: [{ id: 'terminal-link-test', name: 'Terminal Link Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 }],
           streamSimple(model, { messages }) {
             const stream = createAssistantMessageEventStream();
-            const prompt = JSON.stringify(messages.findLast(({ role }) => role === 'user')?.content);
+            const user = messages.findLast(({ role }) => role === 'user')?.content;
+            const prompt = typeof user === 'string' ? user : user?.map(block => block.text ?? '').join('') ?? '';
             const unsafe = prompt.match(/raw (workspace:\\/\\/terminal\\/[a-f0-9]+\\/t[a-z0-9]+)/)?.[1];
-            const terminal = prompt.match(/link (t[a-z0-9]+)/)?.[1];
+            const [, kind, target] = /^link (task|terminal|pi) (.+)$/.exec(prompt.trim()) ?? [];
             const latest = messages.at(-1);
             const label = prompt.match(/case (\\w+)/)?.[1];
             const text = unsafe ? '[Inspect ' + label + '](' + unsafe + ')' : latest.role === 'toolResult'
-              ? 'Watch: ' + latest.content[0].text : undefined;
-            const block = text === undefined ? { type: 'toolCall', id: 'terminal-link-fixture', name: 'workspace_terminal_link', arguments: { terminal } }
+              ? latest.content[0].text : undefined;
+            const block = text === undefined ? { type: 'toolCall', id: 'link-fixture-' + turn, name: 'workspace_link', arguments: { kind, target } }
               : { type: 'text', text };
             const stopReason = text === undefined ? 'toolUse' : 'stop';
             const message = { role: 'assistant', content: [block], stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
@@ -1697,16 +1698,6 @@ test('Pi links open a read-only Herdr child preview without starting, resizing o
     await page.getByRole('button', { name: /^First task/ }).click();
     const pi = page.getByRole('tabpanel', { name: 'first', exact: true });
     await pi.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
-    const [{ address: parent }] = (await get('ls', '--json')).terminals;
-    const create = async (parent) => {
-      const args = ['run', '--bg', '--no-notify', 'sh', '-c', 'echo "watch ready"; while IFS= read -r line; do echo "watch updated"; done'];
-      const { stdout } = await exec(hcBinary, args, { env: { ...env, HC_TERMINAL_ID: parent ?? '' }, timeout: 8000 });
-      return JSON.parse(stdout).address;
-    };
-    const child = await create(parent);
-    const other = await create();
-    const before = await get('get', child, '--json');
-    assert.equal(before.parent, parent);
     let turn = 0;
     const ask = async (text) => {
       await pi.locator('[data-terminal-input]').focus();
@@ -1718,7 +1709,27 @@ test('Pi links open a read-only Herdr child preview without starting, resizing o
       await page.mouse.move(0, 0);
       await clickTerminalLink(page, pi, label);
     }
-    await ask(`link ${child}`);
+    await run({ root, env, core, desktop, page, pi, get, ask, clickLink });
+  } finally {
+    await desktop?.close();
+    try { if (started) await get('server', 'stop', '--json'); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  }
+}
+
+test('Pi links open a read-only Herdr child preview without starting, resizing or ending a terminal', { timeout: 45_000, skip: !hcBinary || !piBinary },
+  () => withWorkspaceLinkFixture(async ({ page, get, env, core, ask, clickLink }) => {
+    const [{ address: parent }] = (await get('ls', '--json')).terminals;
+    const create = async (parent) => {
+      const args = ['run', '--bg', '--no-notify', 'sh', '-c', 'echo "watch ready"; while IFS= read -r line; do echo "watch updated"; done'];
+      const { stdout } = await exec(hcBinary, args, { env: { ...env, HC_TERMINAL_ID: parent ?? '' }, timeout: 8000 });
+      return JSON.parse(stdout).address;
+    };
+    const child = await create(parent);
+    const other = await create();
+    const before = await get('get', child, '--json');
+    assert.equal(before.parent, parent);
+    await ask(`link terminal ${child}`);
     await clickLink(`Open terminal ${child}`);
     const tab = (id) => page.getByRole('tab', { name: `Terminal ${id}`, exact: true });
     const zone = (id) => page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: tab(id) });
@@ -1750,12 +1761,48 @@ test('Pi links open a read-only Herdr child preview without starting, resizing o
     await ask(`case previous raw workspace://terminal/${staleCore}/${child}`);
     await clickLink('Inspect previous');
     await preview(child).getByRole('status').filter({ hasText: 'different or previous Herdr Core' }).waitFor();
-  } finally {
-    await desktop?.close();
-    try { if (started) await get('server', 'stop', '--json'); }
-    finally { await rm(scratch, { recursive: true, force: true }); }
-  }
-});
+  }));
+
+test('workspace_link opens tasks and selects or reattaches the exact live Pi in another task', { timeout: 45_000, skip: !hcBinary || !piBinary },
+  () => withWorkspaceLinkFixture(async ({ root, page, desktop, core, get, ask, clickLink }) => {
+    const screens = page.getByRole('tablist', { name: 'Workspace screens' });
+    const first = screens.getByRole('tab', { name: /^First task/ });
+    const second = screens.getByRole('tab', { name: /^Second task/ });
+    await ask('link task second');
+    assert.equal(await first.getAttribute('aria-selected'), 'true');
+    await clickLink('Open task second');
+    await screens.getByRole('tab', { name: /^Second task/, selected: true }).waitFor();
+    const targetTab = page.getByRole('tab', { name: 'second', exact: true });
+    const targetView = page.getByRole('tabpanel', { name: 'second', exact: true });
+    await targetView.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
+    const { address } = (await get('ls', '--json')).terminals.find(({ cwd }) => cwd === path.join(root, 'tasks/second'));
+    const { pid, turn } = await get('get', address, '--json');
+    const reference = `Pi session: Herdr terminal ${address} (core ID: ${core.core.id})`;
+    await copyPiReference(desktop, targetTab, reference);
+    await selectDetachMenuItem(desktop, targetTab);
+    await first.click();
+    await ask(`link pi ${reference}`);
+    assert.equal(await second.getAttribute('aria-selected'), 'false');
+    await clickLink('[ Open in Workspace ]');
+    const link = page.getByRole('link', { name: `Open Pi ${address}`, exact: true });
+    const href = `workspace://pi/live/${core.core.id}/${address}`;
+    assert.equal(await link.getAttribute('href'), href);
+    await link.click();
+    await targetView.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
+    const moduleId = await targetTab.getAttribute('id');
+    await first.click();
+    await link.click();
+    await targetView.waitFor();
+    assert.equal(await targetTab.getAttribute('id'), moduleId);
+    assert.deepEqual(await get('get', address, '--json').then(({ pid, turn }) => ({ pid, turn })), { pid, turn });
+    assert.equal((await get('ls', '--json')).terminals.length, 2);
+    await get('kill', address, '--json');
+    await first.click();
+    await link.click();
+    await page.getByRole('alert').filter({ hasText: 'This Pi session is no longer live' }).waitFor();
+    assert.equal(await first.getAttribute('aria-selected'), 'true');
+    assert.equal((await get('ls', '--json')).terminals.filter(({ state }) => state === 'live').length, 1);
+  }));
 
 test('named general tabs reconnect to the original terminal after a profile move', { timeout: 35_000, skip: !hcBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-general-'));

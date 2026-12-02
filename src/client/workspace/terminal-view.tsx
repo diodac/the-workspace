@@ -8,8 +8,8 @@ import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
 import type { ImageSource } from '../image-source';
 import type { PiHistoryRef } from '../../shared/pi-history';
 import type { TerminalColors, TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
-import { parseTaskLink } from '../../shared/workspace-links';
-import { TaskLinkNavigation } from '../task-link-navigation';
+import { isTerminalLink, parseWorkspaceNavigationLink, type TerminalLink } from '../../shared/workspace-links';
+import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
 import { displayError } from './display-error';
 import type { McpAppsSnapshot } from './mcp-apps';
 import '@xterm/xterm/css/xterm.css';
@@ -20,11 +20,12 @@ const terminalColors = {
   light: { background: '#ffffff', foreground: '#0a0a0a', cursor: '#0a0a0a' },
 } satisfies Record<'dark' | 'light', TerminalColors>;
 
-type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'conversation-source' }>;
-export function TerminalView({ root, context, target, visible, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
+type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'navigation-source' }>;
+export function TerminalView({ root, context, target, visible, actionsHost, piScrollSensitivity, onLinkActivate, onOpenTerminalLink, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
   root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number; visible: boolean;
   onFocus?(): void;
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
+  onOpenTerminalLink?(href: TerminalLink, attachment: string): void;
   onImageActivate(image: ImageSource): void;
   onClose(): void;
   focusWhenAttached?: object;
@@ -41,10 +42,13 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
   const source = kind === 'observe-child' ? target.source : undefined;
   const readOnly = kind === 'observe-child';
   const program = kind === 'terminal' ? target.program : readOnly ? 'observer' : 'pi';
-  const openTask = useContext(TaskLinkNavigation);
+  const openWorkspaceLink = useContext(WorkspaceLinkNavigation);
   const linkActivated = useEffectEvent(async (link: { attachment: string; href: string; signal: AbortSignal }) => {
-    const taskId = parseTaskLink(link.href);
-    if (taskId) return openTask?.(taskId, link.signal);
+    if (parseWorkspaceNavigationLink(link.href)) return openWorkspaceLink?.(link.href, link.signal);
+    if (isTerminalLink(link.href)) {
+      if (program === 'pi') onOpenTerminalLink?.(link.href, link.attachment);
+      return;
+    }
     return onLinkActivate?.(link);
   });
   const imageActivated = useEffectEvent(onImageActivate);

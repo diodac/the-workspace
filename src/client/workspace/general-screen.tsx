@@ -147,11 +147,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
           actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={onAttachmentChange}
           focusWhenAttached={active && selected && terminalFocus?.moduleId === moduleId && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? terminalFocus : undefined}
           onFocusHandled={() => setTerminalFocus((current) => current === terminalFocus ? undefined : current)}
+          onOpenTerminalLink={(href, attachment) => showPreview(moduleId, href, { state: { source: attachment } })}
           onLinkActivate={module === 'pi' ? async ({ attachment, href, signal }) => {
-            if (isTerminalLink(href)) {
-              showPreview(moduleId, href, { state: { source: attachment } });
-              return;
-            }
             const response = await requestPiResponse(window.workspace, attachment, href);
             if (response && !signal.aborted) previews.openResponse(moduleId, response);
           } : undefined}

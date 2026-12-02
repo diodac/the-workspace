@@ -9,18 +9,19 @@ type Pi = { registerTool<Parameters>(tool: {
 
 export default function install(pi: Pi) {
   if (!process.env.WORKSPACE_NOTIFY_ENDPOINT || !process.env.WORKSPACE_NOTIFY_TOKEN) return;
-  pi.registerTool<{ terminal: string }>({
-    name: 'workspace_terminal_link', label: 'Link to Herdr terminal',
-    description: 'Get an internal Workspace Markdown link to a running local Herdr terminal started by this Pi session. Opens a read-only live preview only when the user clicks it.',
-    promptSnippet: 'Offer a clickable Workspace preview of a live Herdr terminal you started.',
-    promptGuidelines: ['Use workspace_terminal_link when the user wants to see or attach to a running Herdr command you started. Include the returned Markdown link in your answer instead of asking the user to type hc attach.'],
-    parameters: { type: 'object', additionalProperties: false, required: ['terminal'], properties: {
-      terminal: { type: 'string', pattern: '^t[a-z0-9]{1,31}$', description: 'Local Herdr terminal ID returned by hc run, such as t1xp.' },
+  pi.registerTool<{ kind: 'task' | 'terminal' | 'pi'; target: string }>({
+    name: 'workspace_link', label: 'Create a Workspace link',
+    description: 'Get a Markdown link for the user to open a Workspace task, a read-only preview of a local Herdr terminal you started, or a live Workspace Pi session. This tool does not open anything or send input.',
+    promptSnippet: 'Create a clickable link to a task, running child terminal or live Workspace Pi session.',
+    promptGuidelines: ['Use workspace_link when the user wants to open a Workspace task, inspect a running Herdr command you started, or jump to an existing Pi session. Include the returned Markdown link in your answer. Do not guess missing IDs or session references. Use workspace_delegate, not workspace_link, for an authorized request to another agent.'],
+    parameters: { type: 'object', additionalProperties: false, required: ['kind', 'target'], properties: {
+      kind: { type: 'string', enum: ['task', 'terminal', 'pi'] },
+      target: { type: 'string', minLength: 1, maxLength: 256, description: 'For task, the task ID; for terminal, a local Herdr child ID from hc run (e.g. t1xp); for pi, the full reference from Copy Pi Session Reference.' },
     } },
-    async execute(_id, { terminal }, signal) {
-      const { terminalLink } = await requestWorkspaceHost({ terminalLink: terminal }, 'terminal link', signal);
-      if (!terminalLink) throw new Error('The Workspace did not return a terminal link.');
-      return { content: [{ type: 'text', text: `[Open terminal ${terminal}](${terminalLink})` }], details: undefined };
+    async execute(_id, args, signal) {
+      const { link } = await requestWorkspaceHost({ workspaceLink: args }, 'link', signal);
+      if (!link) throw new Error('The Workspace did not return a link.');
+      return { content: [{ type: 'text', text: `[${link.label}](${link.href})` }], details: undefined };
     },
   });
   pi.registerTool<AlertParameters>({

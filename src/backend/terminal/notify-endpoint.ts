@@ -5,13 +5,14 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { readAlertInput, type AlertInput } from '../../shared/pi-alerts';
 import { isTerminalKey } from '../../shared/desktop-api';
+import type { WorkspaceLinkResult } from '../../shared/workspace-links';
 
 export const notifyLocator = (profile: string) => join(profile, 'workspace-notify.json');
 
 export async function startNotifyEndpoint(locator: string, handlers: {
   reportAlert(token: string, input: AlertInput): Promise<void>;
   addInboxCase(token: string, input: unknown): Promise<void>;
-  childTerminalLink(token: string, address: unknown): Promise<string>;
+  buildWorkspaceLink(token: string, input: unknown): Promise<WorkspaceLinkResult>;
   isPiAttended(token: string): boolean;
 }) {
   const directory = await mkdtemp('/tmp/workspace-notify-');
@@ -40,7 +41,12 @@ export async function startNotifyEndpoint(locator: string, handlers: {
     const request = JSON.parse(input);
     if (!isTerminalKey(request?.token)) throw new Error('The source is not a Workspace Pi terminal.');
     if (request.attention === true) return { attended: handlers.isPiAttended(request.token) };
-    if (Object.hasOwn(request, 'terminalLink')) return { terminalLink: await handlers.childTerminalLink(request.token, request.terminalLink) };
+    if (Object.hasOwn(request, 'workspaceLink')) return { link: await handlers.buildWorkspaceLink(request.token, request.workspaceLink) };
+    // Already-running Pi sessions keep their old tools until /reload.
+    if (Object.hasOwn(request, 'terminalLink')) {
+      const { href } = await handlers.buildWorkspaceLink(request.token, { kind: 'terminal', target: request.terminalLink });
+      return { terminalLink: href };
+    }
     if (Object.hasOwn(request, 'inbox')) await handlers.addInboxCase(request.token, request.inbox);
     else await handlers.reportAlert(request.token, readAlertInput(request.alert));
   }

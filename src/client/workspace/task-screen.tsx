@@ -34,7 +34,7 @@ const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 
   shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser', 'browser-for-pi': 'Browser',
   'pi-response': 'Pi response', 'image-preview': 'Image preview',
 };
-function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'conversation-source' }> {
+function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'navigation-source' }> {
   if (isParentModule(module)) return { kind: 'pi-session', key: module.slice(7) };
   if (isSubagentModule(module)) return { kind: 'subagent', id: module.slice(9) };
   return { kind: 'terminal', key: id, program: module === 'shell' ? 'shell' : 'pi' };
@@ -362,11 +362,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
               return next;
             });
           }}
+          onOpenTerminalLink={(href, attachment) => showPreview(moduleId, href, { state: { source: attachment } })}
           onLinkActivate={module === 'shell' ? undefined : async ({ attachment, href, signal }) => {
-            if (isTerminalLink(href)) {
-              showPreview(moduleId, href, { state: { source: attachment } });
-              return;
-            }
             const response = await requestPiResponse(window.workspace, attachment, href);
             // Resolve the current zone in case the terminal moved while Pi was replying.
             if (response && !signal.aborted) previews.openResponse(moduleId, response);
