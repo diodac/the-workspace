@@ -74,6 +74,32 @@ Use `peer` with a copied reference to an independent Workspace Pi on the same lo
 
 Both modes return reports without Electron. An idle sender starts a turn on receipt; a busy sender queues the report by default, unless steering was requested. Reloading, switching conversations, or exiting either Pi closes its pending channels; requests are not resumed.
 
+### Choose models for delegated work
+
+Add `app.agentDelegationPresets` to the workspace’s `.the-workspace/settings.json`. Merge this example into the existing file and replace `provider/model` with a model ID available in your Pi setup:
+
+```json
+{
+  "version": 1,
+  "app": {
+    "agentDelegationPresets": [
+      {
+        "taskType": "code-review",
+        "model": "provider/model",
+        "thinking": "high",
+        "description": "Review a diff for regressions and missing tests."
+      }
+    ]
+  }
+}
+```
+
+Use a unique `taskType` per preset. `description` helps the lead match a request to a preset; it is optional. `thinking` is optional and accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`, subject to model support.
+
+The lead sees the preset names and descriptions before each turn. When asked to delegate, it can pick a matching `taskType`; `spawn` looks up the model and thinking in the current settings. You can ask for a preset by name or explicitly override its model or thinking. If nothing matches, Pi uses its normal startup settings unless you request a specific model or thinking level. Selecting a preset does not change the lead or an existing `continue` or `peer` session.
+
+Edits take effect on the next turn. Lead terminals started before this feature need a new Pi process; reconnecting or running `/reload` in the old process does not add the workspace settings path.
+
 ## Share a live Pi session
 
 Right-click the module tab of a running Pi or subagent and choose **Copy Pi Session Reference**. Paste the reference into another agent conversation. It contains the Herdr terminal address (such as `t7`) and the core ID. For a one-off request to another Workspace Pi, paste the full reference and ask Pi to use `workspace_delegate` in `peer` mode. For a plain terminal message, check that `hc server status` points to the same core before using `hc send t7 "…"`.

@@ -2012,12 +2012,15 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     const reviewCwd = await realpath(reviewDir);
     await writeFile(fixture, `
       import { existsSync, writeFileSync } from 'node:fs';
-      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      import { createAssistantMessageEventStream, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
       export default function(pi) {
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         pi.registerProvider('fixture', {
           baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-delegation',
-          models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 }],
+          models: [
+            { id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 },
+            { id: 'offline-reviewer', name: 'Offline Reviewer', reasoning: true, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 },
+          ],
           streamSimple(model, context) {
             const stream = createAssistantMessageEventStream();
             const emit = (content, stopReason) => {
@@ -2053,6 +2056,8 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
             } else if (process.env.WORKSPACE_DELEGATION_ID) {
               if (process.cwd() !== ${JSON.stringify(reviewCwd)}) {
                 say('Worker started in the wrong directory');
+              } else if (model.id !== 'offline-reviewer' || pi.getThinkingLevel() !== 'low') {
+                say('Worker did not start with the preset model and explicit thinking override');
               } else if (lastUser.includes('What did you see in the paused check?')) {
                 say('The paused check found two missing labels.');
               } else if (lastUser.includes('What did you see in the manual check?')) {
@@ -2080,7 +2085,12 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
                 emit([{ type: 'toolCall', id: 'continue-' + phase, name: 'workspace_delegate', arguments: { mode: 'continue', id, task: 'Do phase ' + phase } }], 'toolUse');
               }
             } else if (!context.messages.some(({ role }) => role === 'toolResult')) {
-              emit([{ type: 'toolCall', id: 'delegate-fixture', name: 'workspace_delegate', arguments: { mode: 'spawn', name: 'Fixture reviewer', task: 'Return the offline report', cwd: ${JSON.stringify(reviewDir)}, argv: ['--thinking', 'off'] } }], 'toolUse');
+              const prompt = getCurrentSystemPrompt(context.messages);
+              if (!prompt?.includes('"taskType":"code-review"') || !prompt?.includes('Check the diff for regressions.')) {
+                say('The workspace delegation preset was missing from the lead prompt');
+              } else {
+                emit([{ type: 'toolCall', id: 'delegate-fixture', name: 'workspace_delegate', arguments: { mode: 'spawn', name: 'Fixture reviewer', task: 'Return the offline report', taskType: 'code-review', cwd: ${JSON.stringify(reviewDir)}, argv: ['--thinking', 'low'] } }], 'toolUse');
+              }
             } else say('Parent is ready for a report');
             return stream;
           },
@@ -2102,6 +2112,11 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await page.getByRole('button', { name: /^First task/ }).click();
     const parent = page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: page.getByRole('tab', { name: 'first', exact: true }) });
     await parent.locator('.xterm-rows').getByText(/offline-test/).last().waitFor();
+    const settingsFile = path.join(root, '.the-workspace', 'settings.json');
+    const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
+    await writeFile(settingsFile, JSON.stringify({ ...settings, app: { agentDelegationPresets: [
+      { taskType: 'code-review', model: 'fixture/offline-reviewer', thinking: 'high', description: 'Check the diff for regressions.' },
+    ] } }));
     await parent.locator('[data-terminal-input]').focus();
     await page.keyboard.insertText('Delegate once.');
     await page.keyboard.press('Enter');

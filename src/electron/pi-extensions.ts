@@ -5,6 +5,7 @@ import questionAsset from '../backend/terminal/pi-question-status.ts?asset';
 import restartAsset from '../backend/terminal/pi-app-restart.ts?asset';
 import previewAsset from '../backend/terminal/pi-response-preview.ts?asset';
 import delegationAsset from '../backend/terminal/pi-delegation.ts?asset';
+import delegationPresetsAsset from '../backend/terminal/agent-delegation-presets.ts?asset';
 import browserAsset from '../backend/terminal/pi-browser.ts?asset';
 import notifyAsset from '../backend/terminal/pi-notify.ts?asset';
 import hostRequestAsset from '../backend/terminal/pi-host-request.ts?asset';
@@ -31,6 +32,7 @@ export async function installPiExtensions(profile: string): Promise<PiLaunchProf
     installAsset(hostRequestAsset, join(directory, 'pi-host-request.ts')),
     installAsset(inboxStateAsset, join(directory, 'pi-inbox-state.ts')),
     installAsset(launchAsset, join(directory, 'pi-launch.ts')),
+    installAsset(delegationPresetsAsset, join(directory, 'agent-delegation-presets.ts')),
   ]);
   await Promise.all(registry.map(({ file, asset }) => installAsset(asset, join(directory, file))));
   const extensions = registry.map(({ asset: _asset, ...spec }) => spec);

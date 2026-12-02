@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
 import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, TerminalColors, TerminalContext, TerminalProgram, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import type { WorkspaceReader } from '../workspace-cli';
+import { workspaceSettingsPath } from '../workspace-settings';
 import type { PiProcess } from '../../shared/runtime-status';
 import type { AlertSource } from '../../shared/pi-alerts';
 import { currentPiConversation, preparePiSleep, requestPiSleep } from './pi-channel';
@@ -444,7 +445,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       }
       if (observation !== scope) throw new Error('The active workspace changed.');
     }
-    const plan = await prepareLaunch(program, taskKey, profileKey, extensions, notifyEndpoint, inboxDirectory && {
+    const plan = await prepareLaunch(program, taskKey, profileKey, extensions, workspaceSettingsPath(root), notifyEndpoint, inboxDirectory && {
       directory: inboxDirectory(root), taskId: context.kind === 'task' ? context.id : undefined,
       tabId: context.kind === 'workspace' ? context.id : undefined,
     });

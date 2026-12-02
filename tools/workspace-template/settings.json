@@ -2,7 +2,8 @@
   "version": 1,
   "app": {
     "piScrollSensitivity": 6,
-    "markdownTextWidthCh": 80
+    "markdownTextWidthCh": 80,
+    "agentDelegationPresets": []
   },
   "tagSettings": [
     {

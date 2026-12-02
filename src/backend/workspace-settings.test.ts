@@ -57,6 +57,14 @@ test('workspace app preferences validate independently of tag rules', async () =
     assert.equal(invalidSensitivity.piScrollSensitivity, undefined);
     assert.equal(invalidSensitivity.markdownTextWidthCh, undefined);
     assert.match(invalidSensitivity.appErrors?.join(' ') ?? '', /piScrollSensitivity.*markdownTextWidthCh/);
+
+    await save({ version: 1, tagSettings: [rule], app: { markdownTextWidthCh: 110, agentDelegationPresets: [{ taskType: 'review', model: 'not-qualified' }] } });
+    const invalidPresets = await readWorkspaceSettings(root);
+    assert.deepEqual(invalidPresets.tagRules, [rule]);
+    assert.equal(invalidPresets.markdownTextWidthCh, 110);
+    assert.match(invalidPresets.appErrors?.[0] ?? '', /agentDelegationPresets\[0\]\.model/);
+    await save({ version: 1, app: { agentDelegationPresets: [{ taskType: 'review', model: 'fixture/reviewer', thinking: 'high' }] } });
+    assert.equal((await readWorkspaceSettings(root)).appErrors, undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
