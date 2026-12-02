@@ -30,7 +30,7 @@ export interface TerminalControl {
   list(labels?: TerminalLabels): Promise<LiveTerminal[]>;
   launch(request: TerminalLaunch): Promise<string>;
   setLabels(address: string, labels: TerminalLabels): Promise<void>;
-  attach(address: string, size: TerminalSize, colors: TerminalColors): Promise<SessionStream>;
+  attach(address: string, size: TerminalSize, colors: TerminalColors, observe?: boolean): Promise<SessionStream>;
   end(address: string): Promise<void>;
   close(): void;
 }

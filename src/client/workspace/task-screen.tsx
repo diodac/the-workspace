@@ -19,6 +19,8 @@ import type { ViewSignal } from '../ui/signal-indicators';
 import { agentSignals } from './agent-activity';
 import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { TerminalView } from './terminal-view';
+import { TerminalObserver, terminalObserverTitle } from './terminal-observer';
+import { isTerminalLink } from '../../shared/workspace-links';
 import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browser-view';
 import { useScreenPiFocus } from './use-screen-pi-focus';
 import { requestPiResponse } from './pi-response-preview';
@@ -302,7 +304,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
         onOpenPiHistory={history.open}
         moduleReference={history.sourceModuleId}
         moduleTitle={(module, id) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
-          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? mcpApps.title(module) : isPiHistoryModule(module) ? 'Pi History' : moduleTitles[module]}
+          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? mcpApps.title(module) : isPiHistoryModule(module) ? 'Pi History'
+          : isTerminalLink(module) ? terminalObserverTitle(module) : moduleTitles[module]}
         renderTabIcon={({ value, id }) => value === 'browser' && !browserTabs.get(id)?.loading
           ? <Globe size={14} /> : null}
         moduleSignals={moduleSignals}
@@ -343,6 +346,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
               }
             } : undefined)
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
+            : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
+              visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
             : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
           visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}
           attachFromSource={piNavigation?.live && piNavigation !== dismissedPiSource && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
@@ -358,6 +363,10 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
             });
           }}
           onLinkActivate={module === 'shell' ? undefined : async ({ attachment, href, signal }) => {
+            if (isTerminalLink(href)) {
+              showPreview(moduleId, href, { state: { source: attachment } });
+              return;
+            }
             const response = await requestPiResponse(window.workspace, attachment, href);
             // Resolve the current zone in case the terminal moved while Pi was replying.
             if (response && !signal.aborted) previews.openResponse(moduleId, response);

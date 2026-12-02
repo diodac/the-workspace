@@ -37,8 +37,10 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
 }) {
   const { kind: contextKind, id: contextId } = context;
   const kind = target.kind;
-  const key = kind === 'subagent' ? target.id : target.key;
-  const program = target.kind === 'terminal' ? target.program : 'pi';
+  const key = kind === 'observe-child' ? target.href : kind === 'subagent' ? target.id : target.key;
+  const source = kind === 'observe-child' ? target.source : undefined;
+  const readOnly = kind === 'observe-child';
+  const program = kind === 'terminal' ? target.program : readOnly ? 'observer' : 'pi';
   const openTask = useContext(TaskLinkNavigation);
   const linkActivated = useEffectEvent(async (link: { attachment: string; href: string; signal: AbortSignal }) => {
     const taskId = parseTaskLink(link.href);
@@ -52,7 +54,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
   const conversationChanged = useEffectEvent((ref?: PiHistoryRef) => onPiConversationChange?.(ref));
   const getPiScrollSensitivity = useEffectEvent(() => piScrollSensitivity);
   // Apply to a new attachment only; focusing a live view should not reconnect its stream.
-  const getAttachSource = useEffectEvent(() => attachFromSource);
+  const getTarget = useEffectEvent(() => attachFromSource ?? target);
   const currentTerminal = useRef<Terminal | null>(null);
   const focusSuperseded = useRef(false);
   const host = useRef<HTMLDivElement>(null);
@@ -111,7 +113,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
     }
     let colors = readColors();
     const terminal = new Terminal({
-      allowProposedApi: true, cursorBlink: true, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace',
+      allowProposedApi: true, disableStdin: readOnly, cursorBlink: !readOnly, fontSize: 13, scrollback: 2_000, fontFamily: 'Menlo, Consolas, monospace',
       theme: colors,
       vtExtensions: { kittyKeyboard: true },
       scrollbar: { width: terminalInset },
@@ -120,7 +122,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
       linkHandler: {
         allowNonHttpProtocols: true,
         activate(event, href) {
-          if (!id || !event.isTrusted) return;
+          if (readOnly || !id || !event.isTrusted) return;
           event.preventDefault();
           linkRequest?.abort();
           const { signal } = linkRequest = new AbortController();
@@ -139,9 +141,9 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
     terminal.attachCustomKeyEventHandler((event) => !(event.metaKey && !event.ctrlKey && !event.altKey
       && !event.shiftKey && event.key.toLowerCase() === 'v'));
     terminal.open(element);
-    terminal.textarea?.setAttribute('data-terminal-input', '');
+    if (!readOnly) terminal.textarea?.setAttribute('data-terminal-input', '');
     const screen = terminal.element?.querySelector<HTMLElement>('.xterm-screen');
-    const graphics = screen && KittyGraphics.supported(terminal) ? new KittyGraphics(terminal, screen, {
+    const graphics = !readOnly && screen && KittyGraphics.supported(terminal) ? new KittyGraphics(terminal, screen, {
       className: 'workspace-kitty-overlay', storageLimit: 32, storageBytes: 64 * 1024 * 1024, maxImagePixels: 4096 * 4096,
       imageInteraction: {
         label: 'Open image preview',
@@ -155,7 +157,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
       if (next === colors) return;
       colors = next;
       // Herdr answers the PTY's color queries and notifies Pi of the change.
-      if (id) void api.updateTerminalColors(id, colors).catch(() => {});
+      if (id && !readOnly) void api.updateTerminalColors(id, colors).catch(() => {});
       terminal.options.theme = colors;
     }
     scheme.addEventListener('change', applyTheme);
@@ -163,7 +165,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
     themeWatcher.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
     function measure(): TerminalSize | null {
-      if (!element.clientWidth || !element.clientHeight) return null;
+      if (readOnly || !element.clientWidth || !element.clientHeight) return null;
       const proposed = fit.proposeDimensions();
       if (!proposed || !Number.isFinite(proposed.cols) || !Number.isFinite(proposed.rows)) return null;
       const { cols, rows } = proposed;
@@ -185,7 +187,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
 
     const input = terminal.onData((text) => {
       const attachment = id;
-      if (attachment) void api.writeTerminal(attachment, text).catch((error: unknown) => {
+      if (attachment && !readOnly) void api.writeTerminal(attachment, text).catch((error: unknown) => {
         if (active && id === attachment) setState({ kind: 'attached', message: displayError(error) });
       });
     });
@@ -196,18 +198,17 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
       lastSize = next;
       void api.resizeTerminal(id, next).catch(() => {});
     });
-    observer.observe(element);
+    if (!readOnly) observer.observe(element);
 
     async function attach() {
       try {
-        const destination: TerminalTarget = getAttachSource() ?? (kind === 'terminal' ? { kind, key, program }
-          : kind === 'subagent' ? { kind, id: key } : { kind, key });
+        const destination = getTarget();
         const initialColors = colors;
         const attachment = await api.attachTerminal(root, { kind: contextKind, id: contextId }, destination, lastSize, initialColors);
         if (!active) { await api.detachTerminal(attachment); return; }
         id = attachment;
         current.current = attachment;
-        if (colors !== initialColors) void api.updateTerminalColors(attachment, colors).catch(() => {});
+        if (!readOnly && colors !== initialColors) void api.updateTerminalColors(attachment, colors).catch(() => {});
         const next = measure();
         if (next && (next.cols !== lastSize.cols || next.rows !== lastSize.rows)) {
           lastSize = next;
@@ -221,6 +222,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
           const output = await api.readTerminal(attachment);
           if (!active) break;
           if ('closed' in output) { stop(output.closed); break; }
+          if ('size' in output) { terminal.resize(output.size.cols, output.size.rows); continue; }
           // The next read grants credit only after xterm has consumed these bytes.
           await new Promise<void>((resolve) => terminal.write(output.bytes, resolve));
         }
@@ -245,7 +247,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
       currentTerminal.current = null;
       terminal.dispose();
     };
-  }, [root, contextKind, contextId, program, kind, key, attempt]);
+  }, [root, contextKind, contextId, program, kind, key, source, readOnly, attempt]);
 
   useEffect(() => {
     // Change the active instance without disposing xterm or reconnecting the PTY.
@@ -300,19 +302,22 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col" aria-label="Terminal session" onFocus={onFocus}>
+    <div className="flex h-full min-h-0 flex-col" aria-label={readOnly ? 'Read-only terminal preview' : 'Terminal session'} onFocus={onFocus}>
       {createPortal(<>
         {state.kind === 'closed' && !ending && <ZoneIconButton label="Reconnect"
           onClick={() => { setState({ kind: 'connecting' }); setAttempt((value) => value + 1); }}><Plug /></ZoneIconButton>}
         {state.kind === 'attached' && historySessionId && <ZoneIconButton label="Open full conversation history"
           disabled={ending} onClick={openHistory}><History /></ZoneIconButton>}
-        <ZoneIconButton label={state.kind === 'connecting' ? 'Connecting…' : state.kind === 'closed' ? 'Close terminal tab' : 'End session'}
-          disabled={state.kind === 'connecting' || ending} onClick={() => void closeTab()}><X /></ZoneIconButton>
+        {!readOnly && <ZoneIconButton label={state.kind === 'connecting' ? 'Connecting…' : state.kind === 'closed' ? 'Close terminal tab' : 'End session'}
+          disabled={state.kind === 'connecting' || ending} onClick={() => void closeTab()}><X /></ZoneIconButton>}
       </>, actionsHost)}
+      {readOnly && <p className="shrink-0 border-b border-border px-2 py-1 text-xs text-muted-foreground">
+        Read-only{state.kind === 'connecting' ? ' · Connecting…' : ''}
+      </p>}
       {state.message && <p role="status" className="shrink-0 truncate px-2 py-1 text-xs text-muted-foreground" title={state.message}>{state.message}</p>}
       {/* FitAddon measures the host's full box, so keep padding on its wrapper. */}
       <div className="terminal-frame flex min-h-0 flex-1 flex-col" style={{ '--terminal-inset': `${terminalInset}px` } as CSSProperties}>
-        <div ref={host} className="min-h-0 flex-1 overflow-hidden" />
+        <div ref={host} className={`min-h-0 flex-1 ${readOnly ? 'overflow-auto' : 'overflow-hidden'}`} />
       </div>
     </div>
   );

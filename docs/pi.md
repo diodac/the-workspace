@@ -32,6 +32,12 @@ In a Pi 1.6 terminal started by this build on macOS or Linux, click **Open in Wo
 
 When a screen has exactly two zones side by side, opening a Pi answer or terminal image from the left selects its preview tab in the right zone without shifting keyboard focus to it. Outside that layout, a new preview opens beside the source. If the preview is already open, the app selects it where it is.
 
+## Watch a terminal from Pi
+
+Ask Pi to show a running command it started in a local Herdr terminal, such as a CI watcher. Pi can use `workspace_terminal_link` to include an **Open terminal …** link in its reply. Click it in the source Pi terminal to open a live preview beside Pi. It only works inside The Workspace and only while the child terminal is still running.
+
+The preview is read-only: it does not send keys, resize the running terminal, or end the command when you close the tab. Clicking the same link again selects the existing preview, and preview tabs are not restored on app restart. This requires Herdr Core with observer support. After updating The Workspace, run `/reload` in existing Pi sessions to load the tool.
+
 ## Full conversation history in Pi
 
 Right-click a Pi tab and choose **Open Conversation History** to open **Pi History** alongside the terminal, even before compaction. After Pi compacts the active conversation branch, a history icon next to the tab’s close button opens the same view. It opens at the newest message and includes messages from before compaction, with tool activity and compaction summaries collapsed. Hover over the **Pi History** tab to highlight the Pi tab it came from without switching tabs. While the history is open, it updates when its Pi finishes a turn. If you’re at the end, the view follows new messages; if you’ve scrolled up, it keeps your place. Use **Refresh history** to update it on demand. After a restart, the history tab stays in its zone and reloads once its Pi terminal reconnects to the same conversation.

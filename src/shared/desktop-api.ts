@@ -2,6 +2,7 @@ import type { JiraCredentials, JiraSettings } from './jira-config';
 import type { JiraLink } from './jira-links';
 import type { JiraSyncStatus, PerformanceSample, RepositoryStatus } from './runtime-status';
 import type { WorkspaceSettings } from './workspace-settings';
+import { isTerminalLink, type TerminalLink } from './workspace-links';
 import type { OpenTabsState, OpenTab } from './screen-tabs';
 import type { McpApp } from './mcp-app';
 import type { PiHistory, PiHistoryRef } from './pi-history';
@@ -53,7 +54,8 @@ type TerminalKeyTarget = { kind: 'terminal'; key: string };
 type PiSessionTarget = { kind: 'pi-session'; key: string };
 type SubagentTarget = { kind: 'subagent'; id: string };
 export type PiTarget = TerminalKeyTarget | PiSessionTarget | SubagentTarget;
-export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | { kind: 'conversation-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef);
+export type TerminalObserverTarget = { kind: 'observe-child'; source: string; href: TerminalLink };
+export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | { kind: 'conversation-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef) | TerminalObserverTarget;
 
 export function isPiTarget(value: unknown): value is PiTarget {
   if (!value || typeof value !== 'object') return false;
@@ -63,8 +65,9 @@ export function isPiTarget(value: unknown): value is PiTarget {
 
 export function isTerminalTarget(value: unknown): value is TerminalTarget {
   if (!value || typeof value !== 'object') return false;
-  const { kind, key, program, id, version } = value as Record<string, unknown>;
-  return (kind === 'terminal' && isTerminalKey(key) && (program === 'pi' || program === 'shell'))
+  const { kind, key, program, id, version, source, href } = value as Record<string, unknown>;
+  return (kind === 'observe-child' && isTerminalKey(source) && isTerminalLink(href))
+    || (kind === 'terminal' && isTerminalKey(key) && (program === 'pi' || program === 'shell'))
     || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id))
     || ((kind === 'alert-source' || kind === 'conversation-source') && isTerminalKey(key)) || (kind === 'inbox-source' && isPiSessionKey(id) && isPiSessionKey(version));
 }
@@ -79,7 +82,7 @@ export function isTerminalContext(value: unknown): value is TerminalContext {
 
 export type TerminalSize = { cols: number; rows: number };
 export type TerminalColors = { foreground: string; background: string; cursor: string };
-export type TerminalOutput = { bytes: Uint8Array } | { closed: string };
+export type TerminalOutput = { bytes: Uint8Array } | { size: TerminalSize } | { closed: string };
 export interface TerminalApi {
   attachTerminal(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize, colors: TerminalColors): Promise<string>;
   readTerminal(id: string): Promise<TerminalOutput>;

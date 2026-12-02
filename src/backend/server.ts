@@ -279,6 +279,12 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     deactivateWorkspace,
     startNotifyEndpoint: async () => notify ? startNotifyEndpoint(notify, {
       reportAlert, addInboxCase,
+      async childTerminalLink(token, address) {
+        const { scope, source } = await identifyPiCaller(token);
+        const href = await terminal.childTerminalLink(source, address);
+        if (active !== scope) throw new Error('The active workspace changed.');
+        return href;
+      },
       isPiAttended: token => !!active && !!options.isWindowAttentive?.() && terminal.isPiAttended(active.root, token),
     }) : undefined,
     getInbox: (root: string) => bus.execute('inbox.get', root),
