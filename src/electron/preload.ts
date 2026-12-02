@@ -76,6 +76,7 @@ const api: DesktopApi = {
   },
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
   browserCommand: (scope, command) => ipcRenderer.invoke(channels.browserCommand, scope, command),
+  canvasCommand: (root, id, command) => ipcRenderer.invoke(channels.canvasCommand, root, id, command),
   browserPopupCommand: (scope, command) => ipcRenderer.invoke(channels.browserPopupCommand, scope, command),
   openBrowserExternally: (scope, page) => {
     if (!navigator.userActivation.isActive) return Promise.reject(new Error('Use the Browser toolbar to open this page.'));

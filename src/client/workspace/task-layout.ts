@@ -8,7 +8,7 @@ import { decodePiHistoryState, isPiHistoryModule, type PiHistoryModule } from '.
 
 export type SubagentModule = `subagent:${string}`;
 export type ParentModule = `parent:${string}`;
-export type TaskPreviewModule = 'pi-response' | 'image-preview';
+export type TaskPreviewModule = 'pi-response' | 'image-preview' | 'canvas-preview';
 export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'browser-for-pi' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule;
 export const isSubagentModule = (value: unknown): value is SubagentModule => typeof value === 'string' && value.startsWith('subagent:') && isTerminalKey(value.slice(9));
 export const isParentModule = (value: unknown): value is ParentModule => typeof value === 'string' && value.startsWith('parent:') && isPiSessionKey(value.slice(7));
@@ -52,8 +52,8 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
 }
 
 export function saveTaskLayout(key: string, layout: TaskLayout) {
-  // Persist Pi-compatible Browser destinations, not manual addresses, live sessions, grants or MCP Apps.
-  const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value));
+  // Do not save live surfaces, Browser grants or Canvas paths.
+  const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && value !== 'canvas-preview');
   localStorage.setItem(key, JSON.stringify({ ...saved, seenSubagents: layout.seenSubagents, browserUrls: readBrowserUrls(saved.tree, layout.browserUrls),
     filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
 }

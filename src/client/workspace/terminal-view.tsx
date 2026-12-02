@@ -6,6 +6,8 @@ import { createPortal } from 'react-dom';
 import { ZoneIconButton } from '../layout/zone-layout';
 import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
 import type { ImageSource } from '../image-source';
+import { parseCanvasLink } from '../../shared/canvas-preview';
+import type { CanvasArtifact } from './canvas-preview';
 import type { PiHistoryRef } from '../../shared/pi-history';
 import type { TerminalColors, TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import { parseTaskLink } from '../../shared/workspace-links';
@@ -21,11 +23,12 @@ const terminalColors = {
 } satisfies Record<'dark' | 'light', TerminalColors>;
 
 type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'conversation-source' }>;
-export function TerminalView({ root, context, target, visible, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
+export function TerminalView({ root, context, target, visible, actionsHost, piScrollSensitivity, onLinkActivate, onImageActivate, onCanvasActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
   root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number; visible: boolean;
   onFocus?(): void;
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
   onImageActivate(image: ImageSource): void;
+  onCanvasActivate(artifact: CanvasArtifact): void;
   onClose(): void;
   focusWhenAttached?: object;
   onFocusHandled(): void;
@@ -43,6 +46,8 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
   const linkActivated = useEffectEvent(async (link: { attachment: string; href: string; signal: AbortSignal }) => {
     const taskId = parseTaskLink(link.href);
     if (taskId) return openTask?.(taskId, link.signal);
+    const canvas = parseCanvasLink(link.href);
+    if (canvas) return onCanvasActivate({ href: link.href, name: canvas.name });
     return onLinkActivate?.(link);
   });
   const imageActivated = useEffectEvent(onImageActivate);

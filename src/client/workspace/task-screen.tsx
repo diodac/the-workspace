@@ -7,6 +7,7 @@ import { GitChanges } from './git-changes';
 import { FileBrowser } from './file-browser';
 import { ImageViewer } from '../ui/image-viewer';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
+import { CanvasPreview, useCanvasPreview } from './canvas-preview';
 import { isManualBrowserId, manualBrowserId, type BrowserOpenRequest } from '../../shared/browser';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
 import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
@@ -30,7 +31,7 @@ import { childValue, discoverSubagentTabs, isParentOf, ParentAgentMenu, parentVa
 
 const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'browser-for-pi' | TaskPreviewModule, string> = {
   shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser', 'browser-for-pi': 'Browser',
-  'pi-response': 'Pi response', 'image-preview': 'Image preview',
+  'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas',
 };
 function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'conversation-source' }> {
   if (isParentModule(module)) return { kind: 'pi-session', key: module.slice(7) };
@@ -126,6 +127,7 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
   useAcknowledgeVisibleCompletions(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
   const { setTree, setMaximizedZone, close, controls, showPreview } = useZoneLayout<TaskModule, TaskLayout>(setLayout);
   const previews = useWorkspacePreviews<TaskModule, TaskLayout>(layoutKey, setLayout, showPreview);
+  const { canvas, openCanvas } = useCanvasPreview(showPreview);
   const { image, response } = previews;
   const mcpApps = useMcpAppModules(tree, showPreview, close);
   const children = useMemo(() => new Map(subagents?.map(child => [childValue(child.id), child])), [subagents]);
@@ -332,6 +334,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
           : module === 'image-preview'
             ? image ? <ImageViewer key={image.id} image={image} label={moduleTitles['image-preview']} alt="Terminal image"
               toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />
+          : module === 'canvas-preview' ? canvas && <CanvasPreview key={canvas.key} root={root} artifact={canvas}
+            visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
             : isMcpAppsModule(module) ? mcpApps.render(module, active && selected && (!maximizedZone || maximizedZone === zoneId) ? (source) => {
               if ('moduleId' in source) setTerminalFocus({ moduleId: source.moduleId, source: 'draft' });
               else {
@@ -363,6 +367,7 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
             if (response && !signal.aborted) previews.openResponse(moduleId, response);
           }}
           onImageActivate={(source) => previews.openImage(moduleId, source)}
+          onCanvasActivate={(artifact) => openCanvas(moduleId, artifact)}
           onOpenHistory={(ref) => history.open(moduleId, ref)}
           onPiConversationChange={(ref) => history.connectionChanged(moduleId, ref)}
           onMcpApps={isSubagentModule(module) ? undefined : (snapshot) => mcpApps.update(moduleId, snapshot)}

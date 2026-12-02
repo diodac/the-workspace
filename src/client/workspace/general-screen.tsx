@@ -9,6 +9,7 @@ import type { ZoneModule } from '../layout/zone-tree';
 import { useZoneLayout } from '../layout/use-zone-layout';
 import { forgetPreviewHistory, isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
+import { CanvasPreview, useCanvasPreview } from './canvas-preview';
 import { ImageViewer } from '../ui/image-viewer';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { agentSignals } from './agent-activity';
@@ -27,9 +28,9 @@ const choices = [
 ] as const;
 
 type StartModule = typeof choices[number]['value'];
-type GeneralModule = StartModule | 'pi-response' | 'image-preview' | McpAppsModule | PiHistoryModule;
+type GeneralModule = StartModule | 'pi-response' | 'image-preview' | 'canvas-preview' | McpAppsModule | PiHistoryModule;
 type GeneralLayout = PreviewLayout<GeneralModule>;
-const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview' };
+const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas' };
 const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
 
 const storageKey = (root: string, id: string) => `workspace-general-layout:v1:${JSON.stringify([root, id])}`;
@@ -74,6 +75,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
   }, setFocusModule);
   const { controls, close, setTree, showPreview, setMaximizedZone } = useZoneLayout<GeneralModule, GeneralLayout>(setLayout);
   const previews = useWorkspacePreviews<GeneralModule, GeneralLayout>(key, setLayout, showPreview);
+  const { canvas, openCanvas } = useCanvasPreview(showPreview);
   const { image, response } = previews;
   const mcpApps = useMcpAppModules(layout.tree, showPreview, close);
   const history = usePiHistoryModules(layout.tree, showPreview, agents, matchesAgent);
@@ -81,7 +83,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
 
   useLayoutEffect(() => {
     try {
-      const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value));
+      const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && value !== 'canvas-preview');
       localStorage.setItem(key, JSON.stringify({ ...saved, filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
       setSaveFailed(false);
     } catch { setSaveFailed(true); }
@@ -126,6 +128,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
         </div> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
         if (module === 'image-preview') return image ? <ImageViewer key={image.id} image={image} label="Image preview" alt="Terminal image"
           toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
+        if (module === 'canvas-preview') return canvas && <CanvasPreview key={canvas.key} root={root} artifact={canvas}
+          visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
         if (isMcpAppsModule(module)) return mcpApps.render(module, active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? (source) => {
           if ('moduleId' in source) focusSource(source.moduleId);
         } : undefined);
@@ -149,7 +153,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
           onMcpApps={(snapshot) => mcpApps.update(moduleId, snapshot)}
           onOpenHistory={(ref) => history.open(moduleId, ref)}
           onPiConversationChange={(ref) => history.connectionChanged(moduleId, ref)}
-          onImageActivate={(source) => previews.openImage(moduleId, source)} />;
+          onImageActivate={(source) => previews.openImage(moduleId, source)}
+          onCanvasActivate={(artifact) => openCanvas(moduleId, artifact)} />;
       }} />
   </>;
 }

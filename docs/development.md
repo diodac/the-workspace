@@ -95,6 +95,20 @@ Detaching the last terminal view closes its Browser listener and sockets, but ke
 
 PNGs are opt-in via suite-specific variables (`rg 'process.env.WORKSPACE_TEST_.*SCREENSHOT' src/electron`). For example, set `WORKSPACE_TEST_GIT_LAYOUT_SCREENSHOTS=out/git-layout` for Git diff layouts or `WORKSPACE_TEST_BUTTON_SCREENSHOTS=out/button-pilot` for the Inbox button pilot. Both capture two themes at two widths.
 
+## Local Cursor Canvas preview
+
+The preview uses Cursor's installed Canvas runtime; it doesn't redistribute it or connect to Cursor's runtime server. `src/electron/canvas-source.ts` pins the `cursor/canvas` and `cursor/pages` assets by digest. It transpiles a bounded, single TSX file without resolving dependencies or loading a project configuration. The JavaScript compiler alias is separate from the newer TypeScript checker used by `npm run typecheck`.
+
+`src/electron/canvas-views.ts` runs the artifact in a sandboxed, opaque document in a separate in-memory Electron session. There is no preload, Node integration, host messaging bridge, Browser/Pi sharing, or persisted URL. The protocol serves only the document and its three modules, scoped to the owning WebContents. CSP, request filtering and the `Connection-Allowlist` header restrict network access. The latter is also required for [Chromium P2P enforcement](https://github.com/chromium/chromium/blob/156.0.8078.100/content/browser/browser_interface_binders.cc); CSP alone is not a WebRTC boundary. The host blocks native file chooser requests with `Page.setInterceptFileChooserDialog`. Before loading the SDK or artifact, the trusted bootstrap blocks incoming drag and paste events and disables the document stream methods that could remove those listeners. If the debugger session detaches, the view is destroyed. No renderer-facing API accepts DevTools commands.
+
+Re-audit the network and file guards on an Electron upgrade and revalidate the runtime assets on a Cursor upgrade. This feature fails closed outside the audited macOS build of Electron 45.4.1. Test it with synthetic artifacts, a scratch workspace/home/profile, and the installed matching Cursor runtime:
+
+```sh
+bash tools/run-with-node.sh npm run build
+WORKSPACE_TEST_CURSOR_CANVAS=1 WORKSPACE_TEST_HC_BIN="$(command -v hc)" \
+  bash tools/run-with-node.sh node --test --test-name-pattern='a terminal Canvas link' src/electron/smoke.test.cjs
+```
+
 ## Code structure
 
 - `src/client`: React renderer, task screens, and generic layout.

@@ -25,6 +25,7 @@ import { createBrowserViews, readBrowserRequest } from './browser-views';
 import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
 import { browserManualProfiles, browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
+import { createCanvasViews } from './canvas-views';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
 if (hiddenTestWindow && process.platform === 'darwin') app.setActivationPolicy('prohibited');
@@ -38,6 +39,7 @@ let activeRoot: string | undefined;
 let rendererReady = false;
 let settingsRequested = false;
 const browserHistory = createBrowserHistoryStore(join(app.getPath('userData'), 'browser-history'));
+const canvas = createCanvasViews();
 const browser = createBrowserViews({
   View: WebContentsView,
   profile: browserProfile,
@@ -129,6 +131,7 @@ const historyExports = new Set<string>();
 function resetWindowViews(): void {
   terminalGeneration++;
   browser.resetViews();
+  canvas.reset();
   server.terminal.detachAll();
 }
 
@@ -191,8 +194,8 @@ async function openWindow(): Promise<void> {
     saveWindowState(stateFile, next);
   });
   next.on('blur', () => browser.suspendPopups(next, false));
-  next.on('hide', () => browser.suspendPopups(next, true));
-  next.on('minimize', () => browser.suspendPopups(next, true));
+  next.on('hide', () => { canvas.hide(next); browser.suspendPopups(next, true); });
+  next.on('minimize', () => { canvas.hide(next); browser.suspendPopups(next, true); });
   next.on('resize', () => browser.resizePopupSurfaces(next));
   next.on('show', () => browser.suspendPopups(next, true));
   next.on('restore', () => browser.suspendPopups(next, true));
@@ -500,6 +503,11 @@ app.whenReady().then(async () => {
       throw new Error('Invalid subagent forwarding request.');
     }
     return server.subagentForwarding(activeRoot, taskId, subagentId, enabled);
+  });
+  ipcMain.handle(channels.canvasCommand, (event, root: unknown, id: unknown, command: unknown) => {
+    const owner = requireApplicationWindow(event);
+    if (!rendererReady || !activeRoot || root !== activeRoot || !isTerminalKey(id)) throw new Error('Invalid Canvas scope.');
+    return canvas.command(owner, id, command);
   });
   ipcMain.handle(channels.browserCommand, (event, scope: unknown, command: unknown) => {
     const owner = requireApplicationWindow(event);
