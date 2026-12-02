@@ -29,7 +29,7 @@ export const herdrProvider: TerminalProvider = {
         return address;
       },
       async setLabels(terminal, labels) { await peer.call('terminal.label', { terminal, labels }); },
-      attach: (address, size, colors) => TerminalStream.attach(peer, address, size, colors),
+      attach: (address, size, colors, observe) => TerminalStream.attach(peer, address, size, colors, observe),
       async end(terminal) { await peer.call('terminal.kill', { terminal }); },
       close: () => peer.close(),
     };

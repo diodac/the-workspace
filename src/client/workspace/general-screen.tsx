@@ -19,6 +19,8 @@ import { requestPiResponse } from './pi-response-preview';
 import { decodePiHistoryState, isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
 import { isMcpAppsModule, useMcpAppModules, type McpAppsModule } from './mcp-apps';
 import { TerminalView } from './terminal-view';
+import { TerminalObserver, terminalObserverTitle } from './terminal-observer';
+import { isTerminalLink, type TerminalLink } from '../../shared/workspace-links';
 import { useScreenPiFocus } from './use-screen-pi-focus';
 
 const choices = [
@@ -28,9 +30,9 @@ const choices = [
 ] as const;
 
 type StartModule = typeof choices[number]['value'];
-type GeneralModule = StartModule | 'pi-response' | 'image-preview' | 'canvas-preview' | McpAppsModule | PiHistoryModule;
+type GeneralModule = StartModule | 'pi-response' | 'image-preview' | 'canvas-preview' | McpAppsModule | PiHistoryModule | TerminalLink;
 type GeneralLayout = PreviewLayout<GeneralModule>;
-const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas' };
+const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | TerminalLink>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas' };
 const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
 
 const storageKey = (root: string, id: string) => `workspace-general-layout:v1:${JSON.stringify([root, id])}`;
@@ -83,7 +85,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
 
   useLayoutEffect(() => {
     try {
-      const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && value !== 'canvas-preview');
+      const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && !isTerminalLink(value) && value !== 'canvas-preview');
       localStorage.setItem(key, JSON.stringify({ ...saved, filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
       setSaveFailed(false);
     } catch { setSaveFailed(true); }
@@ -114,7 +116,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
       onOpenPiHistory={history.open}
       moduleReference={history.sourceModuleId}
-      moduleTitle={(module) => isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History' : titles[module]}
+      moduleTitle={(module) => isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History'
+        : isTerminalLink(module) ? terminalObserverTitle(module) : titles[module]}
       moduleSignals={(module) => agentSignals(agents?.findLast((agent) => matchesAgent(module, agent))?.activity)}
       renderEmpty={(zoneId) => <div className="flex flex-wrap gap-2 p-4">
         {choices.map(({ value, label }) => <button key={value} type="button" className="action" onClick={() => add(zoneId, value)}>{label}</button>)}
@@ -140,12 +143,15 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
             focusSource={focusSource} onImage={(source) => previews.openImage(moduleId, source)} />
             : <p role="status" className="p-3 text-sm text-muted-foreground">No saved Pi conversation.</p>;
         }
+        if (isTerminalLink(module)) return <TerminalObserver root={root} context={{ kind: 'workspace', id }} href={module} state={state} actionsHost={actionsHost}
+          visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
         return <TerminalView root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
           attachFromSource={piNavigation?.live && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
           actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={onAttachmentChange}
           focusWhenAttached={active && selected && terminalFocus?.moduleId === moduleId && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? terminalFocus : undefined}
           onFocusHandled={() => setTerminalFocus((current) => current === terminalFocus ? undefined : current)}
+          onOpenTerminalLink={(href, attachment) => showPreview(moduleId, href, { state: { source: attachment } })}
           onLinkActivate={module === 'pi' ? async ({ attachment, href, signal }) => {
             const response = await requestPiResponse(window.workspace, attachment, href);
             if (response && !signal.aborted) previews.openResponse(moduleId, response);

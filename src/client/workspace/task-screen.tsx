@@ -20,6 +20,8 @@ import type { ViewSignal } from '../ui/signal-indicators';
 import { agentSignals } from './agent-activity';
 import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { TerminalView } from './terminal-view';
+import { TerminalObserver, terminalObserverTitle } from './terminal-observer';
+import { isTerminalLink } from '../../shared/workspace-links';
 import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browser-view';
 import { useScreenPiFocus } from './use-screen-pi-focus';
 import { requestPiResponse } from './pi-response-preview';
@@ -33,7 +35,7 @@ const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 
   shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser', 'browser-for-pi': 'Browser',
   'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas',
 };
-function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'conversation-source' }> {
+function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'navigation-source' }> {
   if (isParentModule(module)) return { kind: 'pi-session', key: module.slice(7) };
   if (isSubagentModule(module)) return { kind: 'subagent', id: module.slice(9) };
   return { kind: 'terminal', key: id, program: module === 'shell' ? 'shell' : 'pi' };
@@ -304,7 +306,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
         onOpenPiHistory={history.open}
         moduleReference={history.sourceModuleId}
         moduleTitle={(module, id) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
-          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? mcpApps.title(module) : isPiHistoryModule(module) ? 'Pi History' : moduleTitles[module]}
+          ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? mcpApps.title(module) : isPiHistoryModule(module) ? 'Pi History'
+          : isTerminalLink(module) ? terminalObserverTitle(module) : moduleTitles[module]}
         renderTabIcon={({ value, id }) => value === 'browser' && !browserTabs.get(id)?.loading
           ? <Globe size={14} /> : null}
         moduleSignals={moduleSignals}
@@ -347,6 +350,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
               }
             } : undefined)
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
+            : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
+              visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
             : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
           visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}
           attachFromSource={piNavigation?.live && piNavigation !== dismissedPiSource && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
@@ -361,6 +366,7 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
               return next;
             });
           }}
+          onOpenTerminalLink={(href, attachment) => showPreview(moduleId, href, { state: { source: attachment } })}
           onLinkActivate={module === 'shell' ? undefined : async ({ attachment, href, signal }) => {
             const response = await requestPiResponse(window.workspace, attachment, href);
             // Resolve the current zone in case the terminal moved while Pi was replying.

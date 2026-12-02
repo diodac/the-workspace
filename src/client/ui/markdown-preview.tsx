@@ -2,8 +2,8 @@ import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { webUrl } from '../../shared/web-url';
-import { parseTaskLink } from '../../shared/workspace-links';
-import { TaskLinkNavigation } from '../task-link-navigation';
+import { parseWorkspaceNavigationLink } from '../../shared/workspace-links';
+import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
 import { MermaidDiagram } from './mermaid-diagram';
 import { Button } from './shadcn/button';
 import { SortableMarkdownTable } from './sortable-markdown-table';
@@ -40,13 +40,13 @@ function reviewSelection(host: HTMLElement, onTarget: OnReviewTarget, clicked?: 
 function previewComponents(openLink: (href: string) => void, codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>): Components {
   return {
     a: ({ href, title, children }) => {
-      const taskId = parseTaskLink(href);
-      const destination = taskId ? href : webUrl(href)?.href;
+      const internal = parseWorkspaceNavigationLink(href);
+      const destination = internal ? href : webUrl(href)?.href;
       if (!destination) return <span>{children}</span>;
       return <a href={destination} title={title} draggable={false} className="underline underline-offset-2 hover:text-muted-foreground"
         onAuxClick={(event) => event.preventDefault()} onClick={(event) => {
           event.preventDefault();
-          if (taskId && !event.isTrusted) return;
+          if (internal && !event.isTrusted) return;
           const selection = window.getSelection();
           if (event.detail && selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return;
           openLink(destination);
@@ -93,16 +93,15 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
   const host = useRef<HTMLElement>(null);
   const [copyStatus, setCopyStatus] = useState('');
   const [linkError, setLinkError] = useState('');
-  const openTask = useContext(TaskLinkNavigation);
+  const openWorkspaceLink = useContext(WorkspaceLinkNavigation);
   const components = useMemo(() => previewComponents((href) => {
     setLinkError('');
-    const taskId = parseTaskLink(href);
-    if (taskId) {
-      void openTask?.(taskId).catch((error: unknown) => setLinkError(error instanceof Error ? error.message : 'Could not open task.'));
+    if (parseWorkspaceNavigationLink(href)) {
+      void openWorkspaceLink?.(href).catch((error: unknown) => setLinkError(error instanceof Error ? error.message : 'Could not open Workspace link.'));
     } else {
       void window.workspace.openWebLink(href).catch(() => setLinkError('Could not open link in the browser.'));
     }
-  }, codeBlockRenderers), [codeBlockRenderers, openTask]);
+  }, codeBlockRenderers), [codeBlockRenderers, openWorkspaceLink]);
 
   async function copySource() {
     try {
@@ -137,7 +136,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
       onMouseUp={onReviewTarget && ((event) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('button'))) reviewSelection(event.currentTarget, onReviewTarget, event.target); })}
       onKeyUp={onReviewTarget && ((event) => { if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key)) reviewSelection(event.currentTarget, onReviewTarget); })}>
       <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}
-        urlTransform={(href, key) => openTask && key === 'href' && parseTaskLink(href) ? href : defaultUrlTransform(href)}>{text}</Markdown>
+        urlTransform={(href, key) => openWorkspaceLink && key === 'href' && parseWorkspaceNavigationLink(href) ? href : defaultUrlTransform(href)}>{text}</Markdown>
     </article>
   </>;
 });

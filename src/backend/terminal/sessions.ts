@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
 import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, TerminalColors, TerminalContext, TerminalProgram, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import type { WorkspaceReader } from '../workspace-cli';
+import { workspaceSettingsPath } from '../workspace-settings';
 import type { PiProcess } from '../../shared/runtime-status';
 import type { AlertSource } from '../../shared/pi-alerts';
 import { currentPiConversation, preparePiSleep, requestPiSleep } from './pi-channel';
@@ -15,6 +16,7 @@ import { trackCompletedTurn } from './completed-turn';
 import { prepareLaunch } from './agent';
 import { hasPiFeature, piBrowserLabel, piChannelFromLabels, piNotifyLabel, type PiLaunchProfile } from './pi-launch';
 import type { LiveTerminal, SessionStream, TerminalControl, TerminalProvider } from './provider';
+import { isHerdrAddress, parseTerminalLink, terminalLink, type TerminalLinkRef } from '../../shared/workspace-links';
 
 const sessionLabel = 'workspace-app-session';
 const piTaskLabel = 'workspace-app-pi-task';
@@ -103,7 +105,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     contextOperations.set(key, pending);
     return pending;
   }
-  const views = new Map<string, OpenSession & { stream: SessionStream; coreId: string; root: string; context: TerminalContext; visible?: boolean }>();
+  const views = new Map<string, OpenSession & { stream: SessionStream; coreId: string; root: string; context: TerminalContext; visible?: boolean; readOnly?: true }>();
   // Prefer the original profile identity; also reconnect sessions started under the current path.
   const profiles = [...new Set([savedProfileId ?? profile, profile])].map(id => ({ id, key: createHash('sha256').update(id).digest('hex') }));
   const profileKey = profiles[0].key;
@@ -443,7 +445,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       }
       if (observation !== scope) throw new Error('The active workspace changed.');
     }
-    const plan = await prepareLaunch(program, taskKey, profileKey, extensions, notifyEndpoint, inboxDirectory && {
+    const plan = await prepareLaunch(program, taskKey, profileKey, extensions, workspaceSettingsPath(root), notifyEndpoint, inboxDirectory && {
       directory: inboxDirectory(root), taskId: context.kind === 'task' ? context.id : undefined,
       tabId: context.kind === 'workspace' ? context.id : undefined,
     });
@@ -524,6 +526,30 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     return active;
   }
 
+  function observedPiSource(scope: Observation, { coreId, address }: TerminalLinkRef): AlertSource | undefined {
+    if (observation !== scope) return;
+    for (const { context, sessions } of scope.screens.values()) {
+      const source = sessions.get(address);
+      if (source?.coreId === coreId) return { context, session: source.session, coreId, address };
+    }
+  }
+
+  function interactiveView(id: string) {
+    const active = view(id);
+    if (active.readOnly) throw new Error('This terminal preview is read-only.');
+    return active;
+  }
+
+  async function requireLiveChild(peer: TerminalControl, parent: string, ref: TerminalLinkRef) {
+    if (peer.coreId !== ref.coreId) throw new Error('This terminal belongs to a different or previous Herdr Core.');
+    const terminals = await peer.list();
+    const child = terminals.find(({ address }) => address === ref.address);
+    if (!child || child.activity.state === 'exited') throw new Error(`Herdr terminal ${ref.address} is no longer running.`);
+    if (child.parent !== parent || !terminals.some(terminal => terminal.address === parent && terminal.activity.state !== 'exited')) {
+      throw new Error('This terminal was not started by the source Pi session.');
+    }
+  }
+
   function detach(id: string) {
     const active = views.get(id);
     views.delete(id);
@@ -580,17 +606,25 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         if (live.length !== 1) return;
         address = live[0].address;
       } finally { peer.close(); }
-      const identify = (): AlertSource | undefined => {
-        if (observation !== scope) return;
-        for (const { context, sessions } of scope.screens.values()) {
-          const source = sessions.get(address);
-          if (source?.coreId === coreId) return { context, session: source.session, coreId, address };
-        }
-      };
-      const known = identify();
+      const ref = { coreId, address };
+      const known = observedPiSource(scope, ref);
       if (known) return known;
       await restoreActivity(scope);
-      return identify();
+      return observedPiSource(scope, ref);
+    },
+    async resolveLivePi(root: string, ref: TerminalLinkRef): Promise<AlertSource> {
+      const scope = observation;
+      if (scope?.root !== root) throw new Error('The active workspace changed.');
+      const peer = await provider.connect();
+      try {
+        if (peer.coreId !== ref.coreId) throw new Error('This Pi session belongs to a different or previous Herdr Core.');
+        if (!observedPiSource(scope, ref)) await restoreActivity(scope);
+        const source = observedPiSource(scope, ref);
+        const live = source && await findAlertTerminal(peer, source);
+        if (observation !== scope) throw new Error('The active workspace changed.');
+        if (!live || !source) throw new Error('This Pi session is no longer live or does not belong to this workspace.');
+        return source;
+      } finally { peer.close(); }
     },
     async isAlertSourceLive(source: AlertSource) {
       const peer = await provider.connect();
@@ -638,6 +672,15 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       return Array.from(agents).flatMap(({ session, activity, subagent }) =>
         session.kind === 'subagent' && activity.state !== 'exited' && subagent?.mcpChannel ? [{ subagentId: session.id, channel: subagent.mcpChannel }] : []);
     },
+    async childTerminalLink(source: AlertSource, address: unknown) {
+      if (!isHerdrAddress(address)) throw new Error('Use a local Herdr terminal ID, for example t1xp.');
+      const peer = await provider.connect();
+      try {
+        const ref = { coreId: source.coreId, address };
+        await requireLiveChild(peer, source.address, ref);
+        return terminalLink(ref);
+      } finally { peer.close(); }
+    },
     async listSubagents(root: string, taskId: string): Promise<Subagent[]> {
       const peer = await provider.connect();
       try { return (await findSubagents(peer, root, taskId)).map(({ terminal: _terminal, ...child }) => child); }
@@ -645,12 +688,25 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     },
     attach(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize, colors: TerminalColors, source?: AlertSource): Promise<string> {
       return withContext(root, context, async () => {
-        if (context.kind === 'workspace' && target.kind !== 'terminal' && target.kind !== 'alert-source' && target.kind !== 'inbox-source' && target.kind !== 'conversation-source') throw new Error('This terminal requires a task context.');
+        if (context.kind === 'workspace' && (target.kind === 'subagent' || target.kind === 'pi-session')) throw new Error('This terminal requires a task context.');
         const scope = observation?.root === root ? observation : undefined;
         const peer = await provider.connect();
         try {
+          if (target.kind === 'observe-child') {
+            const pi = views.get(target.source);
+            const ref = parseTerminalLink(target.href);
+            if (!scope || !ref || !pi?.session || pi.root !== root || pi.context.kind !== context.kind || pi.context.id !== context.id) {
+              throw new Error('Open this link from its live Workspace Pi terminal.');
+            }
+            if (ref.coreId !== pi.coreId) throw new Error('This terminal belongs to a different or previous Herdr Core.');
+            await requireLiveChild(peer, pi.address, ref);
+            const stream = await peer.attach(ref.address, size, colors, true);
+            const id = randomUUID();
+            views.set(id, { stream, coreId: peer.coreId, address: ref.address, root, context, readOnly: true });
+            return id;
+          }
           let opened: OpenSession;
-          if (target.kind === 'alert-source' || target.kind === 'inbox-source' || target.kind === 'conversation-source') {
+          if (target.kind === 'alert-source' || target.kind === 'inbox-source' || target.kind === 'navigation-source') {
             if (!source || source.context.kind !== context.kind || source.context.id !== context.id) throw new Error('This Pi source is unavailable.');
             const live = await findAlertTerminal(peer, source);
             if (!live) throw new Error('The Pi source is no longer running.');
@@ -733,13 +789,13 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       return piChannel;
     },
     read: (id: string) => view(id).stream.next(),
-    write: (id: string, text: string) => view(id).stream.write(text),
-    resize: (id: string, size: TerminalSize) => view(id).stream.resize(size),
-    updateColors: (id: string, colors: TerminalColors) => view(id).stream.updateColors(colors),
+    write: (id: string, text: string) => interactiveView(id).stream.write(text),
+    resize: (id: string, size: TerminalSize) => interactiveView(id).stream.resize(size),
+    updateColors: (id: string, colors: TerminalColors) => interactiveView(id).stream.updateColors(colors),
     detach,
     detachAll: () => { for (const id of views.keys()) detach(id); },
     async end(id: string) {
-      const { coreId, address, root, context, session } = view(id);
+      const { coreId, address, root, context, session } = interactiveView(id);
       await withContext(root, context, async () => {
         const control = await provider.connect();
         try {

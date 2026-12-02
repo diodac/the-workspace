@@ -32,6 +32,18 @@ In a Pi 1.6 terminal started by this build on macOS or Linux, click **Open in Wo
 
 When a screen has exactly two zones side by side, opening a Pi answer or terminal image from the left selects its preview tab in the right zone without shifting keyboard focus to it. Outside that layout, a new preview opens beside the source. If the preview is already open, the app selects it where it is.
 
+## Create links from Pi
+
+Ask Pi for a clickable link to a **task** (give its ID), a **terminal** it started (give the local Herdr ID), or a **live Pi session** (paste the full **Copy Pi Session Reference**). Pi uses `workspace_link` and returns a Markdown link. The tool does not open a view or send a message; you decide whether to click.
+
+Task and live Pi links work in the Pi terminal and in rendered Markdown inside The Workspace. A live Pi link selects the existing tab or reattaches the running session in its own task or general tab. It does not resume a saved conversation, start another agent, or contact the target Pi. An expired link reports that the session is unavailable. Use `workspace_delegate` if you want Pi to send a request to the other agent.
+
+## Watch a terminal from Pi
+
+Ask Pi to show a running command it started in a local Herdr terminal, such as a CI watcher. Click **Open terminal …** in the source Pi terminal to open a live preview beside Pi. The link only works there and only while the child terminal is still running.
+
+The preview is read-only: it does not send keys, resize the running terminal, or end the command when you close the tab. Clicking the same link again selects the existing preview, and preview tabs are not restored on app restart. This requires Herdr Core with observer support. After updating The Workspace, run `/reload` in existing Pi sessions to load `workspace_link`. Existing terminal links still work.
+
 ## Full conversation history in Pi
 
 Right-click a Pi tab and choose **Open Conversation History** to open **Pi History** alongside the terminal, even before compaction. After Pi compacts the active conversation branch, a history icon next to the tab’s close button opens the same view. It opens at the newest message and includes messages from before compaction, with tool activity and compaction summaries collapsed. Hover over the **Pi History** tab to highlight the Pi tab it came from without switching tabs. While the history is open, it updates when its Pi finishes a turn. If you’re at the end, the view follows new messages; if you’ve scrolled up, it keeps your place. Use **Refresh history** to update it on demand. After a restart, the history tab stays in its zone and reloads once its Pi terminal reconnects to the same conversation.
@@ -67,6 +79,32 @@ When you type a plain-text message in a subagent's terminal, the lead receives y
 Use `peer` with a copied reference to an independent Workspace Pi on the same local Herdr Core. No new process starts and neither session becomes a subagent. Pi reports a busy target, an unsent draft, or an unsupported session without sending the request. Once accepted, the request expires after five minutes without interrupting the target. Older task Pi processes can load the updated extension with `/reload` after the updated app has started; older general Pi processes that never loaded the extension need a new process.
 
 Both modes return reports without Electron. An idle sender starts a turn on receipt; a busy sender queues the report by default, unless steering was requested. Reloading, switching conversations, or exiting either Pi closes its pending channels; requests are not resumed.
+
+### Choose models for delegated work
+
+Add `app.agentDelegationPresets` to the workspace’s `.the-workspace/settings.json`. Merge this example into the existing file and replace `provider/model` with a model ID available in your Pi setup:
+
+```json
+{
+  "version": 1,
+  "app": {
+    "agentDelegationPresets": [
+      {
+        "taskType": "code-review",
+        "model": "provider/model",
+        "thinking": "high",
+        "description": "Review a diff for regressions and missing tests."
+      }
+    ]
+  }
+}
+```
+
+Use a unique `taskType` per preset. `description` helps the lead match a request to a preset; it is optional. `thinking` is optional and accepts `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`, subject to model support.
+
+The lead sees the preset names and descriptions before each turn. When asked to delegate, it can pick a matching `taskType`; `spawn` looks up the model and thinking in the current settings. You can ask for a preset by name or explicitly override its model or thinking. If nothing matches, Pi uses its normal startup settings unless you request a specific model or thinking level. Selecting a preset does not change the lead or an existing `continue` or `peer` session.
+
+Edits take effect on the next turn. Lead terminals started before this feature need a new Pi process; reconnecting or running `/reload` in the old process does not add the workspace settings path.
 
 ## Share a live Pi session
 

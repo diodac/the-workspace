@@ -3,13 +3,14 @@ import { frame, herdrDisplay, HerdrConnection } from './herdr';
 
 export class TerminalStream {
   #channel?: number;
-  #queue: Buffer[] = [];
+  #queue: (Buffer | TerminalSize)[] = [];
+  #initialSize?: TerminalSize;
   #queuedBytes = 0;
   #acknowledge = 0;
   #ended?: string;
   #waiting?: (output: TerminalOutput) => void;
 
-  private constructor(private readonly connection: HerdrConnection) {
+  private constructor(private readonly connection: HerdrConnection, private readonly observe: boolean) {
     connection.onClose = (error) => this.#finish(error.message);
     connection.onFrame = (channel, kind, bytes) => {
       // On a fresh connection, attach is the only non-RPC channel.
@@ -18,6 +19,13 @@ export class TerminalStream {
         let reason = 'Session closed.';
         try { reason = JSON.parse(bytes.toString()).reason || reason; } catch { /* An empty CLOSE acknowledges detachment. */ }
         this.#finish(reason);
+      } else if (kind === frame.resize && observe && !this.#ended) {
+        if (bytes.length !== 4) { connection.close(new Error('Invalid observed terminal size frame.')); return; }
+        const size = observerSize(bytes.readUInt16LE(0), bytes.readUInt16LE(2));
+        if (!size) { connection.close(new Error('Unsupported observed terminal size.')); return; }
+        if (this.#queue.length && !Buffer.isBuffer(this.#queue.at(-1))) this.#queue.pop();
+        this.#queue.push(size);
+        this.#flush();
       } else if (kind === frame.data && bytes.length && !this.#ended) {
         this.#queuedBytes += bytes.length;
         if (this.#queuedBytes > 512 * 1024) {
@@ -30,9 +38,25 @@ export class TerminalStream {
     };
   }
 
-  static async attach(connection: HerdrConnection, terminal: string, size: TerminalSize, colors: TerminalColors): Promise<TerminalStream> {
-    const stream = new TerminalStream(connection);
-    const result = await connection.call('terminal.attach', { terminal, ...size, display: herdrDisplay(colors) });
+  static async attach(connection: HerdrConnection, terminal: string, size: TerminalSize, colors: TerminalColors, observe = false): Promise<TerminalStream> {
+    if (observe) {
+      // An older core could ignore unknown parameters and attach as a regular viewer.
+      const schema = await connection.call('rpc.discover', {});
+      const method = Array.isArray(schema.methods) && schema.methods.find(method => method?.name === 'terminal.attach');
+      if (!Array.isArray(method?.params) || !method.params.some((param: { name?: unknown }) => param?.name === 'observe')) {
+        throw new Error('This Herdr Core does not support read-only terminal previews.');
+      }
+    }
+    const stream = new TerminalStream(connection, observe);
+    const result = await connection.call('terminal.attach', observe
+      ? { terminal, ...size, observe: true, resize_notifications: true, history: 500 }
+      : { terminal, ...size, display: herdrDisplay(colors) });
+    if (observe) {
+      const remote = result.terminal as { cols?: unknown; rows?: unknown } | undefined;
+      if (!result.resize_notifications || !(stream.#initialSize = observerSize(remote?.cols, remote?.rows))) {
+        throw new Error('Could not get the observed terminal size from Herdr Core.');
+      }
+    }
     if (typeof result.channel !== 'number' || !Number.isInteger(result.channel) || result.channel < 1 || result.channel > 0xffffffff) {
       throw new Error('Invalid terminal channel from herdr-core.');
     }
@@ -54,9 +78,12 @@ export class TerminalStream {
     });
   }
 
-  write(text: string): void { this.#send(frame.data, Buffer.from(text)); }
+  write(text: string): void {
+    if (!this.observe) this.#send(frame.data, Buffer.from(text));
+  }
 
   resize({ cols, rows }: TerminalSize): void {
+    if (this.observe) return;
     const payload = Buffer.alloc(4);
     payload.writeUInt16LE(cols, 0);
     payload.writeUInt16LE(rows, 2);
@@ -64,7 +91,7 @@ export class TerminalStream {
   }
 
   updateColors(colors: TerminalColors): void {
-    this.#send(frame.facts, Buffer.from(JSON.stringify(herdrDisplay(colors))));
+    if (!this.observe) this.#send(frame.facts, Buffer.from(JSON.stringify(herdrDisplay(colors))));
   }
 
   close(): void {
@@ -82,15 +109,31 @@ export class TerminalStream {
   }
 
   #flush(): void {
-    if (!this.#waiting || (!this.#queuedBytes && !this.#ended)) return;
+    if (!this.#waiting || (!this.#initialSize && !this.#queue.length && !this.#ended)) return;
     const resolve = this.#waiting;
     this.#waiting = undefined;
-    if (this.#queuedBytes) {
-      const bytes = Uint8Array.from(Buffer.concat(this.#queue, this.#queuedBytes));
-      this.#queue = [];
-      this.#queuedBytes = 0;
+    if (this.#initialSize) {
+      const size = this.#initialSize;
+      this.#initialSize = undefined;
+      resolve({ size });
+    } else if (this.#queue.length) {
+      const next = this.#queue[0];
+      if (!Buffer.isBuffer(next)) {
+        this.#queue.shift();
+        resolve({ size: next });
+        return;
+      }
+      const boundary = this.observe ? this.#queue.findIndex(part => !Buffer.isBuffer(part)) : -1;
+      const buffers = this.#queue.splice(0, boundary === -1 ? this.#queue.length : boundary) as Buffer[];
+      const bytes = Uint8Array.from(Buffer.concat(buffers));
+      this.#queuedBytes -= bytes.length;
       this.#acknowledge = bytes.length;
       resolve({ bytes });
     } else resolve({ closed: this.#ended! });
   }
+}
+
+function observerSize(cols: unknown, rows: unknown): TerminalSize | undefined {
+  const valid = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 1000;
+  if (valid(cols) && valid(rows)) return { cols, rows };
 }

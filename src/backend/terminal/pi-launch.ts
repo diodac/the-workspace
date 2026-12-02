@@ -21,6 +21,15 @@ export const piChannelLabel = 'workspace-pi-preview';
 export const piBrowserLabel = 'workspace-pi-browser';
 export const piNotifyLabel = 'workspace-app-notify-token';
 
+export const formatPiSessionReference = (address: string, coreId: string) => `Pi session: Herdr terminal ${address} (core ID: ${coreId})`;
+
+export function parsePiSessionReference(input: unknown) {
+  const match = typeof input === 'string' && input.length <= 128
+    ? /^Pi session: Herdr terminal (t[a-z0-9]{1,31}) \(core ID: ([a-f0-9]{32})\)$/.exec(input.trim()) : undefined;
+  if (!match) throw new Error('Provide the full reference from Copy Pi session reference.');
+  return { address: match[1], coreId: match[2] };
+}
+
 export function piChannelFromLabels(labels: Record<string, unknown>): string | undefined {
   const directory = labels[piChannelLabel];
   if (typeof directory === 'string' && /^workspace-pi-[a-zA-Z0-9]{6}$/.test(directory)) return join('/tmp', directory, 'pi.sock');

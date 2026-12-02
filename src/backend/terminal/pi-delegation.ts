@@ -5,13 +5,14 @@ import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { piChannelLabel, preparePiIntegration, readPiLaunchProfile } from './pi-launch';
+import { applyDelegationPreset, delegationPresetGuidance, readAgentDelegationPresets, taskTypePattern } from './agent-delegation-presets';
+import { parsePiSessionReference, piChannelLabel, preparePiIntegration, readPiLaunchProfile } from './pi-launch';
 
 type Message = { role: string; stopReason?: string; content?: string | { type: string; text?: string }[] };
 type Context = { mode: string; cwd: string; isIdle(): boolean; sessionManager: { getBranch(): { type: string; message?: Message; customType?: string; content?: Message['content'] }[] }; ui: { getEditorText(): string; notify(text: string, level: 'warning'): void } };
 type Delivery = 'followUp' | 'steer';
-type DelegateRequest = { mode: 'spawn' | 'continue' | 'peer'; task: string; name?: string; argv?: string[]; cwd?: string; id?: string; target?: string; delivery?: Delivery };
-type LaunchRequest = { task: string; name: string; argv?: string[]; cwd?: string; delivery?: Delivery };
+type DelegateRequest = { mode: 'spawn' | 'continue' | 'peer'; task: string; taskType?: string; name?: string; argv?: string[]; cwd?: string; id?: string; target?: string; delivery?: Delivery };
+type LaunchRequest = { task: string; taskType?: string; name: string; argv?: string[]; cwd?: string; delivery?: Delivery };
 type SendRequest = { id: string; task: string; delivery?: Delivery };
 type ToolResult = { content: { type: 'text'; text: string }[]; details: object };
 type Report = { state: 'done' | 'aborted' | 'failed'; text: string };
@@ -21,6 +22,7 @@ type RecordValue = Record<string, unknown>;
 type PiEvents = {
   session_start: { reason?: string };
   session_shutdown: { reason?: string };
+  before_agent_start: { systemPromptOptions?: { selectedTools?: string[]; sections: Record<string, string> } };
   agent_settled: { aborted?: boolean };
   ui_prompt_start: object;
   ui_prompt_end: object;
@@ -179,9 +181,8 @@ function readReport({ state, text }: RecordValue): Report | undefined {
 }
 
 export function parsePeerTarget(ref: string) {
-  const match = /^Pi session: Herdr terminal (t[a-z0-9]{1,30}) \(core ID: ([a-f0-9]{32})\)$/.exec(ref.trim());
-  if (!match) throw new Error('Provide the full reference from Copy Pi session reference.');
-  return { terminal: match[1], coreId: match[2] };
+  const { address: terminal, coreId } = parsePiSessionReference(ref);
+  return { terminal, coreId };
 }
 
 function peerSocket(directory: unknown) {
@@ -429,6 +430,16 @@ export default function workspaceDelegation(pi: Pi) {
   const inbox = preview && peerSocket(dirname(preview).split('/').pop());
   const peerIdle = inbox && preview === join(dirname(inbox), 'pi.sock') ? receivePeerRequests(pi, inbox, parent) : undefined;
 
+  const settingsFile = process.env.WORKSPACE_DELEGATION_SETTINGS;
+  const loadPresets = () => taskKey && settingsFile && isAbsolute(settingsFile) ? readAgentDelegationPresets(settingsFile) : Promise.resolve([]);
+  if (taskKey && settingsFile) pi.on('before_agent_start', async ({ systemPromptOptions }) => {
+    if (!systemPromptOptions?.selectedTools?.includes('workspace_delegate')) return;
+    // Invalid settings are surfaced by Workspace and must not stop ordinary Pi turns.
+    const guidance = delegationPresetGuidance(await loadPresets().catch(() => []));
+    if (guidance) systemPromptOptions.sections.agent_delegation_presets = guidance;
+    else delete systemPromptOptions.sections.agent_delegation_presets;
+  });
+
   const peerConnections = new Set<Socket>();
   let closed = false;
   const jobs = new Map<string, Job>();
@@ -491,9 +502,10 @@ export default function workspaceDelegation(pi: Pi) {
     }
   });
 
-  async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, delivery }: LaunchRequest, ctx: Context, signal?: AbortSignal): Promise<ToolResult> {
+  async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, taskType, delivery }: LaunchRequest, ctx: Context, signal?: AbortSignal): Promise<ToolResult> {
     if (!taskKey || !parent || !profile || !executable) throw new Error('Spawning a subagent requires a Workspace Pi in a task.');
-    const argv = validatePiArgs(args ?? []);
+    let argv = validatePiArgs(args ?? []);
+    if (taskType !== undefined) argv = validatePiArgs(applyDelegationPreset(argv, taskType, await loadPresets()));
     const cwd = await resolveChildCwd(ctx.cwd, requested);
     if (closed || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
     const current = mailbox ??= createMailbox();
@@ -559,9 +571,10 @@ export default function workspaceDelegation(pi: Pi) {
       properties: {
         mode: { enum: ['spawn', 'continue', 'peer'], description: 'Start a child, continue a known child, or contact an independent Pi' },
         task: taskSchema,
+        taskType: { type: 'string', pattern: taskTypePattern, description: 'Spawn only: exact taskType of a matching workspace delegation preset. Omit if none matches.' },
         name: { type: 'string', minLength: 1, maxLength: 64, description: 'Required for spawn: short display name for the child' },
         cwd: cwdSchema,
-        argv: { type: 'array', maxItems: 8, items: { type: 'string' }, description: 'Spawn only: optional Pi flag/value pairs for --provider, --model, --thinking, or --tools' },
+        argv: { type: 'array', maxItems: 8, items: { type: 'string' }, description: 'Spawn only: optional Pi flag/value pairs for --provider, --model, --thinking, or --tools. Explicit model and thinking values override preset values.' },
         id: { type: 'string', pattern: uuidPattern.source, description: 'Required for continue: subagent UUID returned from spawn (not the assignment ID)' },
         target: { type: 'string', maxLength: 128, description: 'Required for peer: full Copy Pi session reference, including terminal and core ID' },
         delivery: deliverySchema,
@@ -569,13 +582,14 @@ export default function workspaceDelegation(pi: Pi) {
     },
     async execute(_toolCallId, input, signal, _update, ctx) {
       if (ctx.mode !== 'tui' || closed || signal?.aborted || !validTask(input.task)) throw new Error('Provide a request from an active Pi terminal.');
-      const { mode, name, argv, cwd, id, target, task, delivery } = input;
+      const { mode, name, argv, cwd, id, target, task, taskType, delivery } = input;
       if (mode !== 'spawn' && cwd !== undefined) throw new Error('Only spawn accepts a working directory.');
+      if (mode !== 'spawn' && taskType !== undefined) throw new Error('Only spawn accepts a delegation preset.');
       if (mode === 'spawn') {
         if (!name?.trim() || name.length > 64 || /[\x00-\x1f\x7f]/.test(name) || id !== undefined || target !== undefined) {
           throw new Error('Spawn requires a name and does not accept an id or target.');
         }
-        return spawnChild(hcSocket, { name, argv, cwd, task, delivery }, ctx, signal);
+        return spawnChild(hcSocket, { name, argv, cwd, task, taskType, delivery }, ctx, signal);
       }
       if (mode === 'continue') {
         if (!isId(id) || name !== undefined || argv !== undefined || target !== undefined) throw new Error('Continue requires a subagent id and does not accept a name, argv or target.');

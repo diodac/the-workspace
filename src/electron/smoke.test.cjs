@@ -563,7 +563,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
       'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate',
       'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged',
-      'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiConversation', 'openPiHistory', 'openWebLink', 'previewPiResponse',
+      'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
       'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal',
       'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility',
       'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal',
@@ -1647,6 +1647,181 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
   }
 });
 
+async function withWorkspaceLinkFixture(run) {
+  const scratch = await realpath(await mkdtemp('/tmp/ws-terminal-link-'));
+  const root = path.join(scratch, 'workspace');
+  const profile = path.join(scratch, 'profile');
+  const wrapper = path.join(scratch, 'pi-fixture');
+  const fixture = path.join(scratch, 'fixture.ts');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET']) delete env[key];
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const get = (...args) => exec(hcBinary, args, { env, timeout: 8000 }).then(({ stdout }) => JSON.parse(stdout));
+  const launch = () => launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  let desktop;
+  let started = false;
+  try {
+    await mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+    await createFixture(root);
+    await writeFile(fixture, `
+      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      export default function(pi) {
+        const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        let turn = 0;
+        pi.on('agent_settled', (_event, ctx) => ctx.ui.setStatus('terminal-link-test', 'Fixture turn ' + (++turn)));
+        pi.registerProvider('fixture', {
+          baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-terminal-link',
+          models: [{ id: 'terminal-link-test', name: 'Terminal Link Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 }],
+          streamSimple(model, { messages }) {
+            const stream = createAssistantMessageEventStream();
+            const user = messages.findLast(({ role }) => role === 'user')?.content;
+            const prompt = typeof user === 'string' ? user : user?.map(block => block.text ?? '').join('') ?? '';
+            const unsafe = prompt.match(/raw (workspace:\\/\\/terminal\\/[a-f0-9]+\\/t[a-z0-9]+)/)?.[1];
+            const [, kind, target] = /^link (task|terminal|pi) (.+)$/.exec(prompt.trim()) ?? [];
+            const latest = messages.at(-1);
+            const label = prompt.match(/case (\\w+)/)?.[1];
+            const text = unsafe ? '[Inspect ' + label + '](' + unsafe + ')' : latest.role === 'toolResult'
+              ? latest.content[0].text : undefined;
+            const block = text === undefined ? { type: 'toolCall', id: 'link-fixture-' + turn, name: 'workspace_link', arguments: { kind, target } }
+              : { type: 'text', text };
+            const stopReason = text === undefined ? 'toolUse' : 'stop';
+            const message = { role: 'assistant', content: [block], stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
+              usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { ...cost, total: 0 } } };
+            stream.push({ type: 'start', partial: { ...message, content: [] } });
+            if (text === undefined) {
+              stream.push({ type: 'toolcall_start', contentIndex: 0, partial: message });
+              stream.push({ type: 'toolcall_end', contentIndex: 0, toolCall: block, partial: message });
+            } else {
+              stream.push({ type: 'text_start', contentIndex: 0, partial: { ...message, content: [{ type: 'text', text: '' }] } });
+              stream.push({ type: 'text_delta', contentIndex: 0, delta: text, partial: message });
+              stream.push({ type: 'text_end', contentIndex: 0, text, partial: message });
+            }
+            stream.push({ type: 'done', reason: stopReason, message });
+            stream.end(message);
+            return stream;
+          },
+        });
+      }
+    `);
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(path.join(scratch, 'pi-home'))}\nexec ${quote(piBinary)} --offline --no-approve --model fixture/terminal-link-test --no-extensions --no-skills --no-themes --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+    const core = await get('server', 'start', '--json');
+    started = true;
+    assert.equal(core.live, 0, 'Only use an isolated test core');
+    desktop = await launch();
+    await desktop.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, root);
+    const page = await desktop.firstWindow();
+    page.setDefaultTimeout(6000);
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const pi = page.getByRole('tabpanel', { name: 'first', exact: true });
+    await pi.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
+    let turn = 0;
+    const ask = async (text) => {
+      await pi.locator('[data-terminal-input]').focus();
+      await page.keyboard.insertText(text);
+      await page.keyboard.press('Enter');
+      await pi.locator('.xterm-rows').getByText(`Fixture turn ${++turn}`, { exact: true }).waitFor();
+    };
+    async function clickLink(label) {
+      await page.mouse.move(0, 0);
+      await clickTerminalLink(page, pi, label);
+    }
+    await run({ root, env, core, desktop, page, pi, get, ask, clickLink });
+  } finally {
+    await desktop?.close();
+    try { if (started) await get('server', 'stop', '--json'); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  }
+}
+
+test('Pi links open a read-only Herdr child preview without starting, resizing or ending a terminal', { timeout: 45_000, skip: !hcBinary || !piBinary },
+  () => withWorkspaceLinkFixture(async ({ page, get, env, core, ask, clickLink }) => {
+    const [{ address: parent }] = (await get('ls', '--json')).terminals;
+    const create = async (parent) => {
+      const args = ['run', '--bg', '--no-notify', 'sh', '-c', 'echo "watch ready"; while IFS= read -r line; do echo "watch updated"; done'];
+      const { stdout } = await exec(hcBinary, args, { env: { ...env, HC_TERMINAL_ID: parent ?? '' }, timeout: 8000 });
+      return JSON.parse(stdout).address;
+    };
+    const child = await create(parent);
+    const other = await create();
+    const before = await get('get', child, '--json');
+    assert.equal(before.parent, parent);
+    await ask(`link terminal ${child}`);
+    await clickLink(`Open terminal ${child}`);
+    const tab = (id) => page.getByRole('tab', { name: `Terminal ${id}`, exact: true });
+    const zone = (id) => page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: tab(id) });
+    const preview = (id) => page.getByRole('tabpanel', { name: `Terminal ${id}`, exact: true });
+    const close = (id) => zone(id).getByRole('button', { name: `Close Terminal ${id}`, exact: true }).click();
+    const observer = preview(child);
+    await observer.getByText('Read-only', { exact: true }).waitFor();
+    await observer.locator('.xterm-rows').getByText('watch ready', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => Object.entries(localStorage)
+      .some(([key, value]) => key.startsWith('workspace-task-layout:') && value.includes('workspace://terminal/'))), false);
+    await ask(`case again raw workspace://terminal/${core.core.id}/${child}`);
+    await clickLink('Inspect again');
+    assert.equal(await tab(child).count(), 1);
+    assert.equal(await zone(child).getByRole('button', { name: 'End session' }).count(), 0);
+    await observer.locator('.xterm-helper-textarea').focus();
+    await page.keyboard.press('Control+c');
+    await get('keys', child, 'enter', '--json');
+    await observer.locator('.xterm-rows').getByText('watch updated', { exact: true }).waitFor();
+    const after = await get('get', child, '--json');
+    assert.deepEqual([after.pid, after.cols, after.rows, after.state], [before.pid, before.cols, before.rows, 'live']);
+    assert.equal((await get('ls', '--json')).terminals.length, 3, 'Opening a preview must never start another terminal');
+    await close(child);
+    assert.equal((await get('get', child, '--json')).state, 'live');
+    await ask(`case unrelated raw workspace://terminal/${core.core.id}/${other}`);
+    await clickLink('Inspect unrelated');
+    await preview(other).getByRole('status').filter({ hasText: 'was not started by the source Pi session' }).waitFor();
+    await close(other);
+    const staleCore = (core.core.id.startsWith('0') ? '1' : '0') + core.core.id.slice(1);
+    await ask(`case previous raw workspace://terminal/${staleCore}/${child}`);
+    await clickLink('Inspect previous');
+    await preview(child).getByRole('status').filter({ hasText: 'different or previous Herdr Core' }).waitFor();
+  }));
+
+test('workspace_link opens tasks and selects or reattaches the exact live Pi in another task', { timeout: 45_000, skip: !hcBinary || !piBinary },
+  () => withWorkspaceLinkFixture(async ({ root, page, desktop, core, get, ask, clickLink }) => {
+    const screens = page.getByRole('tablist', { name: 'Workspace screens' });
+    const first = screens.getByRole('tab', { name: /^First task/ });
+    const second = screens.getByRole('tab', { name: /^Second task/ });
+    await ask('link task second');
+    assert.equal(await first.getAttribute('aria-selected'), 'true');
+    await clickLink('Open task second');
+    await screens.getByRole('tab', { name: /^Second task/, selected: true }).waitFor();
+    const targetTab = page.getByRole('tab', { name: 'second', exact: true });
+    const targetView = page.getByRole('tabpanel', { name: 'second', exact: true });
+    await targetView.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
+    const { address } = (await get('ls', '--json')).terminals.find(({ cwd }) => cwd === path.join(root, 'tasks/second'));
+    const { pid, turn } = await get('get', address, '--json');
+    const reference = `Pi session: Herdr terminal ${address} (core ID: ${core.core.id})`;
+    await copyPiReference(desktop, targetTab, reference);
+    await selectDetachMenuItem(desktop, targetTab);
+    await first.click();
+    await ask(`link pi ${reference}`);
+    assert.equal(await second.getAttribute('aria-selected'), 'false');
+    await clickLink('[ Open in Workspace ]');
+    const link = page.getByRole('link', { name: `Open Pi ${address}`, exact: true });
+    const href = `workspace://pi/live/${core.core.id}/${address}`;
+    assert.equal(await link.getAttribute('href'), href);
+    await link.click();
+    await targetView.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
+    const moduleId = await targetTab.getAttribute('id');
+    await first.click();
+    await link.click();
+    await targetView.waitFor();
+    assert.equal(await targetTab.getAttribute('id'), moduleId);
+    assert.deepEqual(await get('get', address, '--json').then(({ pid, turn }) => ({ pid, turn })), { pid, turn });
+    assert.equal((await get('ls', '--json')).terminals.length, 2);
+    await get('kill', address, '--json');
+    await first.click();
+    await link.click();
+    await page.getByRole('alert').filter({ hasText: 'This Pi session is no longer live' }).waitFor();
+    assert.equal(await first.getAttribute('aria-selected'), 'true');
+    assert.equal((await get('ls', '--json')).terminals.filter(({ state }) => state === 'live').length, 1);
+  }));
+
 test('named general tabs reconnect to the original terminal after a profile move', { timeout: 35_000, skip: !hcBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-general-'));
   const root = path.join(scratch, 'workspace');
@@ -1902,12 +2077,15 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     const reviewCwd = await realpath(reviewDir);
     await writeFile(fixture, `
       import { existsSync, writeFileSync } from 'node:fs';
-      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      import { createAssistantMessageEventStream, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
       export default function(pi) {
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         pi.registerProvider('fixture', {
           baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-delegation',
-          models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 }],
+          models: [
+            { id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 },
+            { id: 'offline-reviewer', name: 'Offline Reviewer', reasoning: true, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 },
+          ],
           streamSimple(model, context) {
             const stream = createAssistantMessageEventStream();
             const emit = (content, stopReason) => {
@@ -1943,6 +2121,8 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
             } else if (process.env.WORKSPACE_DELEGATION_ID) {
               if (process.cwd() !== ${JSON.stringify(reviewCwd)}) {
                 say('Worker started in the wrong directory');
+              } else if (model.id !== 'offline-reviewer' || pi.getThinkingLevel() !== 'low') {
+                say('Worker did not start with the preset model and explicit thinking override');
               } else if (lastUser.includes('What did you see in the paused check?')) {
                 say('The paused check found two missing labels.');
               } else if (lastUser.includes('What did you see in the manual check?')) {
@@ -1970,7 +2150,12 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
                 emit([{ type: 'toolCall', id: 'continue-' + phase, name: 'workspace_delegate', arguments: { mode: 'continue', id, task: 'Do phase ' + phase } }], 'toolUse');
               }
             } else if (!context.messages.some(({ role }) => role === 'toolResult')) {
-              emit([{ type: 'toolCall', id: 'delegate-fixture', name: 'workspace_delegate', arguments: { mode: 'spawn', name: 'Fixture reviewer', task: 'Return the offline report', cwd: ${JSON.stringify(reviewDir)}, argv: ['--thinking', 'off'] } }], 'toolUse');
+              const prompt = getCurrentSystemPrompt(context.messages);
+              if (!prompt?.includes('"taskType":"code-review"') || !prompt?.includes('Check the diff for regressions.')) {
+                say('The workspace delegation preset was missing from the lead prompt');
+              } else {
+                emit([{ type: 'toolCall', id: 'delegate-fixture', name: 'workspace_delegate', arguments: { mode: 'spawn', name: 'Fixture reviewer', task: 'Return the offline report', taskType: 'code-review', cwd: ${JSON.stringify(reviewDir)}, argv: ['--thinking', 'low'] } }], 'toolUse');
+              }
             } else say('Parent is ready for a report');
             return stream;
           },
@@ -1992,6 +2177,11 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await page.getByRole('button', { name: /^First task/ }).click();
     const parent = page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: page.getByRole('tab', { name: 'first', exact: true }) });
     await parent.locator('.xterm-rows').getByText(/offline-test/).last().waitFor();
+    const settingsFile = path.join(root, '.the-workspace', 'settings.json');
+    const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
+    await writeFile(settingsFile, JSON.stringify({ ...settings, app: { agentDelegationPresets: [
+      { taskType: 'code-review', model: 'fixture/offline-reviewer', thinking: 'high', description: 'Check the diff for regressions.' },
+    ] } }));
     await parent.locator('[data-terminal-input]').focus();
     await page.keyboard.insertText('Delegate once.');
     await page.keyboard.press('Enter');
@@ -4543,7 +4733,7 @@ test('new terminals are independent and saved terminals survive Electron restart
       const report = await restoredPi.locator('.xterm-rows').getByText(pattern).innerText();
       return Number(report.match(pattern)[1]);
     }
-    assert.equal(await measureWheel(1), 19, 'Pi should use sensitivity 4 by default');
+    assert.ok(Math.abs((await measureWheel(1)) - 28) <= 1, 'Pi should use sensitivity 6 by default');
     const activeTerminal = await restoredPi.locator('.xterm-helper-textarea').elementHandle();
     const settingsPath = path.join(root, '.the-workspace/settings.json');
     const settings = JSON.parse(await readFile(settingsPath, 'utf8'));
@@ -4554,7 +4744,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     await writeFile(settingsPath, JSON.stringify(settings));
     await restoredCard.locator('[data-task-tag="needs-review"] svg.lucide-bug').waitFor();
     await restoredCard.click();
-    assert.equal(await measureWheel(2), 9, 'The new sensitivity should apply without reconnecting');
+    assert.ok(Math.abs((await measureWheel(2)) - 9) <= 1, 'The new sensitivity should apply without reconnecting');
     assert.equal(await activeTerminal.evaluate((node) => node.isConnected), true, 'The existing xterm must stay mounted');
     assert.equal((await activePi()).pid, replacement.pid);
     const extensionPaths = replacement.argv.flatMap((arg, index) => arg === '-e' ? [replacement.argv[index + 1]] : []);

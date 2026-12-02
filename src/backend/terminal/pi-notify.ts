@@ -3,12 +3,27 @@ import { requestWorkspaceHost } from './pi-host-request';
 type InboxParameters = { title: string; note?: string; url?: string; deadline?: string };
 type AlertParameters = { level?: 'info' | 'warning' | 'critical'; title: string; message: string; key?: string };
 type Pi = { registerTool<Parameters>(tool: {
-  name: string; label: string; description: string; promptGuidelines: string[]; parameters: object;
+  name: string; label: string; description: string; promptSnippet?: string; promptGuidelines: string[]; parameters: object;
   execute(id: string, args: Parameters, signal?: AbortSignal): Promise<{ content: { type: 'text'; text: string }[]; details: undefined }>;
 }): void };
 
 export default function install(pi: Pi) {
   if (!process.env.WORKSPACE_NOTIFY_ENDPOINT || !process.env.WORKSPACE_NOTIFY_TOKEN) return;
+  pi.registerTool<{ kind: 'task' | 'terminal' | 'pi'; target: string }>({
+    name: 'workspace_link', label: 'Create a Workspace link',
+    description: 'Get a Markdown link for the user to open a Workspace task, a read-only preview of a local Herdr terminal you started, or a live Workspace Pi session. This tool does not open anything or send input.',
+    promptSnippet: 'Create a clickable link to a task, running child terminal or live Workspace Pi session.',
+    promptGuidelines: ['Use workspace_link when the user wants to open a Workspace task, inspect a running Herdr command you started, or jump to an existing Pi session. Include the returned Markdown link in your answer. Do not guess missing IDs or session references. Use workspace_delegate, not workspace_link, for an authorized request to another agent.'],
+    parameters: { type: 'object', additionalProperties: false, required: ['kind', 'target'], properties: {
+      kind: { type: 'string', enum: ['task', 'terminal', 'pi'] },
+      target: { type: 'string', minLength: 1, maxLength: 256, description: 'For task, the task ID; for terminal, a local Herdr child ID from hc run (e.g. t1xp); for pi, the full reference from Copy Pi Session Reference.' },
+    } },
+    async execute(_id, args, signal) {
+      const { link } = await requestWorkspaceHost({ workspaceLink: args }, 'link', signal);
+      if (!link) throw new Error('The Workspace did not return a link.');
+      return { content: [{ type: 'text', text: `[${link.label}](${link.href})` }], details: undefined };
+    },
+  });
   pi.registerTool<AlertParameters>({
     name: 'workspace_notify', label: 'Notify in The Workspace',
     description: 'Report an update or problem to the user in The Workspace without waiting for a reply. The alert links to this Pi terminal. Info appears only in the alert list; warning surfaces a visible alert; critical may also play a sound.',
