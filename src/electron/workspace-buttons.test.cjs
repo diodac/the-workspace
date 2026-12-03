@@ -7,7 +7,16 @@ const electron = require('electron');
 const { _electron } = require('playwright');
 
 const screenshots = process.env.WORKSPACE_TEST_ACTION_SCREENSHOTS;
-const markdown = '# Workspace action fixture\n\nCopy the *original* Markdown.';
+const markdown = `# Workspace action fixture
+
+Copy the *original* Markdown. Visit [**Portal**](https://example.com/docs?q=1&mode=full) with \`inline code\`.
+
+1. First item
+2. Second item
+
+| Service | Status |
+| --- | --- |
+| API | Ready |`;
 const taskId = 'action-fixture';
 const button = (within, name) => within.getByRole('button', { name, exact: true });
 const region = (within, name) => within.getByRole('region', { name, exact: true });
@@ -256,6 +265,48 @@ test('a general screen restores its history tab but waits for the same Pi conver
   const restored = await fixture.evaluate(state => state.lastHistoryRead);
   assert.equal(restored.sessionId, original.sessionId);
   assert.notEqual(restored.attachment, original.attachment);
+});
+
+test('Pi response copies the full response or selected text as rich HTML and plain text', { timeout: 20_000 }, async t => {
+  const { page } = await openFixture(t, ['pi-response']);
+  const article = page.getByRole('article', { name: 'Pi response', exact: true });
+  await article.waitFor();
+  await page.evaluate(() => {
+    // Capture both clipboard paths without replacing the host clipboard.
+    navigator.clipboard.write = async ([item]) => {
+      window.copiedResponse = Object.fromEntries(await Promise.all(item.types.map(async type => [type, await (await item.getType(type)).text()])));
+    };
+    document.addEventListener('copy', event => {
+      window.copiedSelection = Object.fromEntries([...event.clipboardData.types].map(type => [type, event.clipboardData.getData(type)]));
+      event.preventDefault();
+    });
+  });
+  const formatted = button(page, 'Copy formatted');
+  await expectAction(formatted, 'compact-outline', 'status');
+  await formatted.press('Enter');
+  await page.getByText('Formatted response copied.', { exact: true }).waitFor();
+  const full = await page.evaluate(() => window.copiedResponse);
+  assert.match(full['text/plain'], /Visit Portal with inline code/);
+  const html = full['text/html'];
+  assert.match(html, /<h1>Workspace action fixture<\/h1>/);
+  assert.match(html, /<em>original<\/em>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/docs\?q=1&amp;mode=full"><strong>Portal<\/strong><\/a>/);
+  assert.match(html, /<code>inline code<\/code>/);
+  assert.match(html, /<ol>\s*<li>First item<\/li>/);
+  assert.match(html, /<table>[\s\S]*<th>Service\s*<\/th>[\s\S]*<td>Ready<\/td>[\s\S]*<\/table>/);
+  assert.doesNotMatch(html, /<button|data-review|↕/);
+
+  await article.evaluate(element => {
+    element.focus();
+    const text = element.querySelector('a strong').firstChild;
+    window.getSelection().setBaseAndExtent(text, 1, text, 4);
+  });
+  await page.keyboard.press('ControlOrMeta+c');
+  await page.waitForFunction(() => window.copiedSelection);
+  assert.deepEqual(await page.evaluate(() => window.copiedSelection), {
+    'text/plain': 'ort',
+    'text/html': '<p><a href="https://example.com/docs?q=1&amp;mode=full"><strong>ort</strong></a></p>',
+  });
 });
 
 test('Workspace actions retain preview, keyboard and busy behavior', { timeout: 45_000 }, async t => {

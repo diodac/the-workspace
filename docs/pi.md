@@ -28,7 +28,9 @@ A task’s main Pi can exit normally after at least 15 minutes both idle and det
 
 ## Pi response previews
 
-In a Pi 1.6 terminal started by this build on macOS or Linux, click **Open in Workspace** beside an answer to open a read-only Markdown preview with tables and clickable web links. Copy selected text into a rich-text editor to keep its links, or use **Copy Markdown** to copy the original answer, including link destinations. This also works when you `/resume` a conversation that predates the preview extension. Pi extensions are installed in the app profile at stable paths so `/reload` keeps working after a rebuild. Existing Pi processes started without the extension must be relaunched; resuming does not require rewriting the conversation.
+In a Pi 1.6 terminal started by this build on macOS or Linux, click **Open in Workspace** beside an answer to open a read-only Markdown preview with tables and clickable web links. Use **Copy formatted** for the whole answer, or select a passage and press **⌘C** (macOS) or **Ctrl+C** (Linux). Paste into a rich-text editor to keep formatting and links. **Copy Markdown** copies the original Markdown instead.
+
+This also works when you `/resume` a conversation that predates the preview extension. Pi extensions are installed in the app profile at stable paths so `/reload` keeps working after a rebuild. Existing Pi processes started without the extension must be relaunched; resuming does not require rewriting the conversation.
 
 When a screen has exactly two zones side by side, opening a Pi answer or terminal image from the left selects its preview tab in the right zone without shifting keyboard focus to it. Outside that layout, a new preview opens beside the source. If the preview is already open, the app selects it where it is.
 

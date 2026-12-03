@@ -1,9 +1,10 @@
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentType, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { webUrl } from '../../shared/web-url';
 import { parseWorkspaceNavigationLink } from '../../shared/workspace-links';
 import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
+import { markdownClipboardHtml } from './markdown-clipboard';
 import { MermaidDiagram } from './mermaid-diagram';
 import { Button } from './shadcn/button';
 import { SortableMarkdownTable } from './sortable-markdown-table';
@@ -103,6 +104,31 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
     }
   }, codeBlockRenderers), [codeBlockRenderers, openWorkspaceLink]);
 
+  function copySelection(event: ClipboardEvent<HTMLElement>) {
+    const article = event.currentTarget;
+    const selection = article.ownerDocument.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount || event.defaultPrevented) return;
+    const range = selection.getRangeAt(0);
+    if (!article.contains(range.commonAncestorContainer)) return;
+    event.clipboardData.setData('text/html', markdownClipboardHtml(article, range));
+    event.clipboardData.setData('text/plain', selection.toString());
+    event.preventDefault();
+  }
+
+  async function copyFormatted() {
+    const article = host.current;
+    if (!article) return;
+    try {
+      const range = article.ownerDocument.createRange();
+      range.selectNodeContents(article);
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([markdownClipboardHtml(article, range)], { type: 'text/html' }),
+        'text/plain': new Blob([article.innerText], { type: 'text/plain' }),
+      })]);
+      setCopyStatus('Formatted response copied.');
+    } catch { setCopyStatus('Could not copy formatted response.'); }
+  }
+
   async function copySource() {
     try {
       await navigator.clipboard.writeText(text);
@@ -124,8 +150,9 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
   }, [activeBlock, components, text]);
   return <>
     {copyMarkdown && <div className={toolbarEnd
-      ? 'sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background px-2 py-1'
-      : 'flex items-center gap-2 px-5 pt-3'}>
+      ? 'sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-background px-2 py-1'
+      : 'flex flex-wrap items-center gap-2 px-5 pt-3'}>
+      <Button type="button" variant="compact-outline" size="status" title="Copy the full response with formatting and links" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" onClick={() => void copyFormatted()}>Copy formatted</Button>
       <Button type="button" variant="compact-outline" size="status" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" onClick={() => void copySource()}>Copy Markdown</Button>
       <span role="status" className="text-xs text-muted-foreground">{copyStatus}</span>
       {toolbarEnd}
@@ -133,6 +160,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
     {linkError && <p role="alert" className="px-5 pt-3 text-sm">{linkError}</p>}
     <article ref={host} aria-label={label} className={compact ? 'markdown-preview history-markdown' : 'markdown-preview p-5'}
       data-review-enabled={onReviewTarget ? '' : undefined} tabIndex={onReviewTarget ? 0 : undefined}
+      onCopy={copyMarkdown ? copySelection : undefined}
       onMouseUp={onReviewTarget && ((event) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('button'))) reviewSelection(event.currentTarget, onReviewTarget, event.target); })}
       onKeyUp={onReviewTarget && ((event) => { if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key)) reviewSelection(event.currentTarget, onReviewTarget); })}>
       <Markdown skipHtml remarkPlugins={[remarkGfm]} components={components}
