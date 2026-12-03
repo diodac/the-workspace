@@ -22,7 +22,7 @@ const button = (within, name) => within.getByRole('button', { name, exact: true 
 const region = (within, name) => within.getByRole('region', { name, exact: true });
 const focus = (target) => target.and(target.page().locator(':focus')).waitFor();
 
-async function openFixture(t, values = ['files', 'git', 'pi', 'pi-response', 'image-preview']) {
+async function openFixture(t, values = ['files', 'git', 'pi', 'pi-response', 'image-preview'], imageType = 'image/png') {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-actions-')));
   const root = path.join(scratch, 'workspace');
   const task = path.join(root, 'tasks', taskId);
@@ -92,7 +92,7 @@ async function openFixture(t, values = ['files', 'git', 'pi', 'pi-response', 'im
   }, { root, taskId });
   const card = page.getByRole('button', { name: /^Action fixture/ });
   await card.waitFor();
-  const modules = await page.evaluate(async ({ root, taskId, markdown, values }) => {
+  const modules = await page.evaluate(async ({ root, taskId, markdown, values, imageType }) => {
     const modules = values.map(value => ({ id: crypto.randomUUID(), value }));
     const key = `workspace-task-layout:v1:${JSON.stringify([root, taskId, false])}`;
     localStorage.setItem(key, JSON.stringify({ tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: modules[0].id } }));
@@ -105,7 +105,7 @@ async function openFixture(t, values = ['files', 'git', 'pi', 'pi-response', 'im
     context.fillStyle = '#ecfeff';
     context.font = 'bold 24px sans-serif';
     context.fillText('Image fixture', 74, 98);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve));
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, imageType));
     const image = { kind: 'image-preview', id: 'fixture-image', openedAt: 0, width: canvas.width, height: canvas.height, blob };
     const response = { kind: 'pi-response', href: 'workspace://pi/response/fixture/turn', markdown };
     await new Promise((resolve, reject) => {
@@ -121,7 +121,7 @@ async function openFixture(t, values = ['files', 'git', 'pi', 'pi-response', 'im
       };
     });
     return modules;
-  }, { root, taskId, markdown, values });
+  }, { root, taskId, markdown, values, imageType });
   await card.click();
   return { page, win, fixture, modules, root };
 }
@@ -308,6 +308,35 @@ test('Pi response copies the full response or selected text as rich HTML and pla
     'text/html': '<p><a href="https://example.com/docs?q=1&amp;mode=full"><strong>ort</strong></a></p>',
   });
 });
+
+for (const type of ['image/png', 'image/jpeg']) {
+  test(`Image preview copies ${type} at full size as PNG`, { timeout: 20_000 }, async t => {
+    const { page } = await openFixture(t, ['image-preview'], type);
+    const image = region(page, 'Image preview');
+    const preview = image.getByRole('img', { name: 'Terminal image' });
+    await preview.waitFor();
+    assert.equal(await preview.evaluate(async img => (await (await fetch(img.src)).blob()).type), type);
+    await button(image, 'Zoom in').click();
+    await image.getByText('1.25×', { exact: true }).waitFor();
+    await page.evaluate(() => {
+      navigator.clipboard.write = async ([item]) => {
+        const blob = await item.getType('image/png');
+        const bitmap = await createImageBitmap(blob);
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        window.copiedImage = { types: item.types, type: blob.type, width: bitmap.width, height: bitmap.height,
+          pixel: [...context.getImageData(4, 4, 1, 1).data] };
+        bitmap.close();
+      };
+    });
+    await button(image, 'Copy image').press('Enter');
+    await image.getByText('Image copied.', { exact: true }).waitFor();
+    const { pixel, ...copied } = await page.evaluate(() => window.copiedImage);
+    assert.deepEqual(copied, { types: ['image/png'], type: 'image/png', width: 300, height: 180 });
+    assert.ok(pixel.every((value, index) => Math.abs(value - [0x16, 0x4e, 0x63, 0xff][index]) <= 2), `Unexpected copied pixel: ${pixel}`);
+  });
+}
 
 test('Workspace actions retain preview, keyboard and busy behavior', { timeout: 45_000 }, async t => {
   const { page, win, fixture } = await openFixture(t);

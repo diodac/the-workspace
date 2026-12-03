@@ -56,7 +56,7 @@ Select text and choose **Source Pi** to quote it into the originating draft with
 
 Pi can display tool-result images directly in the terminal, including in fullscreen mode. Make sure **Show images** is enabled in Pi’s `/settings`. If Pi was already running before the update, it may need a new process; use **End session**, open a new Pi terminal, and `/resume` the conversation.
 
-Click an image to open **Image preview** beside the terminal. Use the zoom buttons or scroll over the preview to zoom, drag to pan, and choose **Fit image** to reset. Clicking another image reuses the same module. The preview stays open when you scroll away from the image in Pi and returns after an app restart, even if the original terminal is gone.
+Click an image to open **Image preview** beside the terminal. Use the zoom buttons or scroll over the preview to zoom, drag to pan, and choose **Fit image** to reset. Select **Copy image** to copy the full-size image to the clipboard as a PNG, regardless of zoom. Clicking another image reuses the same module. The preview stays open when you scroll away from the image in Pi and returns after an app restart, even if the original terminal is gone.
 
 The terminal uses the [Kitty graphics overlay](../src/client/vendor/webterm/README.md) from the legacy app. xterm and its fit addon are pinned to compatible versions because the overlay relies on xterm’s APC parser. The Electron smoke suite checks rendering, the preview controls, and reattachment to the same Pi process through Herdr. This does not change how images are pasted or how the Markdown preview renders them.
 

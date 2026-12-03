@@ -1,4 +1,4 @@
-import { Scan, ZoomIn, ZoomOut } from 'lucide-react';
+import { Copy, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from './shadcn/button';
 
@@ -9,6 +9,19 @@ const maxZoom = 16;
 const zoomStep = 1.25;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
+async function toPng(blob: Blob): Promise<Blob> {
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not decode image for copying.');
+    context.drawImage(bitmap, 0, 0);
+    return canvas.convertToBlob({ type: 'image/png' });
+  } finally {
+    bitmap.close();
+  }
+}
+
 export function ImageViewer({ image, label, alt, toolbarEnd }: {
   image: { width: number; height: number; blob: Blob }; label: string; alt: string; toolbarEnd?: ReactNode;
 }) {
@@ -18,7 +31,18 @@ export function ImageViewer({ image, label, alt, toolbarEnd }: {
   const [src, setSrc] = useState<string>();
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState(fitView);
+  const [copyStatus, setCopyStatus] = useState('');
   const fit = Math.min(size.width / image.width, size.height / image.height) || 1;
+
+  async function copyImage() {
+    setCopyStatus('');
+    try {
+      const { blob } = image;
+      // Pass conversion as a promise so the clipboard write starts on the user gesture.
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob.type === 'image/png' ? blob : toPng(blob) })]);
+      setCopyStatus('Image copied.');
+    } catch { setCopyStatus('Could not copy image.'); }
+  }
 
   useEffect(() => {
     const url = URL.createObjectURL(image.blob);
@@ -83,7 +107,7 @@ export function ImageViewer({ image, label, alt, toolbarEnd }: {
     { label: 'Zoom in', icon: ZoomIn, disabled: zoom >= maxZoom, run: () => zoomBy(zoomStep) },
   ];
   return <section aria-label={label} className="flex min-h-0 min-w-0 flex-1 flex-col">
-    <div role="group" aria-label="Image zoom controls" className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
+    <div role="group" aria-label="Image controls" className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1">
       {controls.map(({ label, icon: Icon, disabled, run }) => (
         <Button key={label} type="button" variant="compact-ghost" size="icon-xs" aria-label={label} title={label} disabled={!src || disabled}
           className="rounded-sm hover:text-accent-foreground disabled:pointer-events-auto" onClick={run}>
@@ -91,6 +115,10 @@ export function ImageViewer({ image, label, alt, toolbarEnd }: {
         </Button>
       ))}
       <span className="px-1 text-xs tabular-nums text-muted-foreground" title="Zoom relative to fit">{Number(zoom.toFixed(2))}×</span>
+      <Button type="button" variant="compact-outline" size="status" disabled={!src} onClick={() => void copyImage()}>
+        <Copy aria-hidden className="size-3.5" />Copy image
+      </Button>
+      <span role="status" title={copyStatus || undefined} className="truncate text-xs text-muted-foreground">{copyStatus}</span>
       {toolbarEnd}
     </div>
     <div ref={stage} role="group" aria-label="Pan and zoom image" tabIndex={0}
