@@ -696,6 +696,11 @@ app.whenReady().then(async () => {
     if (!link) throw new Error('Invalid Pi link.');
     return server.openPiLink(validateActiveRoot(event, root), link);
   });
+  server.onTaskPiStarted(event => {
+    if (activeRoot === event.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      window.webContents.send(channels.taskPiStarted, event);
+    }
+  });
   server.onInboxChanged(snapshot => {
     if (activeRoot === snapshot.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
       window.webContents.send(channels.inboxChanged, snapshot);

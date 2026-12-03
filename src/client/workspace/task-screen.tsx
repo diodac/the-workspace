@@ -1,5 +1,5 @@
 import { Globe, Moon } from 'lucide-react';
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { Button } from '../ui/shadcn/button';
 import { ReviewProvider, ReviewSurface } from '../ui/review';
@@ -26,7 +26,7 @@ import { useScreenPiFocus } from './use-screen-pi-focus';
 import { requestPiResponse } from './pi-response-preview';
 import { isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
 import { isMcpAppsModule, useMcpAppModules, useSubagentMcpApps } from './mcp-apps';
-import { isLeadPiModule, isParentModule, isPiModule, isSubagentModule, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
+import { addStartedPi, isLeadPiModule, isParentModule, isPiModule, isSubagentModule, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
 import type { TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
 import { childValue, discoverSubagentTabs, isParentOf, ParentAgentMenu, parentValue, SubagentMenu } from './subagent-tabs';
 
@@ -87,8 +87,8 @@ function ReviewableMarkdown({ label, source, text, copyMarkdown, toolbarEnd }: {
   </ReviewSurface>;
 }
 
-export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piScrollSensitivity, piNavigation }: {
-  root: string; task: TaskSummary; active: boolean; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
+export function TaskScreen({ root, task, active, visited, startedPi, agents, onCompletionsSeen, piScrollSensitivity, piNavigation }: {
+  root: string; task: TaskSummary; active: boolean; visited: boolean; startedPi?: string[]; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
 }) {
   const canRun = !task.archived && !task.error;
@@ -116,7 +116,14 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
     return () => { closed = true; unsubscribe(); };
   }, [root, task.id, active, canRun]);
   const layoutKey = taskLayoutKey(root, task.id, task.archived);
-  const [layout, setLayout] = useState(() => restoreTaskLayout(layoutKey, canRun, canRun && !piNavigation));
+  const [layout, setLayout] = useState(() => restoreTaskLayout(layoutKey, canRun, canRun && (!piNavigation || !!startedPi?.length), startedPi?.[0]));
+  const consumedStarts = useRef(0);
+  useLayoutEffect(() => {
+    if (!canRun || !startedPi || consumedStarts.current === startedPi.length) return;
+    const keys = startedPi.slice(consumedStarts.current);
+    consumedStarts.current = startedPi.length;
+    setLayout(current => addStartedPi(current, keys, !active));
+  }, [active, canRun, startedPi]);
   const { tree, maximizedZone, browserUrls, filePreviews } = layout;
   const moduleChoices = [
     ...(canRun ? [{ value: 'pi', label: 'Open Pi terminal' }, { value: 'shell', label: 'Open Shell' }] as const : []),
@@ -275,6 +282,8 @@ export function TaskScreen({ root, task, active, agents, onCompletionsSeen, piSc
       ? [{ key, title: agent.sleepingTitle ?? 'Pi conversation' }] : [];
   }) : undefined;
 
+  // Save background launches in the layout without attaching views before the first visit.
+  if (!visited) return null;
   return (
     <ReviewProvider recipients={recipients}><div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!!sleeping?.length && <div aria-label="Sleeping Pi sessions" role="group" className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1">

@@ -23,6 +23,8 @@ const piTaskLabel = 'workspace-app-pi-task';
 const generalTabLabel = 'workspace-app-general-tab';
 const moduleLabel = 'workspace-app-terminal-key';
 const sessionName = (key: string) => `ws-${key.slice(0, 29)}`;
+const headlessSize: TerminalSize = { cols: 100, rows: 30 };
+const headlessColors: TerminalColors = { foreground: '#fafafa', background: '#0a0a0a', cursor: '#fafafa' };
 
 type OpenSession = { address: string; notifyToken?: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number };
 
@@ -403,7 +405,9 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     return program === 'pi' ? openPiSession(terminal, piSession(terminal.labels[sessionLabel], terminalKey)) : { address: terminal.address };
   }
 
-  async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, colors: TerminalColors, terminalKey: string, sessionFile?: string): Promise<OpenSession> {
+  async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, colors: TerminalColors, terminalKey: string,
+    launch?: { sessionFile: string } | { prompt: string; checkScope(): void }): Promise<OpenSession> {
+    let sessionFile = launch && 'sessionFile' in launch ? launch.sessionFile : undefined;
     const cwd = context.kind === 'task' ? await taskDirectory(root, context.id) : await realpath(root);
     // Keep task session keys stable; workspace sessions have their own namespace.
     const contextKey = context.kind === 'task' ? context.id : { workspace: context.id };
@@ -450,7 +454,11 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       tabId: context.kind === 'workspace' ? context.id : undefined,
     });
     try {
-      const address = await peer.launch({ argv: sessionFile ? [...plan.argv, '--session', sessionFile] : plan.argv, cwd, size, colors, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
+      const startup = launch && 'prompt' in launch ? launch : undefined;
+      startup?.checkScope();
+      // A leading slash in the assignment must not become a Pi command.
+      const args = sessionFile ? ['--session', sessionFile] : startup ? ['--', `Task assignment:\n\n${startup.prompt}`] : [];
+      const address = await peer.launch({ argv: [...plan.argv, ...args], cwd, size, colors, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
       return { address, notifyToken: plan.labels[piNotifyLabel], piChannel: plan.piChannel, supportsBrowser: plan.labels[piBrowserLabel] === '1', session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 };
     } catch (error) {
       const live = await findLive(peer, cwd, key).catch(() => undefined);
@@ -496,7 +504,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const saved = [...scope.sleep?.records.values() ?? []].find(entry => entry.sessionId === record.sessionId && entry.taskId === record.taskId);
       if (saved) {
         const context: TerminalContext = { kind: 'task', id: saved.taskId };
-        const opened = await open(peer, root, context, 'pi', { cols: 100, rows: 30 }, { foreground: '#fafafa', background: '#0a0a0a', cursor: '#fafafa' }, saved.terminalKey, record.sessionFile);
+        const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, saved.terminalKey, { sessionFile: record.sessionFile });
         if (!opened.session) throw new Error('Could not resume the Pi conversation.');
         observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank);
         return { context, address: opened.address, coreId: peer.coreId, session: opened.session };
@@ -513,7 +521,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       finally { await file.close(); }
       if (observation !== scope) throw new Error('The active workspace changed.');
       const context: TerminalContext = record.taskId ? { kind: 'task', id: record.taskId } : { kind: 'workspace', id: record.tabId ?? randomUUID() };
-      const opened = await open(peer, root, context, 'pi', { cols: 100, rows: 30 }, { foreground: '#fafafa', background: '#0a0a0a', cursor: '#fafafa' }, randomUUID(), record.sessionFile);
+      const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, randomUUID(), { sessionFile: record.sessionFile });
       if (!opened.session) throw new Error('Could not resume the Pi conversation.');
       observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank);
       return { context, address: opened.address, coreId: peer.coreId, session: opened.session };
@@ -611,6 +619,24 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       if (known) return known;
       await restoreActivity(scope);
       return observedPiSource(scope, ref);
+    },
+    startTaskPi(root: string, taskId: string, prompt: string, signal: AbortSignal) {
+      const context: TerminalContext = { kind: 'task', id: taskId };
+      const scope = observation;
+      function checkScope() {
+        signal.throwIfAborted();
+        if (!scope || scope.root !== root || observation !== scope) throw new Error('The active workspace changed.');
+      }
+      return withContext(root, context, async () => {
+        checkScope();
+        const peer = await provider.connect();
+        try {
+          const terminalKey = randomUUID();
+          const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, terminalKey, { prompt, checkScope });
+          if (scope && opened.session) observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank);
+          return { terminalKey, address: opened.address, coreId: peer.coreId };
+        } finally { peer.close(); }
+      });
     },
     async resolveLivePi(root: string, ref: TerminalLinkRef): Promise<AlertSource> {
       const scope = observation;

@@ -19,6 +19,11 @@ const api: DesktopApi = {
   moveInboxToEnd: (root, ref) => ipcRenderer.invoke(channels.inboxMoveToEnd, root, ref),
   openInboxItem: (root, ref) => ipcRenderer.invoke(channels.inboxOpen, root, ref),
   openPiLink: (root, href) => ipcRenderer.invoke(channels.openPiLink, root, href),
+  onTaskPiStarted: listener => {
+    const started = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
+    ipcRenderer.on(channels.taskPiStarted, started);
+    return () => { ipcRenderer.removeListener(channels.taskPiStarted, started); };
+  },
   onInboxChanged: listener => {
     const changed = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
     ipcRenderer.on(channels.inboxChanged, changed);

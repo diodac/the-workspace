@@ -62,6 +62,12 @@ The terminal uses the [Kitty graphics overlay](../src/client/vendor/webterm/READ
 
 Programs that request the Kitty keyboard protocol get distinct key sequences for shortcuts such as **Shift+Enter**. In Pi, **Shift+Enter** adds a line without sending the message. Programs that do not request the protocol keep the standard xterm keyboard behavior.
 
+## Start Pi in another task
+
+From a lead Pi, including one in a general tab, ask: “Start a new Pi in `my-task` and have it review the brief.” `workspace_start_task` starts an independent Pi in the active task’s directory and sends your assignment as its first prompt. The task tab opens in the background. Use the returned link to jump directly to the new session.
+
+Creating a task does not start Pi on its own. The tool requires an explicit request to start a new session and does not send anything to an existing conversation. The new session does not forward results to the caller; follow its conversation in the task or in the Inbox. Use `workspace_delegate` from a task terminal when you need a child that reports back automatically. After updating The Workspace, run `/reload` in the calling Pi to load the new tool.
+
 ## Delegate a task to Pi
 
 In a task's Pi terminal, ask Pi to delegate a specific task, for example: “Delegate a read-only review of this diff to a separate Pi, then check its findings.” `workspace_delegate` uses `spawn` to start a subagent, `continue` to send another assignment to it, and `peer` to ask an independent Pi. The app loads the tool in its lead Pi terminals, not in subagents or your global Pi setup. Spawning a subagent requires a task terminal.

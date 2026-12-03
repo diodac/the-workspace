@@ -549,7 +549,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'deleteInboxItem', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'deleteInboxItem', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
     await assert.rejects(page.evaluate(() => window.workspace.previewPiResponse('ignored', 'file:///etc/hosts')), /Invalid Pi response link/);
 
@@ -1629,14 +1629,16 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
   }
 });
 
-async function withWorkspaceLinkFixture(run) {
+async function withWorkspaceLinkFixture(run, { general = false } = {}) {
   const scratch = await realpath(await mkdtemp('/tmp/ws-terminal-link-'));
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
   const wrapper = path.join(scratch, 'pi-fixture');
   const fixture = path.join(scratch, 'fixture.ts');
   const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
-  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET']) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('WORKSPACE_DELEGATION_') || ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET'].includes(key)) delete env[key];
+  }
   for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
   const get = (...args) => exec(hcBinary, args, { env, timeout: 8000 }).then(({ stdout }) => JSON.parse(stdout));
   const launch = () => launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
@@ -1661,11 +1663,14 @@ async function withWorkspaceLinkFixture(run) {
             const prompt = typeof user === 'string' ? user : user?.map(block => block.text ?? '').join('') ?? '';
             const unsafe = prompt.match(/raw (workspace:\\/\\/terminal\\/[a-f0-9]+\\/t[a-z0-9]+)/)?.[1];
             const [, kind, target] = /^link (task|terminal|pi) (.+)$/.exec(prompt.trim()) ?? [];
+            const start = /^start (\\S+) ([\\s\\S]+)$/.exec(prompt.trim());
             const latest = messages.at(-1);
             const label = prompt.match(/case (\\w+)/)?.[1];
+            const assignment = 'Task assignment:\\n\\n';
             const text = unsafe ? '[Inspect ' + label + '](' + unsafe + ')' : latest.role === 'toolResult'
-              ? latest.content[0].text : undefined;
-            const block = text === undefined ? { type: 'toolCall', id: 'link-fixture-' + turn, name: 'workspace_link', arguments: { kind, target } }
+              ? latest.content[0].text : prompt.startsWith(assignment) ? 'Received: ' + prompt.slice(assignment.length) : undefined;
+            const block = text === undefined ? { type: 'toolCall', id: 'link-fixture-' + turn,
+              name: start ? 'workspace_start_task' : 'workspace_link', arguments: start ? { taskId: start[1], prompt: start[2] } : { kind, target } }
               : { type: 'text', text };
             const stopReason = text === undefined ? 'toolUse' : 'stop';
             const message = { role: 'assistant', content: [block], stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
@@ -1695,8 +1700,12 @@ async function withWorkspaceLinkFixture(run) {
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6000);
     await openWorkspaceFromMenu(desktop);
-    await page.getByRole('button', { name: /^First task/ }).click();
-    const pi = page.getByRole('tabpanel', { name: 'first', exact: true });
+    if (general) {
+      await page.getByRole('button', { name: 'New general tab' }).click();
+      await page.getByRole('textbox', { name: 'Tab name' }).fill('Hub');
+      await page.getByRole('button', { name: 'Create tab', exact: true }).click();
+    } else await page.getByRole('button', { name: /^First task/ }).click();
+    const pi = page.getByRole('tabpanel', { name: general ? 'Pi' : 'first', exact: true });
     await pi.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
     let turn = 0;
     const ask = async (text) => {
@@ -1709,7 +1718,12 @@ async function withWorkspaceLinkFixture(run) {
       await page.mouse.move(0, 0);
       await clickTerminalLink(page, pi, label);
     }
-    await run({ root, env, core, desktop, page, pi, get, ask, clickLink });
+    async function restart() {
+      await desktop.close();
+      desktop = await launch();
+      return desktop.firstWindow();
+    }
+    await run({ root, env, core, desktop, page, pi, get, ask, clickLink, restart });
   } finally {
     await desktop?.close();
     try { if (started) await get('server', 'stop', '--json'); }
@@ -1803,6 +1817,44 @@ test('workspace_link opens tasks and selects or reattaches the exact live Pi in 
     assert.equal(await first.getAttribute('aria-selected'), 'true');
     assert.equal((await get('ls', '--json')).terminals.filter(({ state }) => state === 'live').length, 1);
   }));
+
+test('a general Pi starts independent task Pi sessions in the background with their first prompts', { timeout: 45_000, skip: !hcBinary || !piBinary },
+  () => withWorkspaceLinkFixture(async ({ root, page, pi, get, ask, restart }) => {
+    const second = view => view.getByRole('tablist', { name: 'Workspace screens' }).getByRole('tab', { name: /^Second task/ });
+    const live = async () => (await get('ls', '--json')).terminals.filter(term => term.state === 'live');
+    const [{ address: hub }] = await live();
+    await ask('start retired --fixture retired');
+    await pi.locator('.xterm-rows').getByText(/This task cannot use a live terminal/).first().waitFor();
+    await ask('start ../second --fixture bad task ID');
+    await pi.locator('.xterm-rows').getByText(/Provide an exact task ID/).first().waitFor();
+    assert.deepEqual((await live()).map(({ address }) => address), [hub]);
+
+    await ask('start second --fixture first assignment');
+    await second(page).waitFor();
+    await ask('start second /fixture second assignment');
+    await pi.locator('.xterm-rows').getByText(/Open Pi for second/).last().waitFor();
+    assert.equal(await second(page).getAttribute('aria-selected'), 'false');
+    assert.equal(await pi.locator('[data-terminal-input]').evaluate(input => input === document.activeElement), true);
+    const launched = await Promise.all((await live()).filter(term => term.address !== hub).map(term => get('get', term.address, '--json')));
+    assert.equal(launched.length, 2);
+    for (const term of launched) {
+      assert.equal(term.cwd, path.join(root, 'tasks/second'));
+      assert.equal(term.parent ?? null, null);
+      assert.ok(term.labels['workspace-app-pi-task']);
+    }
+    await page.waitForFunction(keys => Object.entries(localStorage)
+      .some(([key, value]) => key.startsWith('workspace-task-layout:') && keys.every(id => value.includes(id))),
+    launched.map(term => term.labels['workspace-app-terminal-key']));
+    assert.equal(await page.getByRole('tab', { name: 'second', exact: true }).count(), 0, 'No terminal view is attached before the task is visited');
+
+    const restored = await restart();
+    await second(restored).click();
+    const view = restored.getByRole('tabpanel', { name: 'second', exact: true }).filter({ visible: true });
+    await view.locator('.xterm-rows').getByText('Received: /fixture second assignment', { exact: true }).waitFor();
+    await restored.getByRole('tab', { name: 'second', exact: true }).first().click();
+    await view.locator('.xterm-rows').getByText('Received: --fixture first assignment', { exact: true }).waitFor();
+    assert.deepEqual((await live()).map(term => term.address).sort(), [hub, ...launched.map(term => term.address)].sort());
+  }, { general: true }));
 
 test('named general tabs reconnect to the original terminal after a profile move', { timeout: 35_000, skip: !hcBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-general-'));

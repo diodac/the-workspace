@@ -24,6 +24,20 @@ export default function install(pi: Pi) {
       return { content: [{ type: 'text', text: `[${link.label}](${link.href})` }], details: undefined };
     },
   });
+  if (!process.env.WORKSPACE_DELEGATION_ID) pi.registerTool<{ taskId: string; prompt: string }>({
+    name: 'workspace_start_task', label: 'Start Pi in a Workspace task',
+    description: 'Open an existing active task in the background and start a fresh, independent Workspace Pi there with a first prompt. Does not use any existing conversation or forward the result to this session.',
+    promptGuidelines: ['Use workspace_start_task only when the user explicitly asks to start work in a separate Pi session, including after creating a task. Use its exact Workspace task ID and pass a self-contained assignment with the user’s constraints. Creating a task alone is not authorization to start Pi. Do not retry an unconfirmed start. Report the returned link.'],
+    parameters: { type: 'object', additionalProperties: false, required: ['taskId', 'prompt'], properties: {
+      taskId: { type: 'string', minLength: 1, maxLength: 256, description: 'Exact Workspace task ID, not a path or a Jira key.' },
+      prompt: { type: 'string', minLength: 1, maxLength: 4000, description: 'First prompt for the new Pi, including the scope and constraints authorized by the user. Do not include secrets.' },
+    } },
+    async execute(_id, args, signal) {
+      const { link } = await requestWorkspaceHost({ startTaskPi: args }, 'task Pi start', signal, 35_000);
+      if (!link) throw new Error('The Workspace did not return the Pi link. Check the task before retrying.');
+      return { content: [{ type: 'text', text: `Started a new independent Pi. [${link.label}](${link.href})` }], details: undefined };
+    },
+  });
   pi.registerTool<AlertParameters>({
     name: 'workspace_notify', label: 'Notify in The Workspace',
     description: 'Report an update or problem to the user in The Workspace without waiting for a reply. The alert links to this Pi terminal. Info appears only in the alert list; warning surfaces a visible alert; critical may also play a sound.',

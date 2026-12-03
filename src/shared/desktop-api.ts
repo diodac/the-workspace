@@ -17,6 +17,7 @@ export type TaskSummary = { jiraLinks?: JiraLink[]; id: string; title: string; a
 export type TaskDetail = TaskSummary & { markdown: string };
 export type WorkspaceCatalog = { root: string; tasks: TaskSummary[] };
 export type TasksChanged = { root: string; taskIds: string[] };
+export type TaskPiStarted = { root: string; taskId: string; terminalKey: string };
 export type OpenedWorkspace = WorkspaceCatalog & OpenTabsState & { tabsWarning?: string };
 export type JiraSyncUpdate = { root: string } & (
   { kind: 'tags'; id: string; tags: string[] } | { kind: 'status'; status: JiraSyncStatus }
@@ -115,6 +116,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   moveInboxToEnd(root: string, ref: InboxRef): Promise<void>;
   openInboxItem(root: string, ref: InboxRef): Promise<InboxDestination>;
   openPiLink(root: string, href: string): Promise<{ source: import('./pi-alerts').AlertSource; key: string }>;
+  onTaskPiStarted(listener: (event: TaskPiStarted) => void): () => void;
   getPiAlerts(root: string): Promise<PiAlertsSnapshot>;
   onPiAlertsChanged(listener: (update: PiAlertsUpdate) => void): () => void;
   markPiAlertsRead(root: string): Promise<void>;
@@ -184,6 +186,7 @@ export const channels = {
   inboxMoveToEnd: 'inbox:move-to-end',
   inboxOpen: 'inbox:open',
   openPiLink: 'pi:open-link',
+  taskPiStarted: 'pi:task-started',
   piAlerts: 'pi:alerts',
   piAlertsChanged: 'pi:alerts-changed',
   piAlertsRead: 'pi:alerts-read',

@@ -1,7 +1,7 @@
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
 import { browserUrl, isManualBrowserId } from '../../shared/browser';
 import { isTerminalLink, type TerminalLink } from '../../shared/workspace-links';
-import { createZone, findZone, type ZoneTree } from '../layout/zone-tree';
+import { addModule, createZone, findZone, type ZoneTree } from '../layout/zone-tree';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { isMcpAppsModule, type McpAppsModule } from './mcp-apps';
@@ -37,7 +37,7 @@ export function taskLayoutKey(root: string, taskId: string, archived: boolean) {
   return `workspace-task-layout:v1:${JSON.stringify([root, taskId, archived])}`;
 }
 
-export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = canRun): TaskLayout {
+export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = canRun, firstPiKey?: string): TaskLayout {
   try {
     const value = localStorage.getItem(key);
     if (value && value.length <= 256 * 1024) {
@@ -49,7 +49,20 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
         seenSubagents: Array.isArray(seenSubagents) ? seenSubagents.filter(isTerminalKey) : [] };
     }
   } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
-  return { seenSubagents: [], browserUrls: {}, filePreviews: {}, tree: createZone(crypto.randomUUID(), { id: crypto.randomUUID(), value: startWithPi ? 'pi' : 'briefing' }) };
+  return { seenSubagents: [], browserUrls: {}, filePreviews: {}, tree: createZone(crypto.randomUUID(),
+    { id: (startWithPi ? firstPiKey : undefined) ?? crypto.randomUUID(), value: startWithPi ? 'pi' : 'briefing' }) };
+}
+
+export function addStartedPi(layout: TaskLayout, keys: string[], select: boolean): TaskLayout {
+  const zone = findZone(layout.tree, entry => entry.id === layout.maximizedZone) ?? findZone(layout.tree, () => true);
+  if (!zone) return layout;
+  let { tree } = layout;
+  for (const id of keys) {
+    if (!findZone(tree, entry => entry.modules.some(module => module.id === id))) {
+      tree = addModule(tree, zone.id, { id, value: 'pi' }, select);
+    }
+  }
+  return tree === layout.tree ? layout : { ...layout, tree };
 }
 
 export function saveTaskLayout(key: string, layout: TaskLayout) {

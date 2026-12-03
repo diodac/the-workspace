@@ -13,6 +13,7 @@ export async function startNotifyEndpoint(locator: string, handlers: {
   reportAlert(token: string, input: AlertInput): Promise<void>;
   addInboxCase(token: string, input: unknown): Promise<void>;
   buildWorkspaceLink(token: string, input: unknown): Promise<WorkspaceLinkResult>;
+  startTaskPi(token: string, input: unknown, signal: AbortSignal): Promise<WorkspaceLinkResult>;
   isPiAttended(token: string): boolean;
 }) {
   const directory = await mkdtemp('/tmp/workspace-notify-');
@@ -29,18 +30,24 @@ export async function startNotifyEndpoint(locator: string, handlers: {
     socket.setEncoding('utf8');
     socket.on('data', function read(chunk: string) {
       input += chunk;
-      if (Buffer.byteLength(input) > 16 * 1024) { socket.destroy(); return; }
+      if (Buffer.byteLength(input) > 32 * 1024) { socket.destroy(); return; }
       if (!input.includes('\n')) return;
       socket.off('data', read);
-      void handle(input).then(result => socket.end(JSON.stringify({ ok: true, ...result })),  (error: unknown) => {
+      void handle(input, socket).then(result => socket.end(JSON.stringify({ ok: true, ...result })),  (error: unknown) => {
         socket.end(JSON.stringify({ error: error instanceof Error ? error.message : 'Could not complete the Workspace request.' }));
       });
     });
   });
-  async function handle(input: string) {
+  async function handle(input: string, socket: Socket) {
     const request = JSON.parse(input);
     if (!isTerminalKey(request?.token)) throw new Error('The source is not a Workspace Pi terminal.');
     if (request.attention === true) return { attended: handlers.isPiAttended(request.token) };
+    if (Object.hasOwn(request, 'startTaskPi')) {
+      socket.setTimeout(30_000);
+      const cancellation = new AbortController();
+      socket.once('close', () => cancellation.abort());
+      return { link: await handlers.startTaskPi(request.token, request.startTaskPi, cancellation.signal) };
+    }
     if (Object.hasOwn(request, 'workspaceLink')) return { link: await handlers.buildWorkspaceLink(request.token, request.workspaceLink) };
     // Already-running Pi sessions keep their old tools until /reload.
     if (Object.hasOwn(request, 'terminalLink')) {

@@ -40,6 +40,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     return key && opened.some((tab) => screenTabKey(tab) === key) ? key : dashboardId;
   });
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([selected]));
+  const [startedPi, setStartedPi] = useState<ReadonlyMap<string, string[]>>(() => new Map());
   const screens = [dashboardTab, ...opened].map((tab) => ({ tab, key: tab.kind === 'dashboard' ? tab.id : screenTabKey(tab) }));
   const selectedKey = selected === dashboardId ? null : selected;
   const lastWrite = useRef({ opened, selectedKey });
@@ -71,15 +72,21 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     setVisited((current) => current.has(tab) ? current : new Set([...current, tab]));
   }, []);
 
-  const openTab = useCallback((tab: OpenTab) => {
+  const openTab = useCallback((tab: OpenTab, background = false) => {
     const key = screenTabKey(tab);
     setOpened((current) => current.some((entry) => screenTabKey(entry) === key) ? current : [...current, tab]);
-    selectTab(key);
+    if (!background) selectTab(key);
   }, [selectTab]);
 
   function openTask(id: string) { openTab({ kind: 'task', id }); }
 
   const root = catalog?.root;
+  useLayoutEffect(() => window.workspace.onTaskPiStarted(({ root: eventRoot, taskId, terminalKey }) => {
+    if (eventRoot !== root) return;
+    openTab({ kind: 'task', id: taskId }, true);
+    setStartedPi(current => new Map(current).set(taskId, [...(current.get(taskId) ?? []), terminalKey]));
+    if (!currentTasks.current.has(taskId)) void refreshCatalog().catch(() => {});
+  }), [openTab, refreshCatalog, root]);
   const activeTask = opened.find(tab => tab.kind === 'task' && screenTabKey(tab) === selected);
   const inboxState = useInboxSnapshot(root);
   const inboxSidebar = useInboxSidebar(root, inboxState.snapshot);
@@ -173,6 +180,11 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     if (!tab) return;
     if (piFor(tab.kind === 'general' ? 'workspace' : 'task', tab.id)) setPiDestination(undefined);
     if (tab.kind === 'general' && catalog?.root) forgetGeneralLayout(catalog.root, tab.id);
+    if (tab.kind === 'task' && startedPi.has(tab.id)) setStartedPi(current => {
+      const next = new Map(current);
+      next.delete(tab.id);
+      return next;
+    });
     if (selected === key) selectTab(dashboardId);
     setOpened((current) => current.filter((tab) => screenTabKey(tab) !== key));
     setVisited((current) => new Set([...current].filter((tab) => tab !== key)));
@@ -210,6 +222,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
         {screens.map(({ tab, key }) => {
           const active = selected === key;
           const task = tab.kind === 'task' ? tasks.get(tab.id) : undefined;
+          const launches = tab.kind === 'task' ? startedPi.get(tab.id) : undefined;
           return <TabsContent unstyled key={key} value={key} forceMount className="flex min-h-0 flex-1 flex-col gap-2 p-2 data-[state=inactive]:hidden">
             {tab.kind === 'dashboard' ? <>
               {settings.fileError && <p role="status" className="px-2 text-xs text-muted-foreground">Could not load workspace settings: {settings.fileError}</p>}
@@ -231,8 +244,8 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
                 }} />
                 <JiraToolbar links={task.jiraLinks ?? []} />
               </div>}
-              {visited.has(key) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
-                agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
+              {(visited.has(key) || launches) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
+                visited={visited.has(key)} startedPi={launches} agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
                 : tab.kind === 'general' ? <GeneralScreen root={catalog.root} id={tab.id} active={active} piNavigation={piFor('workspace', tab.id)}
                   agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
                   : <p role="status" className="p-4 text-sm text-muted-foreground">This task no longer exists in the workspace.</p>)}

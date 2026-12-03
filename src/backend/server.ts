@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiTarget, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
+import type { BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiTarget, TaskPiStarted, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
 import { isTaskId, livePiLink, taskLink, type PiNavigationLink, type PiResponseRef, type WorkspaceLinkResult } from '../shared/workspace-links';
 import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status';
 import { createRepositorySync } from './repository-sync';
@@ -76,7 +76,7 @@ type Commands = {
 export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider; isWindowAttentive?: () => boolean } = {}) {
   type CompletedTurn = { root: string; taskId: string; subagentName?: string };
   type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
-  const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'jira.updated': JiraSyncUpdate }>();
+  const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'agent.task-pi-started': TaskPiStarted; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'jira.updated': JiraSyncUpdate }>();
   let sync: ReturnType<typeof createRepositorySync> | undefined;
   const inboxStorage = inboxFile(options.profile);
   const inboxDirectory = options.profile && hasPiFeature(options.piExtensions, 'preview')
@@ -237,6 +237,20 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     return result;
   }
 
+  async function startTaskPi(token: string, input: unknown, signal: AbortSignal): Promise<WorkspaceLinkResult> {
+    const { taskId, prompt } = (input as { taskId?: unknown; prompt?: unknown } | null) ?? {};
+    if (typeof taskId !== 'string' || taskId.length > 256 || !isTaskId(taskId) || typeof prompt !== 'string' || prompt.length > 4000 || !prompt.trim()
+      || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(prompt)) {
+      throw new Error('Provide an exact task ID and a non-empty first prompt of at most 4000 characters.');
+    }
+    const { scope, source } = await identifyPiCaller(token);
+    if (source.session.kind !== 'pi-session') throw new Error('Only a lead Workspace Pi can start a task session.');
+    if (active !== scope) throw new Error('The active workspace changed.');
+    const { terminalKey, ...ref } = await terminal.startTaskPi(scope.root, taskId, prompt, signal);
+    if (active === scope) void bus.publish('agent.task-pi-started', { root: scope.root, taskId, terminalKey }).catch(console.error);
+    return { href: livePiLink(ref), label: `Open Pi for ${taskId}` };
+  }
+
   async function addInboxCase(token: string, input: unknown) {
     const { scope, source } = await identifyPiCaller(token);
     const fields = readAgentInboxFields(input);
@@ -307,7 +321,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     },
     deactivateWorkspace,
     startNotifyEndpoint: async () => notify ? startNotifyEndpoint(notify, {
-      reportAlert, addInboxCase, buildWorkspaceLink,
+      reportAlert, addInboxCase, buildWorkspaceLink, startTaskPi,
       isPiAttended: token => !!active && !!options.isWindowAttentive?.() && terminal.isPiAttended(active.root, token),
     }) : undefined,
     getInbox: (root: string) => bus.execute('inbox.get', root),
@@ -322,6 +336,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     moveInboxToEnd: (root: string, input: unknown) => bus.execute('inbox.move-to-end', { root, input }),
     openInboxItem: (root: string, input: unknown) => bus.execute('inbox.open', { root, input }),
     openPiLink: (root: string, link: PiNavigationLink) => bus.execute('pi.open-link', { root, link }),
+    onTaskPiStarted: (listener: (event: TaskPiStarted) => void) => bus.subscribe('agent.task-pi-started', listener),
     onInboxChanged: (listener: (snapshot: InboxSnapshot) => void) => bus.subscribe('inbox.changed', listener),
     getPiAlerts: (root: string) => active?.root === root ? active.alerts.snapshot() : { root, revision: 0, alerts: [] },
     onPiAlertsChanged: (listener: (change: AlertsChanged) => void) => bus.subscribe('agent.alerts-changed', listener),
