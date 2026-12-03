@@ -61,8 +61,8 @@ export async function readPiLaunchProfile(directory: string): Promise<PiLaunchPr
   }
 }
 
-export async function preparePiIntegration(profile: PiLaunchProfile | undefined, { role, task, notifyEndpoint }: {
-  role: 'lead' | 'subagent'; task: boolean; notifyEndpoint?: string;
+export async function preparePiIntegration(profile: PiLaunchProfile | undefined, { role, task, notifyEndpoint, settingsFile }: {
+  role: 'lead' | 'subagent'; task: boolean; notifyEndpoint?: string; settingsFile?: string;
 }): Promise<PiIntegrationPlan> {
   const selected = profile?.extensions.filter(({ taskOnly, leadOnly }) => (!taskOnly || task) && (!leadOnly || role === 'lead')) ?? [];
   const needsChannel = selected.some(({ feature }) => feature === 'preview' || feature === 'browser' || (feature === 'delegation' && role === 'lead'));
@@ -79,6 +79,7 @@ export async function preparePiIntegration(profile: PiLaunchProfile | undefined,
     env: {
       PI_IMAGE_PROTOCOL: 'kitty',
       ...(piChannel && { WORKSPACE_PI_PREVIEW_SOCKET: piChannel, PI_HYPERLINKS: '1' }),
+      ...(piChannel && settingsFile && { WORKSPACE_SETTINGS_FILE: settingsFile }),
       ...(notifyEndpoint && notifyToken && { WORKSPACE_NOTIFY_ENDPOINT: notifyEndpoint, WORKSPACE_NOTIFY_TOKEN: notifyToken }),
     },
     labels: {

@@ -2596,9 +2596,17 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
       await page.keyboard.insertText(`/fixture-chart ${label}`);
       await page.keyboard.press('Enter');
     }
+    const module = right.getByRole('region', { name: 'MCP Apps', exact: true });
+    const settingsFile = path.join(root, '.the-workspace/settings.json');
+    const settings = await readFile(settingsFile, 'utf8');
+    await writeFile(settingsFile, JSON.stringify({ ...JSON.parse(settings), mcp: { ignoredApps: ['charts/chart'] } }));
+    await chart('Filtered');
+    const rows = zones.first().locator('.xterm-rows');
+    await rows.getByText('["Result Filtered"]', { exact: false }).waitFor();
+    assert.equal(await module.count(), 0, 'An ignored chart returns its result without adding an MCP Apps module');
+    await writeFile(settingsFile, settings);
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
     await chart('Alpha');
-    const module = right.getByRole('region', { name: 'MCP Apps', exact: true });
     try { await module.waitFor(); } catch (error) {
       throw new Error(`MCP App did not open. Pi terminal:\n${await zones.first().locator('.xterm-rows').innerText()}`, { cause: error });
     }

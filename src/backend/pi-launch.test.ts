@@ -41,15 +41,17 @@ test('a lead and its subagent get distinct private channels and alert identities
     { file: 'alerts.ts', feature: 'notify' },
   ] } as const;
   const notifyEndpoint = '/fixture/notify.json';
-  const lead = await preparePiIntegration(profile, { role: 'lead', task: true, notifyEndpoint });
+  const settingsFile = '/fixture/.the-workspace/settings.json';
+  const lead = await preparePiIntegration(profile, { role: 'lead', task: true, notifyEndpoint, settingsFile });
   try {
-    const worker = await preparePiIntegration(profile, { role: 'subagent', task: true, notifyEndpoint });
+    const worker = await preparePiIntegration(profile, { role: 'subagent', task: true, notifyEndpoint, settingsFile });
     try {
       assert.deepEqual(worker.args, lead.args);
       assert.notEqual(lead.piChannel, worker.piChannel);
       assert.notEqual(lead.labels[piNotifyLabel], worker.labels[piNotifyLabel]);
       for (const plan of [lead, worker]) {
         assert.equal(plan.env.WORKSPACE_PI_PREVIEW_SOCKET, plan.piChannel);
+        assert.equal(plan.env.WORKSPACE_SETTINGS_FILE, settingsFile);
         assert.equal(piChannelFromLabels(plan.labels), plan.piChannel);
         assert.equal((await stat(dirname(plan.piChannel!))).mode & 0o777, 0o700);
         assert.equal(plan.labels[piBrowserLabel], '1');

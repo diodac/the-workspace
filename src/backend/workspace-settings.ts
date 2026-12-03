@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { tagSettingsFromWorkspace } from '../shared/tag-colors';
 import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, defaultWorkspaceSettings, type WorkspaceSettings } from '../shared/workspace-settings';
 import { parseAgentDelegationPresets } from './terminal/agent-delegation-presets';
+import { parseIgnoredMcpApps } from './terminal/pi-mcp-settings';
 
 export const workspaceSettingsPath = (root: string) => join(root, '.the-workspace', 'settings.json');
 
@@ -39,11 +40,13 @@ export async function readWorkspaceSettings(root: string): Promise<WorkspaceSett
     }
   }
 
+  const errors: string[] = [];
+  try { parseIgnoredMcpApps(settings.mcp); }
+  catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   const app: unknown = settings.app === undefined ? {} : settings.app;
   if (app === null || typeof app !== 'object' || Array.isArray(app)) {
-    return { ...result, appErrors: ['The app settings must be an object.'] };
+    return { ...result, appErrors: [...errors, 'The app settings must be an object.'] };
   }
-  const errors: string[] = [];
   result.piScrollSensitivity = readNumber(app as Record<string, unknown>, 'piScrollSensitivity', defaultPiScrollSensitivity, 0.25, 20, errors);
   result.markdownTextWidthCh = readNumber(app as Record<string, unknown>, 'markdownTextWidthCh', defaultMarkdownTextWidthCh, 20, 300, errors);
   try { parseAgentDelegationPresets((app as Record<string, unknown>).agentDelegationPresets); }

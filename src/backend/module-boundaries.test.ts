@@ -45,7 +45,7 @@ const hostExceptions = new Set([
   'electron/app-restart.ts -> backend/terminal/pi-app-restart', // Protocol shared with the installed Pi extension.
   'electron/pi-extensions.ts -> backend/terminal/pi-launch', // Protocol shared with installed Pi extensions.
   'electron/pi-extensions.ts -> backend/terminal/agent-delegation-presets.ts?asset', // Settings reader shipped with the Pi delegation extension.
-  ...['pi-question-status', 'pi-app-restart', 'pi-response-preview', 'pi-delegation', 'pi-browser', 'pi-notify', 'pi-launch', 'pi-inbox-state', 'pi-host-request'].map((file) => `electron/pi-extensions.ts -> backend/terminal/${file}.ts?asset`),
+  ...['pi-question-status', 'pi-app-restart', 'pi-response-preview', 'pi-delegation', 'pi-browser', 'pi-notify', 'pi-launch', 'pi-inbox-state', 'pi-host-request', 'pi-mcp-settings'].map((file) => `electron/pi-extensions.ts -> backend/terminal/${file}.ts?asset`),
 ]);
 
 function problem(file: string, specifier: string): string | undefined {

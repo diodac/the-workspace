@@ -5,6 +5,9 @@
     "markdownTextWidthCh": 80,
     "agentDelegationPresets": []
   },
+  "mcp": {
+    "ignoredApps": []
+  },
   "tagSettings": [
     {
       "pattern": "^status:(In Progress|In Review|Ready for Deployment)$",
