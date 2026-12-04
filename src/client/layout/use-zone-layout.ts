@@ -40,22 +40,29 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
       onRenameModule: (moduleId: string, title?: string) => setTree((current) => renameModule(current, moduleId, title)),
       onMoveModule: (sourceId: string, moduleId: string, destinationId: string) => setTree((current) => moveModule(current, sourceId, moduleId, destinationId)),
     },
-    showPreview: (sourceModuleId: string | undefined, value: Module, { automatic = false, newInstanceId, state }: {
-      automatic?: boolean; newInstanceId?: string; state?: ModuleState;
+    showPreview: (sourceModuleId: string | undefined, value: Module, { automatic = false, beside = false, newInstanceId, state }: {
+      automatic?: boolean; beside?: boolean; newInstanceId?: string; state?: ModuleState;
     } = {}) => {
       const previewId = newInstanceId ?? crypto.randomUUID();
       const focusedZone = automatic ? document.activeElement?.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
       setLayout((current) => {
         const zone = newInstanceId ? undefined : findZone(current.tree, ({ modules }) => modules.some((module) => module.value === value));
         const preview = zone?.modules.find((module) => module.value === value);
+        const isSource = ({ modules }: ReturnType<typeof createZone<Module>>) => sourceModuleId === undefined || modules.some(({ id }) => id === sourceModuleId);
+        let { tree } = current;
         if (zone && preview) {
-          const tree = state ? setModuleState(current.tree, preview.id, state) : current.tree;
-          return automatic ? (tree === current.tree ? current : { ...current, tree })
-            : { ...current, maximizedZone: undefined, tree: activateModule(tree, zone.id, preview.id) };
+          if (beside && isSource(zone)) {
+            // A preview dragged into the terminal's zone must not cover the
+            // conversation when the next link is activated.
+            tree = closeModule(tree, zone.id, preview.id);
+          } else {
+            if (state) tree = setModuleState(tree, preview.id, state);
+            return automatic ? (tree === current.tree ? current : { ...current, tree })
+              : { ...current, maximizedZone: undefined, tree: activateModule(tree, zone.id, preview.id) };
+          }
         }
-        const source = findZone(current.tree, ({ modules }) => sourceModuleId === undefined || modules.some(({ id }) => id === sourceModuleId));
+        const source = findZone(tree, isSource);
         if (!source) return current;
-        const { tree } = current;
         const rightZone = tree.kind === 'split' && tree.direction === 'side-by-side' && tree.first === source && tree.second.kind === 'zone'
           ? tree.second : undefined;
         const destination = rightZone ? tree : splitZone(tree, source.id, 'side-by-side', previewId);

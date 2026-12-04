@@ -13,5 +13,5 @@ export function TerminalObserver({ root, context, href, state, actionsHost, visi
   if (!isTerminalKey(state?.source)) return null;
   return <TerminalView root={root} context={context} target={{ kind: 'observe-child', source: state.source, href }}
     visible={visible} actionsHost={actionsHost} piScrollSensitivity={1}
-    onAttachmentChange={noop} onClose={noop} onFocusHandled={noop} onOpenHistory={noop} onImageActivate={noop} />;
+    onAttachmentChange={noop} onClose={noop} onFocusHandled={noop} onOpenHistory={noop} onImageActivate={noop} onCanvasActivate={noop} />;
 }

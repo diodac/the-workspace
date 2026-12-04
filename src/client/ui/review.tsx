@@ -113,14 +113,14 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
     finally { pending.current = false; }
   }
 
-  async function deliver(run: () => Promise<void>, success: string) {
+  async function deliver(run: () => Promise<void>, success?: string) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
     setStatus(undefined);
     try {
       await run();
-      setStatus({ text: success });
+      if (success) setStatus({ text: success });
     } catch (error) {
       setStatus({ text: error instanceof Error ? error.message : String(error), error: true });
     } finally { pending.current = false; setBusy(false); }
@@ -129,7 +129,7 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
   function insertSelection({ source, target }: NonNullable<typeof selected>, to: Recipient) {
     const { line, column } = sourceLocation(source, target);
     dismiss();
-    void deliver(() => to.appendSelection(formatTextNote(`${source.label}:${target.location ?? `${line}:${column}`}`, target.quote)), `Selection added to ${to.label}. Nothing was sent.`);
+    void deliver(() => to.appendSelection(formatTextNote(`${source.label}:${target.location ?? `${line}:${column}`}`, target.quote)));
   }
 
   const noteAction = 'rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
@@ -138,7 +138,7 @@ export function ReviewSurface({ source, delivery, selectionOnly, toolbar, childr
     setShowNotes(!showNotes);
     if (showNotes) cancelComment();
   }}>{toolbar ? <><MessageSquare aria-hidden="true" className="size-3.5" />{batch.notes.length}</> : notesLabel}</button>;
-  const feedback = status && <p className="min-w-0 flex-1 break-words px-1 text-xs" role={status.error ? 'alert' : 'status'}>{status.text}</p>;
+  const feedback = status && <p className={`min-w-0 break-words px-1 text-xs ${toolbar ? 'shrink-0' : 'flex-1'}`} role={status.error ? 'alert' : 'status'}>{status.text}</p>;
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     {toolbar ? <>{toolbar(notesButton)}{feedback}</> : (canReview || status) && <div className="flex shrink-0 items-center justify-end gap-2 border-b border-border p-1 text-xs">{feedback}{notesButton}</div>}
     <div className="flex min-h-0 min-w-0 flex-1">

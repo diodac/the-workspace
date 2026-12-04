@@ -4,6 +4,8 @@ const { createHash, randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { createServer: createHttpServer } = require('node:http');
 const { createServer: createNetServer } = require('node:net');
+const { createSocket } = require('node:dgram');
+const { pathToFileURL } = require('node:url');
 const { mkdir, mkdtemp, readFile, realpath, rename: movePath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
@@ -360,15 +362,19 @@ test('Git changes opens parent and nested task worktree patches', { timeout: 30_
     await toolbar.getByRole('button', { name: 'Tree view' }).waitFor();
     await toolbar.getByRole('button', { name: 'Review notes (1)' }).waitFor();
     await page.getByRole('button', { name: /hello\.txt/ }).click();
-    await page.getByText(/\+Only in this checkout/).first().waitFor();
-    await selectWords(page.locator('article pre').filter({ hasText: 'Only in this checkout' }));
+    const diff = page.locator('article').filter({ hasText: 'Only in this checkout' });
+    await diff.getByText(/\+Only in this checkout/).waitFor();
+    const diffBeforeSelection = await diff.boundingBox();
+    await selectWords(diff.locator('pre'));
     await page.getByRole('button', { name: 'Add selection to Pi draft' }).click();
     const recipient = choose.getByRole('button', { name: `first · ${targets[0].slice(0, 8)}` });
     await recipient.hover();
     await piZone.locator('[role=tab][data-referenced=true]').waitFor();
     assert.equal(await piTabs.first().getAttribute('data-referenced'), 'true');
     await recipient.click();
-    await page.getByText(/^Selection added to first/).waitFor();
+    await piTabs.first().and(piZone.getByRole('tab', { selected: true })).waitFor();
+    assert.equal(await page.getByText(/^Selection added to /).count(), 0);
+    assert.deepEqual(await diff.boundingBox(), diffBeforeSelection, 'Adding a selection must not shrink or move the diff');
     const [batch, draft] = await desktop.evaluate(() => globalThis.gitDrafts);
     assert.deepEqual(batch.target, { kind: 'terminal', key: targets[1] });
     assert.match(batch.text, /Check this change\nSecond line/);
@@ -549,7 +555,21 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'createCanvas', 'deleteInboxItem', 'detachTerminal', 'editCanvasItem', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listCanvases', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse', 'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: [
+      'addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand',
+      'canvasCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'createCanvas',
+      'deleteInboxItem', 'detachTerminal', 'editCanvasItem', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus',
+      'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus',
+      'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listCanvases', 'listFiles',
+      'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
+      'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onInboxChanged', 'onJiraSyncUpdate',
+      'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
+      'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
+      'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories',
+      'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow',
+      'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag',
+      'updateTerminalColors', 'writeTerminal',
+    ] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
     await assert.rejects(page.evaluate(() => window.workspace.previewPiResponse('ignored', 'file:///etc/hosts')), /Invalid Pi response link/);
 
@@ -3834,7 +3854,6 @@ test('the Pi history module opens before and after compaction, quotes into Pi an
     await response.getByText('Pi answer', { exact: true }).click();
     await preview.getByRole('button', { name: 'Add selection to Pi draft' }).click();
     await page.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^Source Pi/ }).click();
-    await preview.getByText(/^Selection added to Source Pi/).waitFor();
     await page.waitForFunction((element) => document.activeElement === element, await input.elementHandle());
     const nativePasteAllowed = await input.evaluate((element) => {
       const key = { key: 'v', code: 'KeyV', metaKey: true, bubbles: true, cancelable: true };
@@ -4148,6 +4167,153 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
       try { if (coreStarted) await hc('server', 'stop', '--json'); }
       finally { await rm(scratch, { recursive: true, force: true }); }
     }
+  }
+});
+
+test('a terminal Canvas link renders an isolated, interactive Canvas beside the conversation', {
+  timeout: 35_000, skip: process.platform !== 'darwin' || !hcBinary || process.env.WORKSPACE_TEST_CURSOR_CANVAS !== '1',
+}, async () => {
+  // Herdr's Unix sockets must fit within Darwin's 103-byte limit.
+  const scratch = await realpath(await mkdtemp('/tmp/wcv-'));
+  const root = path.join(scratch, 'workspace');
+  const home = path.join(scratch, 'fixture-home');
+  const canvases = path.join(home, '.cursor/projects/synthetic/canvases');
+  const artifact = path.join(canvases, 'Synthetic report.canvas.tsx');
+  const pages = path.join(canvases, 'Synthetic pages.canvas.tsx');
+  const ordinary = path.join(scratch, 'ordinary.tsx');
+  const fixturePi = path.join(scratch, 'fixture-pi');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run'),
+    XDG_CONFIG_HOME: path.join(scratch, 'config'), XDG_STATE_HOME: path.join(scratch, 'state') };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('WORKSPACE_DELEGATION_') || ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET', 'WORKSPACE_PI_PREVIEW_SOCKET'].includes(key)) delete env[key];
+  }
+  const hc = async (...args) => (await exec(hcBinary, args, { env, timeout: 5000 })).stdout;
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  const oscLink = (href, label) => `\\033]8;;${href}\\033\\\\${label}\\033]8;;\\033\\\\\\r\\n`;
+  let coreStarted = false;
+  let desktop;
+  const stun = createSocket('udp4');
+  const http = createHttpServer((_request, reply) => { networkHits++; reply.end('unexpected request'); });
+  let networkHits = 0;
+  stun.on('message', () => networkHits++);
+  try {
+    await new Promise(resolve => stun.bind(0, '127.0.0.1', resolve));
+    await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
+    await createFixture(root);
+    await mkdir(canvases, { recursive: true });
+    await writeFile(ordinary, 'export const notACanvas = true;');
+    await writeFile(artifact, `
+      import { H1 as Heading, BarChart, Button, useState } from 'cursor/canvas';
+      export default function Report() {
+        const [count, setCount] = useState(1);
+        return <><Heading>Synthetic Canvas rendered</Heading>
+          <figure aria-label="Synthetic requests by day">
+            <BarChart categories={['Mon', 'Tue']} series={[{ name: 'Requests', data: [25, 30] }]} height={160} />
+            <figcaption>Requests (count) by day · Synthetic fixture</figcaption>
+          </figure>
+          <Button onClick={() => setCount(count + 1)}>Count {count}</Button></>;
+      }
+    `);
+    await writeFile(pages, `
+      import { Page, Text } from 'cursor/pages';
+      export default function Report() { return <Page title="Synthetic Cursor Pages"><Text>Rendered in the newer kit.</Text></Page>; }
+    `);
+    const bare = artifact.replaceAll(' ', '%20');
+    const links = [[bare, 'Canvas absolute path'], [pathToFileURL(artifact).href, 'Canvas file URI'], [`vscode://file${bare}`, 'Canvas editor URI'],
+      [pathToFileURL(ordinary).href, 'Ordinary file URI'], ['https://example.invalid/', 'Ordinary web URI'], ['workspace://task/second', 'Open second task'],
+      [`cursor://file${pages.replaceAll(' ', '%20')}`, 'Canvas Pages URI']];
+    await writeFile(fixturePi, `#!/bin/sh\nprintf '%b' ${quote(links.map(([href, label]) => oscLink(href, label)).join(''))}\nwhile IFS= read -r line; do :; done\n`, { mode: 0o700 });
+    const core = JSON.parse(await hc('server', 'start', '--json'));
+    coreStarted = true;
+    assert.equal(core.live, 0, 'Never run against a user core');
+    desktop = await launchDesktop(path.join(scratch, 'profile'), { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: fixturePi });
+    await desktop.evaluate(({ app, dialog, shell }, { root, home }) => {
+      app.setPath('home', home);
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+      globalThis.canvasExternal = [];
+      shell.openExternal = async href => { globalThis.canvasExternal.push(href); };
+      shell.openPath = async file => { globalThis.canvasExternal.push(file); return ''; };
+    }, { root, home });
+    const page = await desktop.firstWindow();
+    await openWorkspaceFromMenu(desktop);
+    await page.getByRole('button', { name: /^First task/ }).click();
+    const panel = page.getByRole('tabpanel');
+    const zones = panel.getByRole('region', { name: 'Zone', exact: true });
+    const terminal = zones.filter({ has: page.getByRole('tab', { name: 'first', exact: true }) });
+    const preview = panel.getByRole('region', { name: 'Canvas preview' });
+    const input = await terminal.locator('[data-terminal-input]').elementHandle({ timeout: 5000 });
+    let lastId;
+    async function openRenderedCanvas(label, title) {
+      await clickTerminalLink(page, terminal, label);
+      await preview.waitFor();
+      const guest = await desktop.evaluate(async ({ BrowserWindow }, { previous, title }) => {
+        const { contentView } = BrowserWindow.getAllWindows()[0];
+        const deadline = Date.now() + 5000;
+        let last;
+        while (Date.now() < deadline) {
+          const view = contentView.children.find(child => child.webContents?.getURL().startsWith('workspace-canvas://') && child.webContents.id !== previous);
+          if (view?.getVisible()) {
+            const heading = await view.webContents.executeJavaScript('document.querySelector("h1")?.textContent ?? document.body.innerText');
+            last = heading;
+            if (heading === title) return { id: view.webContents.id, heading, bounds: view.getBounds() };
+          }
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return { last };
+      }, { previous: lastId, title });
+      assert.equal(guest.heading, title, JSON.stringify({ guest, preview: await preview.innerText() }));
+      assert.equal(await zones.count(), 2);
+      assert.ok(guest.bounds.x >= (await terminal.boundingBox()).x + (await terminal.boundingBox()).width, 'Canvas sits beside the terminal');
+      assert.equal(await input.evaluate(node => node.isConnected && document.activeElement === node), true);
+      lastId = guest.id;
+    }
+    for (const [, label] of links.slice(0, 3)) await openRenderedCanvas(label, 'Synthetic Canvas rendered');
+    const probe = await desktop.evaluate(async ({ webContents }, { id, file, httpPort, stunPort }) => {
+      const guest = webContents.fromId(id);
+      return guest.executeJavaScript(`(async () => {
+        const tags = [typeof require, typeof process, typeof window.workspace, self.origin];
+        const fileBlocked = await fetch(${JSON.stringify(file)}).then(() => false, () => true);
+        const httpBlocked = await fetch('http://127.0.0.1:${httpPort}/').then(() => false, () => true);
+        const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:127.0.0.1:${stunPort}' }] });
+        peer.createDataChannel('fixture');
+        await peer.setLocalDescription(await peer.createOffer());
+        await new Promise(resolve => setTimeout(resolve, 200));
+        const state = peer.iceConnectionState;
+        peer.close();
+        let payload = false;
+        addEventListener('drop', () => { payload = true; }, true);
+        document.body.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+        const child = document.createElement('iframe');
+        document.body.append(child);
+        const childAccessible = child.contentDocument !== null;
+        child.remove();
+        let documentBlocked = false;
+        try { document.open(); } catch { documentBlocked = true; }
+        document.querySelector('button').click();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return { tags, fileBlocked, httpBlocked, state, payload, childAccessible, documentBlocked,
+          chart: !!document.querySelector('figure svg'), button: document.querySelector('button').textContent };
+      })()`);
+    }, { id: lastId, file: pathToFileURL(ordinary).href, httpPort: http.address().port, stunPort: stun.address().port });
+    assert.deepEqual(probe, { tags: ['undefined', 'undefined', 'undefined', 'null'], fileBlocked: true, httpBlocked: true,
+      state: 'failed', payload: false, childAccessible: false, documentBlocked: true, chart: true, button: 'Count 2' });
+    assert.equal(networkHits, 0);
+    for (const [, label] of links.slice(3, 5)) await clickTerminalLink(page, terminal, label);
+    assert.equal(await panel.getByRole('tab', { name: 'Canvas', exact: true }).count(), 1);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.canvasExternal), []);
+    await clickTerminalLink(page, terminal, 'Open second task');
+    await page.getByRole('tab', { name: /^Second task/, selected: true }).waitFor();
+    await page.getByRole('tab', { name: /^First task/ }).click();
+    await openRenderedCanvas('Canvas Pages URI', 'Synthetic Cursor Pages');
+    await zones.filter({ has: page.getByRole('region', { name: 'Canvas preview' }) }).getByRole('button', { name: 'Close Canvas' }).click();
+    assert.equal(await zones.count(), 1);
+    assert.equal(await desktop.evaluate(({ webContents }, id) => webContents.fromId(id) == null, lastId), true);
+  } finally {
+    await desktop?.close();
+    if (coreStarted) await hc('server', 'stop');
+    stun.close();
+    http.close();
+    await rm(scratch, { recursive: true, force: true });
   }
 });
 
@@ -4693,7 +4859,6 @@ test('new terminals are independent and saved terminals survive Electron restart
       await responseForReview.getByRole('heading', { name: 'New offline answer' }).click();
       await reviewZone.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Add selection to Pi draft' }).click();
       await reopened.getByRole('dialog', { name: 'Choose Pi draft' }).getByRole('button', { name: /^first ·/ }).click();
-      await reviewZone.getByText(/^Selection added to first/).waitFor();
       const input = await restoredPi.locator('.xterm-helper-textarea').elementHandle();
       await reopened.waitForFunction((input) => document.activeElement === input, input, { timeout: 5000 });
     }

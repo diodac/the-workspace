@@ -16,7 +16,7 @@ const items = [
   { provider: 'link', title: 'Read the release notes', editable: { url: 'https://example.invalid/notes' }, disposition: { kind: 'done' } },
 ].map((item, index) => ({ id: `case-${index}`, version: '1', addedAt: now - hour, disposition: { kind: 'active' }, ...item }));
 
-async function openInbox(t, { holdSnapshot = false, pinned = true } = {}) {
+async function openInbox(t, { holdSnapshot = false, pinned = true, missChangeEvents = false } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-inbox-surfaces-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -38,7 +38,7 @@ async function openInbox(t, { holdSnapshot = false, pinned = true } = {}) {
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   await page.clock.setFixedTime(now);
-  const request = await desktop.evaluateHandle(({ BrowserWindow, dialog, ipcMain }, { root, items, holdSnapshot }) => {
+  const request = await desktop.evaluateHandle(({ BrowserWindow, dialog, ipcMain }, { root, items, holdSnapshot, missChangeEvents }) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     // Keep the real backend's startup snapshot from racing this fixture's request.
     const view = BrowserWindow.getAllWindows()[0].webContents;
@@ -47,13 +47,21 @@ async function openInbox(t, { holdSnapshot = false, pinned = true } = {}) {
     let snapshot = { root, items, revision: 1, nowLimit: 1 };
     const state = { publish(items) {
       snapshot = { ...snapshot, items, revision: snapshot.revision + 1 };
-      send('inbox:changed', snapshot);
+      if (!missChangeEvents) send('inbox:changed', snapshot);
     } };
     const result = holdSnapshot ? new Promise((_, reject) => { state.reject = reject; }) : undefined;
     ipcMain.removeHandler('inbox:get');
     ipcMain.handle('inbox:get', () => result ?? snapshot);
+    if (missChangeEvents) {
+      ipcMain.removeHandler('inbox:change');
+      ipcMain.handle('inbox:change', (_event, _root, { id, version, disposition }) => {
+        const item = snapshot.items.find(item => item.id === id && item.version === version);
+        if (!item) throw new Error('This case changed or is no longer available.');
+        state.publish(snapshot.items.map(row => row === item ? { ...item, disposition } : row));
+      });
+    }
     return state;
-  }, { root, items, holdSnapshot });
+  }, { root, items, holdSnapshot, missChangeEvents });
   await desktop.evaluate(async ({ BrowserWindow, Menu }) => {
     const open = Menu.getApplicationMenu().getMenuItemById('open-workspace');
     const deadline = Date.now() + 5000;
@@ -438,6 +446,38 @@ test('Inbox action errors appear on the affected case, not in a banner', { timeo
   await current.getByRole('alert').filter({ hasText: 'Cannot reorder case.' }).waitFor();
   assert.equal(await inbox.getByRole('alert').count(), 1);
   assert.equal(await inbox.getByRole('status').count(), 0);
+  assert.equal(await inbox.getByRole('button', { name: 'Undo', exact: true }).count(), 0);
+});
+
+test('Done refreshes a Pi case after missed Inbox updates without closing a newer question', { timeout: 30_000 }, async t => {
+  const { inbox, request } = await openInbox(t, { missChangeEvents: true });
+  const [piCase, ...otherCases] = items;
+  const oldCard = row(inbox, piCase.title);
+  await oldCard.waitFor();
+  const newer = { ...piCase, version: '2', stale: false };
+  await request.evaluate((state, items) => state.publish(items), [newer, ...otherCases]);
+  await oldCard.getByRole('button', { name: 'Done', exact: true }).click();
+  await oldCard.getByText('Source offline').waitFor({ state: 'detached' });
+  assert.equal(await oldCard.getByRole('alert').count(), 0, 'The error from the old version does not attach to the new question');
+  assert.equal(await inbox.getByRole('button', { name: 'Undo', exact: true }).count(), 0);
+
+  await oldCard.getByRole('button', { name: 'Done', exact: true }).click();
+  await oldCard.waitFor({ state: 'detached' });
+  await inbox.getByRole('radio', { name: 'Done 2', exact: true }).click();
+  await oldCard.getByRole('button', { name: 'Reopen', exact: true }).waitFor();
+  await inbox.getByRole('button', { name: 'Undo', exact: true }).click();
+  await inbox.getByRole('radio', { name: 'Needs attention 3', exact: true }).click();
+  await oldCard.getByRole('button', { name: 'Done', exact: true }).waitFor();
+});
+
+test('Done clears a resolved Pi case after a missed Inbox update', { timeout: 30_000 }, async t => {
+  const { inbox, request } = await openInbox(t, { missChangeEvents: true });
+  const [piCase, ...otherCases] = items;
+  const card = row(inbox, piCase.title);
+  await card.waitFor();
+  await request.evaluate((state, items) => state.publish(items), otherCases);
+  await card.getByRole('button', { name: 'Done', exact: true }).click();
+  await card.waitFor({ state: 'detached' });
   assert.equal(await inbox.getByRole('button', { name: 'Undo', exact: true }).count(), 0);
 });
 
