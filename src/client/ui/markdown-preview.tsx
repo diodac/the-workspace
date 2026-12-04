@@ -1,4 +1,5 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentType, type ReactNode } from 'react';
+import { ClipboardList, ClipboardType } from 'lucide-react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { webUrl } from '../../shared/web-url';
@@ -152,8 +153,8 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
     {copyMarkdown && <div className={toolbarEnd
       ? 'sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border bg-background px-2 py-1'
       : 'flex flex-wrap items-center gap-2 px-5 pt-3'}>
-      <Button type="button" variant="compact-outline" size="status" title="Copy the full response with formatting and links" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" onClick={() => void copyFormatted()}>Copy formatted</Button>
-      <Button type="button" variant="compact-outline" size="status" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" onClick={() => void copySource()}>Copy Markdown</Button>
+      <Button type="button" variant="compact-outline" size="status" title="Copy the full response with formatting and links" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" onClick={() => void copyFormatted()}><ClipboardType aria-hidden="true" className="size-3.5" />Copy formatted</Button>
+      <Button type="button" variant="compact-outline" size="status" className="h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground" onClick={() => void copySource()}><ClipboardList aria-hidden="true" className="size-3.5" />Copy Markdown</Button>
       <span role="status" className="text-xs text-muted-foreground">{copyStatus}</span>
       {toolbarEnd}
     </div>}

@@ -3,6 +3,7 @@ import type { JiraLink } from './jira-links';
 import type { JiraSyncStatus, PerformanceSample, RepositoryStatus } from './runtime-status';
 import type { WorkspaceSettings } from './workspace-settings';
 import { isTerminalLink, type TerminalLink } from './workspace-links';
+import type { CanvasCreateNode, CanvasResize, CanvasDelete, CanvasStyleEdit, CanvasItemEdit, CanvasFileName, CanvasesChanged, CanvasPositions, CanvasSnapshot } from './canvas.mts';
 import type { OpenTabsState, OpenTab } from './screen-tabs';
 import type { McpApp } from './mcp-app';
 import type { PiHistory, PiHistoryRef } from './pi-history';
@@ -32,6 +33,11 @@ export interface WorkspaceOperations {
   gitPatch(root: string, task: string, request: PatchRequest): Promise<string>;
   listFiles(root: string, taskId: string | null, path: string | null): Promise<FileDirectory>;
   readFile(root: string, path: string): Promise<TextFile>;
+  listCanvases(root: string, taskId: string): Promise<CanvasFileName[]>;
+  readCanvas(root: string, taskId: string, file: CanvasFileName): Promise<CanvasSnapshot | null>;
+  createCanvas(root: string, taskId: string, file: CanvasFileName, example: boolean): Promise<CanvasSnapshot>;
+  editCanvasItem(root: string, taskId: string, file: CanvasFileName, revision: string, change: { kind: 'undo' } | CanvasCreateNode | CanvasResize | CanvasDelete | CanvasItemEdit | CanvasStyleEdit): Promise<CanvasSnapshot>;
+  moveCanvasNodes(root: string, taskId: string, file: CanvasFileName, revision: string, positions: CanvasPositions): Promise<CanvasSnapshot>;
   readTask(root: string, id: string): Promise<TaskDetail>;
 }
 
@@ -95,7 +101,7 @@ export interface TerminalApi {
   endTerminal(id: string): Promise<void>;
 }
 
-export type TabMenuAction = 'rename' | 'detach' | { kind: 'open-pi-history'; ref: PiHistoryRef };
+export type TabMenuAction = 'rename' | 'detach' | 'new-canvas' | { kind: 'choose-canvas'; file: CanvasFileName } | { kind: 'open-pi-history'; ref: PiHistoryRef };
 
 export const appThemes = ['system', 'light', 'dark'] as const;
 export type AppTheme = typeof appThemes[number];
@@ -155,11 +161,12 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   getBackendStatus(): Promise<BackendStatus>;
   listTasks(root: string): Promise<WorkspaceCatalog>;
   onTasksChanged(listener: (change: TasksChanged) => void): () => void;
+  onCanvasChanged(listener: (change: CanvasesChanged) => void): () => void;
   getFileVersion(root: string, path: string): Promise<string | null>;
   chooseWorkspace(): Promise<OpenedWorkspace | null>;
   restoreWorkspace(): Promise<OpenedWorkspace | null>;
   saveOpenTabs(root: string, tabs: OpenTab[], selectedTab: string | null): Promise<void>;
-  showTabMenu(root: string, x: number, y: number, canDetach?: boolean, attachment?: string): Promise<TabMenuAction | null>;
+  showTabMenu(root: string, x: number, y: number, canDetach?: boolean, attachment?: string, canvasFiles?: CanvasFileName[]): Promise<TabMenuAction | null>;
   getRepositoryStatus(root: string): Promise<RepositoryStatus | null>;
   refreshRepositories(root: string): Promise<void>;
   onRepositoryStatusChanged(listener: (status: RepositoryStatus) => void): () => void;
@@ -214,6 +221,12 @@ export const channels = {
   listFiles: 'workspace:list-files',
   readFile: 'workspace:read-file',
   fileVersion: 'workspace:file-version',
+  canvasChanged: 'canvas:changed',
+  listCanvases: 'canvas:list',
+  readCanvas: 'canvas:read',
+  createCanvas: 'canvas:create',
+  editCanvasItem: 'canvas:edit',
+  moveCanvasNodes: 'canvas:move',
   browserCommand: 'browser:command',
   browserPopupCommand: 'browser:popup-command',
   openBrowserExternally: 'browser:open-externally',

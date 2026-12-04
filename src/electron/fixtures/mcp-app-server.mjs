@@ -12,7 +12,9 @@ const html = `<!doctype html><html><body>
   addEventListener('message', ({ source, origin, data }) => {
     if (source !== window.parent || origin !== location.origin) return;
     if (data.id === 1 && data.result) {
-      document.documentElement.dataset.hostTheme = data.result.hostContext.theme;
+      const { theme, displayMode, availableDisplayModes } = data.result.hostContext;
+      document.documentElement.dataset.hostTheme = theme;
+      window.fixtureDisplayContext = { displayMode, availableDisplayModes };
       send({ method: 'ui/notifications/initialized' });
     }
     if (data.method === 'ui/notifications/host-context-changed' && data.params.theme) {
@@ -38,6 +40,23 @@ const html = `<!doctype html><html><body>
   });
   // Simulate an app that loads a remote bundle before starting the handshake.
   window.startFixtureApp = () => send({ id: 1, method: 'ui/initialize', params: { protocolVersion: '2026-01-26', appInfo: { name: 'Fixture chart', version: '1' }, appCapabilities: {} } });
+  let nextModeRequest = 100;
+  window.requestFixtureDisplayMode = (mode) => new Promise((resolve, reject) => {
+    const id = nextModeRequest++;
+    function receive({ source, origin, data }) {
+      if (source !== window.parent || origin !== location.origin || data?.id !== id) return;
+      clearTimeout(timeout);
+      removeEventListener('message', receive);
+      if (data.error) reject(new Error(data.error.message));
+      else resolve(data.result.mode);
+    }
+    const timeout = setTimeout(() => {
+      removeEventListener('message', receive);
+      reject(new Error('Display mode request timed out'));
+    }, 3000);
+    addEventListener('message', receive);
+    send({ id, method: 'ui/request-display-mode', params: { mode } });
+  });
   setTimeout(window.startFixtureApp, 750);
   document.querySelector('#details').onclick = () => send({ id: 2, method: 'tools/call', params: { name: 'details', arguments: {} } });
 </script></body></html>`;

@@ -13,7 +13,7 @@ async function* modules(directory = ''): AsyncGenerator<string> {
   for (const entry of await readdir(join(src, directory), { withFileTypes: true })) {
     const path = posix.join(directory, entry.name);
     if (entry.isDirectory()) yield* modules(path);
-    else if (/\.tsx?$/.test(path) && !/\.test\.tsx?$/.test(path)) yield path;
+    else if (/\.(?:mts|tsx?)$/.test(path) && !/\.test\.(?:mts|tsx?)$/.test(path)) yield path;
   }
 }
 

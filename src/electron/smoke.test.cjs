@@ -26,7 +26,7 @@ const adapterSource = process.env.WORKSPACE_TEST_MCP_ADAPTER && path.resolve(pro
 async function launchDesktop(profile, env) {
   const desktop = await _electron.launch({
     executablePath: electron,
-    args: [appDir, `--user-data-dir=${profile}`, '--workspace-hidden-test-window'],
+    args: [env.WORKSPACE_TEST_APP_DIR || appDir, `--user-data-dir=${profile}`, '--workspace-hidden-test-window'],
     env,
   });
   try {
@@ -549,7 +549,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     assert.deepEqual(await page.evaluate(() => ({
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
-    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'deleteInboxItem', 'detachTerminal', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
+    })), { nodeRequire: 'undefined', bridge: ['addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'createCanvas', 'deleteInboxItem', 'detachTerminal', 'editCanvasItem', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus', 'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus', 'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listCanvases', 'listFiles', 'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand', 'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onInboxChanged', 'onJiraSyncUpdate', 'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged', 'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse', 'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories', 'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow', 'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag', 'updateTerminalColors', 'writeTerminal'] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);
     await assert.rejects(page.evaluate(() => window.workspace.previewPiResponse('ignored', 'file:///etc/hosts')), /Invalid Pi response link/);
 
@@ -862,7 +862,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     const modulePicker = page.getByRole('dialog', { name: 'Add module' });
     await addModule.press('Enter');
     await modulePicker.waitFor();
-    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Open Pi terminal', 'Open Shell', 'Add Briefing', 'Browse files', 'View Git changes', 'Open Browser', 'Open Browser for Pi']);
+    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Open Pi terminal', 'Open Shell', 'Add Briefing', 'Browse files', 'View Git changes', 'Open Browser', 'Open Browser for Pi', 'Open Canvas']);
     await page.keyboard.press('Escape');
     await modulePicker.waitFor({ state: 'hidden' });
     await addModule.click();
@@ -2617,6 +2617,13 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
     const appFrame = (index) => host(index).frameLocator('#mcp-app').frameLocator('#mcp-app');
     const first = appFrame(0);
     await first.getByText('Result Alpha', { exact: true }).waitFor();
+    assert.deepEqual(await first.locator('body').evaluate(() => window.fixtureDisplayContext), {
+      displayMode: 'inline', availableDisplayModes: ['inline'],
+    });
+    for (const mode of ['fullscreen', 'pip']) {
+      assert.equal(await first.locator('body').evaluate((_, requestedMode) => window.requestFixtureDisplayMode(requestedMode), mode), 'inline');
+    }
+    assert.equal(await zones.count(), 2);
     await host(0).getByText('Tool result received', { exact: true }).waitFor();
     await host(0).getByRole('button', { name: 'Back to Pi' }).click();
     await page.waitForFunction(() => document.activeElement?.matches('[data-terminal-input]'));

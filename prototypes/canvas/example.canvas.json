@@ -1,0 +1,45 @@
+{
+  "edges": [
+    {
+      "from": "01a23c3b-348c-7996-9611-9fe7ab5b8b0a",
+      "id": "web-to-api",
+      "label": "CALLS",
+      "props": {
+        "description": "Żąda danych przez HTTPS"
+      },
+      "to": "01a23c3b-348c-7b46-9400-e2397f738716"
+    }
+  ],
+  "layout": {
+    "01a23c3b-348c-7996-9611-9fe7ab5b8b0a": {
+      "x": 64,
+      "y": 108
+    },
+    "01a23c3b-348c-7b46-9400-e2397f738716": {
+      "x": 370,
+      "y": 210
+    }
+  },
+  "nodes": [
+    {
+      "id": "01a23c3b-348c-7996-9611-9fe7ab5b8b0a",
+      "labels": [
+        "Client"
+      ],
+      "props": {
+        "name": "Web"
+      }
+    },
+    {
+      "id": "01a23c3b-348c-7b46-9400-e2397f738716",
+      "labels": [
+        "Service"
+      ],
+      "props": {
+        "name": "API",
+        "protocol": "HTTPS"
+      }
+    }
+  ],
+  "version": 1
+}

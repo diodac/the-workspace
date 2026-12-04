@@ -38,6 +38,18 @@ Briefings, Markdown files, and Pi responses use the same Markdown preview. Set `
 
 Review is opt-in per view. Select text or click a Markdown block, or select a code range in Monaco. The selection menu offers **Comment on selection** and **Add selection to Pi draft**. The latter adds the quote at the end of the draft, focuses the existing Pi view if one is open, and leaves the cursor on a new line without submitting anything. Single quotes and review batches use Pi's `[Text note]` header and `{ source, quote }` JSON, with any comment as plain text below it. The review panel opens beside the preview and collects notes from different views of the same open task until the tab is closed. Notes keep their original quote when the source changes. **Add review to Pi draft** inserts the batch without submitting it. Both actions ask you to choose a Pi tab before writing to its draft. Each choice shows the tab title and a short identifier; hover or focus it to highlight that tab. There is no fallback to the last focused or a detached Pi.
 
+## Canvas
+
+Choose **Open Canvas** in an active task, then pick a document or use **New canvas** to create one, optionally starting with an example. Each document is a named `*.canvas.json` file directly inside the task directory. Use 1–80 lowercase ASCII letters, digits, hyphens or underscores for the name, starting with a letter or digit. Creating a document never replaces an existing file.
+
+To compare two documents, split the zone, add another Canvas and choose a different document there. Each module remembers its selected file when the task layout is restored. If a selected file disappears, the module keeps the selection and waits for that file to return or for you to choose another.
+
+Card positions are saved to the selected document automatically when you release a drag, move a selection with the arrow keys, or choose **Auto-layout**. Opening a document, selecting cards, and changing pan or zoom don't write to disk. Pi can edit the same file with the [Canvas CLI](../prototypes/canvas/README.md).
+
+Use **Straight** or **Orthogonal** to change how connections are drawn without moving cards, saving the file, or changing the view. Orthogonal connections follow the selected horizontal or vertical direction and place captions near the destination arrows. The app remembers the connection style for each canvas in your local profile, including after a restart. It is separate from **Auto-layout**, which arranges and saves the cards.
+
+A clean canvas loads disk edits automatically. During a drag, disk edits don't interrupt the gesture. Autosave merges independent moves with the latest diagram without changing pan or zoom or running auto-layout. If a card you moved was deleted or moved to a different position on disk, the conflicting batch isn't saved and your draft stays visible. If autosave fails, **Retry autosave** checks the latest file again; **Refresh from disk** can discard the draft after confirmation. Switching documents or closing the module or task tab doesn't cancel completed moves or discard a failed draft while the app remains open. Saves, disk updates and drafts belong to the selected document, not the zone.
+
 ## Workspace settings
 
 New workspaces come with an editable `.the-workspace/settings.json`. If you open an existing workspace without that file, the app uses the built-in defaults without writing anything to disk. Local values override defaults. To replace the built-in tag styles, set `tagSettings` (or the older `tagColors` key); use an empty array to turn them off.

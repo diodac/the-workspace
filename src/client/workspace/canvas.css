@@ -1,0 +1,83 @@
+/* Keep measurable ports on the card, revealing them for drag, focus and drop. */
+.canvas-flow .react-flow__handle {
+  opacity: 0;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--background);
+  background: var(--color-primary-action);
+}
+.canvas-flow .react-flow__node:is(:hover, :focus-within, .selected) .react-flow__handle.connectable,
+.canvas-flow:has(.connectingfrom) .react-flow__handle.connectable {
+  opacity: 1;
+  cursor: crosshair;
+}
+
+.canvas-flow {
+  --xy-edge-stroke: var(--muted-foreground);
+  --xy-edge-stroke-selected: var(--foreground);
+  --xy-edge-stroke-width: 1.5;
+  --xy-node-boxshadow-selected: 0 0 0 1px var(--foreground);
+}
+
+.canvas-flow .canvas-resize-handle.handle {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--background);
+  border-radius: 3px;
+  background: var(--color-primary-action);
+  opacity: 0;
+}
+.canvas-flow .canvas-resize-handle.handle:is(:hover, :active) {
+  opacity: 1;
+}
+
+/* Selected Flow nodes have an elevated z-index. Keep the inline editor above
+   the node it edits, without making empty parts of the portal catch gestures. */
+.canvas-flow .react-flow__viewport-portal:has([aria-label="Card name"]) {
+  z-index: 2000;
+  pointer-events: none;
+}
+
+.canvas-flow .react-flow__node-card.selected {
+  box-shadow: var(--xy-node-boxshadow-selected);
+}
+
+.canvas-flow .react-flow__node.canvas-hovered {
+  outline: 2px solid var(--color-primary-action);
+  outline-offset: -2px;
+}
+
+.canvas-flow .react-flow__edge:is(.selected, :focus) .react-flow__edge-path {
+  stroke-width: 3.5;
+}
+
+/* Hover is a transient overlay even when the path has a saved inline stroke. */
+.canvas-flow .react-flow__edge.canvas-hovered .react-flow__edge-path {
+  stroke: var(--color-primary-action) !important;
+}
+
+.canvas-flow .react-flow__edge.canvas-hovered {
+  --xy-edge-stroke: var(--color-primary-action);
+  --xy-edge-stroke-selected: var(--color-primary-action);
+  --xy-edge-stroke-width: 2.5;
+}
+
+.canvas-caption {
+  position: absolute;
+  width: max-content;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--foreground);
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+.canvas-caption.canvas-hovered {
+  box-shadow: inset 0 0 0 1.5px var(--color-primary-action);
+  color: var(--color-primary-action);
+}

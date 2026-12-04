@@ -9,6 +9,8 @@ import { MessageBus } from './message-bus';
 import { createGitChanges } from './git-changes';
 import type { ChangedRepo, PatchRequest } from '../shared/git-changes';
 import { createWorkspaceFiles } from './workspace-files';
+import { createTaskCanvas } from './task-canvas';
+import type { CanvasFileName, CanvasesChanged, CanvasSnapshot } from '../shared/canvas.mts';
 import { watchActiveTasks } from './task-watcher';
 import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
@@ -56,6 +58,11 @@ type Commands = {
   'workspace.list-files': { request: { root: string; taskId: string | null; path: string | null }; response: FileDirectory };
   'workspace.read-file': { request: { root: string; path: string }; response: TextFile };
   'workspace.file-version': { request: { root: string; path: string }; response: string | null };
+  'canvas.list': { request: { root: string; id: string }; response: CanvasFileName[] };
+  'canvas.read': { request: { root: string; id: string; file: CanvasFileName }; response: CanvasSnapshot | null };
+  'canvas.create': { request: { root: string; id: string; file: CanvasFileName; example: boolean }; response: CanvasSnapshot };
+  'canvas.edit': { request: { root: string; id: string; file: CanvasFileName; revision: string; change: unknown }; response: CanvasSnapshot };
+  'canvas.move': { request: { root: string; id: string; file: CanvasFileName; revision: string; positions: unknown }; response: CanvasSnapshot };
   'workspace.update-tag': { request: { root: string; id: string; action: 'add' | 'remove'; tag: string }; response: string[] };
   'workspace.read-task': { request: { root: string; id: string }; response: TaskDetail };
   'terminal.attach': { request: AttachRequest; response: string };
@@ -76,7 +83,7 @@ type Commands = {
 export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider; isWindowAttentive?: () => boolean } = {}) {
   type CompletedTurn = { root: string; taskId: string; subagentName?: string };
   type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
-  const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'agent.task-pi-started': TaskPiStarted; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'jira.updated': JiraSyncUpdate }>();
+  const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'agent.task-pi-started': TaskPiStarted; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'canvas.changed': CanvasesChanged; 'jira.updated': JiraSyncUpdate }>();
   let sync: ReturnType<typeof createRepositorySync> | undefined;
   const inboxStorage = inboxFile(options.profile);
   const inboxDirectory = options.profile && hasPiFeature(options.piExtensions, 'preview')
@@ -108,6 +115,17 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   bus.register('workspace.list-files', ({ root, taskId, path }) => files.list(root, taskId, path));
   bus.register('workspace.read-file', ({ root, path }) => files.read(root, path));
   bus.register('workspace.file-version', ({ root, path }) => files.version(root, path));
+  const canvas = createTaskCanvas(workspace);
+  function canvasScope(root: string) {
+    const scope = active;
+    if (scope?.root !== root) throw new Error('Invalid workspace selection.');
+    return () => { if (active !== scope) throw new Error('The active workspace changed.'); };
+  }
+  bus.register('canvas.list', ({ root, id }) => canvas.list(root, id, canvasScope(root)));
+  bus.register('canvas.read', ({ root, id, file }) => canvas.read(root, id, file, canvasScope(root)));
+  bus.register('canvas.create', ({ root, id, file, example }) => canvas.create(root, id, file, example, canvasScope(root)));
+  bus.register('canvas.edit', ({ root, id, file, revision, change }) => canvas.edit(root, id, file, revision, change, canvasScope(root)));
+  bus.register('canvas.move', ({ root, id, file, revision, positions }) => canvas.move(root, id, file, revision, positions, canvasScope(root)));
   bus.register('workspace.settings', readWorkspaceSettings);
   bus.register('backend.status', () => ({ state: 'ready' }));
   bus.register('workspace.update-tag', ({ root, id, action, tag }) => withTagWrite(root, id, () => workspace.updateTags(root, id, { [action]: [tag] })));
@@ -308,7 +326,9 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       if (inboxDirectory) scope.inboxConversations = createInboxConversations(inboxDirectory(root), facts => inbox.reconcile('pi-conversations', facts));
       scope.stopTasks = watchActiveTasks(root, (taskIds) => {
         if (active === scope) void bus.publish('workspace.tasks-changed', { root, taskIds }).catch((error: unknown) => console.error('Could not deliver task changes:', error));
-      }, (error) => console.error('Task observation failed; retrying:', error));
+      }, (error) => console.error('Task observation failed; retrying:', error), (files) => {
+        if (active === scope) void bus.publish('canvas.changed', { root, files }).catch((error: unknown) => console.error('Could not deliver canvas changes:', error));
+      });
       scope.stopSettings = watchWorkspaceSettings(root, () => {
         if (active === scope) void bus.publish('workspace.settings-changed', root).catch((error: unknown) => console.error('Could not deliver workspace settings change:', error));
       });
@@ -372,6 +392,11 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     gitPatch: (root: string, id: string, patch: PatchRequest) => bus.execute('git.patch', { root, id, patch }),
     listFiles: (root: string, taskId: string | null, path: string | null) => bus.execute('workspace.list-files', { root, taskId, path }),
     readFile: (root: string, path: string) => bus.execute('workspace.read-file', { root, path }),
+    listCanvases: (root: string, id: string) => bus.execute('canvas.list', { root, id }),
+    readCanvas: (root: string, id: string, file: CanvasFileName) => bus.execute('canvas.read', { root, id, file }),
+    createCanvas: (root: string, id: string, file: CanvasFileName, example: boolean) => bus.execute('canvas.create', { root, id, file, example }),
+    editCanvasItem: (root: string, id: string, file: CanvasFileName, revision: string, change: unknown) => bus.execute('canvas.edit', { root, id, file, revision, change }),
+    moveCanvasNodes: (root: string, id: string, file: CanvasFileName, revision: string, positions: unknown) => bus.execute('canvas.move', { root, id, file, revision, positions }),
     repositories: {
       status: (root: string) => bus.execute('repositories.status', root),
       refresh: (root: string) => bus.execute('repositories.refresh', root),
@@ -380,6 +405,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     getWorkspaceSettings: (root: string) => bus.execute('workspace.settings', root),
     listTasks: (root: string) => bus.execute('workspace.list-tasks', root),
     onTasksChanged: (listener: (change: TasksChanged) => void) => bus.subscribe('workspace.tasks-changed', listener),
+    onCanvasChanged: (listener: (change: CanvasesChanged) => void) => bus.subscribe('canvas.changed', listener),
     getFileVersion: (root: string, path: string) => bus.execute('workspace.file-version', { root, path }),
     updateTag: (root: string, id: string, action: 'add' | 'remove', tag: string) => bus.execute('workspace.update-tag', { root, id, action, tag }),
     readTask: (root: string, id: string) => bus.execute('workspace.read-task', { root, id }),

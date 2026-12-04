@@ -108,6 +108,12 @@ The [shared Markdown preview](../src/client/ui/markdown-preview.tsx) renders bri
 
 The app displays timestamps as `YYYY-MM-DD HH:mm:ss` in the system time zone, using a 24-hour clock regardless of the interface language. Use [`formatLocalDateTime`](../src/shared/local-date-time.ts) for timestamps displayed by the app. This does not change saved timestamps or rewrite dates in files, terminal output, or agent responses.
 
+## UI control selection
+
+For new or changed desktop UI, use the project's shadcn/ui controls. Check `src/client/ui/shadcn/` first. If a suitable component is missing locally, import it from the `radix-nova` registry configured in `components.json` rather than rebuilding it from HTML and feature-specific CSS. If neither a registry control nor a composition of controls fits, explain the gap and agree on an exception before introducing a custom control. React Flow owns diagram gestures, not form controls.
+
+When reviewing a UI change, check the component imports as well as behavior: a passing hover or keyboard test does not establish that the shared control was used. Keep the explicit native integration exceptions below.
+
 ## Compact desktop buttons
 
 Use [`Button`](../src/client/ui/shadcn/button.tsx) (shadcn/ui Radix Nova) for actions, with an explicit native `type`. The Nova variants and sizes are still available. For dense desktop controls:

@@ -9,8 +9,9 @@ import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { checkHerdrInstallation, createServer, formatPiSessionReference } from '../backend/server';
 import { channels, isAppTheme, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget } from '../shared/desktop-api';
-import { isPiLinkId, parsePiNavigationLink, parsePiResponseLink } from '../shared/workspace-links';
+import { isPiLinkId, isTaskId, parsePiNavigationLink, parsePiResponseLink } from '../shared/workspace-links';
 import { isMcpAppId } from '../shared/mcp-app';
+import { canvasFileNameError, isCanvasFileName } from '../shared/canvas.mts';
 import { alertPresentation, type PiAlertsUpdate } from '../shared/pi-alerts';
 import type { ApplicationMenuCommand, ApplicationMenuState, OpenedWorkspace, TabMenuAction, TerminalColors, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
 import { createOpenTabsStore } from './open-tabs';
@@ -362,18 +363,23 @@ app.whenReady().then(async () => {
     try { await tabs.save(activeRoot, entries, selectedTab); }
     finally { tabWrites--; }
   });
-  ipcMain.handle(channels.tabMenu, async (event, root: unknown, x: unknown, y: unknown, canDetach: unknown, attachment: unknown): Promise<TabMenuAction | null> => {
+  ipcMain.handle(channels.tabMenu, async (event, root: unknown, x: unknown, y: unknown, canDetach: unknown, attachment: unknown, canvasFiles?: unknown): Promise<TabMenuAction | null> => {
     const owner = requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)
       || typeof canDetach !== 'boolean' || (attachment !== undefined && !isTerminalKey(attachment))) {
       throw new Error('Invalid tab menu request.');
     }
+    if (canvasFiles !== undefined && !(Array.isArray(canvasFiles) && canvasFiles.every(isCanvasFileName))) throw new Error('Invalid canvas menu.');
     const livePiReference = () => attachment && root === activeRoot ? server.terminal.livePiReference(root, attachment) : undefined;
-    const action = await new Promise<'rename' | 'detach' | 'open-pi-history' | null>((resolve) => {
+    const action = await new Promise<TabMenuAction | 'open-pi-history' | null>((resolve) => {
       const items: MenuItemConstructorOptions[] = [{
         label: 'Rename Tab…', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('pencil') : undefined,
         click: () => resolve('rename'),
       }];
+      if (Array.isArray(canvasFiles)) items.unshift({
+        label: 'Choose Canvas', enabled: canvasFiles.length > 0,
+        submenu: canvasFiles.map(file => ({ label: file, click: () => resolve({ kind: 'choose-canvas', file }) })),
+      }, { label: 'New Canvas…', click: () => resolve('new-canvas') }, { type: 'separator' });
       if (livePiReference()) items.push({
         label: 'Open Conversation History', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('clock.arrow.circlepath') : undefined,
         click: () => resolve('open-pi-history'),
@@ -416,6 +422,11 @@ app.whenReady().then(async () => {
       window.webContents.send(channels.tasksChanged, change);
     }
   });
+  server.onCanvasChanged((change) => {
+    if (activeRoot === change.root && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      window.webContents.send(channels.canvasChanged, change);
+    }
+  });
   ipcMain.handle(channels.gitChanges, (event, root, task) => {
     requireApplicationWindow(event);
     if (!activeRoot || activeRoot !== root || typeof task !== 'string') throw new Error('Invalid Git scope.');
@@ -442,6 +453,38 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || typeof path !== 'string') throw new Error('Invalid file preview request.');
     return server.readFile(activeRoot, path);
+  });
+  function canvasTask(event: IpcMainInvokeEvent, root: unknown, id: unknown) {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof id !== 'string' || !isTaskId(id)) throw new Error('Invalid canvas scope.');
+    return { root: activeRoot, id };
+  }
+  ipcMain.handle(channels.listCanvases, (event, root: unknown, id: unknown) => {
+    const task = canvasTask(event, root, id);
+    return server.listCanvases(task.root, task.id);
+  });
+  ipcMain.handle(channels.readCanvas, (event, root: unknown, id: unknown, file: unknown) => {
+    const task = canvasTask(event, root, id);
+    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    return server.readCanvas(task.root, task.id, file);
+  });
+  ipcMain.handle(channels.createCanvas, (event, root: unknown, id: unknown, file: unknown, example: unknown) => {
+    const task = canvasTask(event, root, id);
+    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    if (typeof example !== 'boolean') throw new Error('Invalid canvas template.');
+    return server.createCanvas(task.root, task.id, file, example);
+  });
+  ipcMain.handle(channels.editCanvasItem, (event, root: unknown, id: unknown, file: unknown, revision: unknown, change: unknown) => {
+    const task = canvasTask(event, root, id);
+    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    if (typeof revision !== 'string' || !/^"[0-9a-f]{64}"$/.test(revision)) throw new Error('Invalid canvas revision.');
+    return server.editCanvasItem(task.root, task.id, file, revision, change);
+  });
+  ipcMain.handle(channels.moveCanvasNodes, (event, root: unknown, id: unknown, file: unknown, revision: unknown, positions: unknown) => {
+    const task = canvasTask(event, root, id);
+    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    if (typeof revision !== 'string' || !/^"[0-9a-f]{64}"$/.test(revision)) throw new Error('Invalid canvas revision.');
+    return server.moveCanvasNodes(task.root, task.id, file, revision, positions);
   });
   ipcMain.handle(channels.updateTag, (event, root: unknown, id: unknown, action: unknown, tag: unknown) => {
     requireApplicationWindow(event);

@@ -1,0 +1,313 @@
+const assert = require('node:assert/strict');
+const apiId = '01a23c3b-348c-7b46-9400-e2397f738716';
+const webId = '01a23c3b-348c-7996-9611-9fe7ab5b8b0a';
+
+const { execFile } = require('node:child_process');
+const { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } = require('node:fs/promises');
+const path = require('node:path');
+const { test } = require('node:test');
+const { setTimeout: sleep } = require('node:timers/promises');
+const { promisify, isDeepStrictEqual } = require('node:util');
+const electron = require('electron');
+const { _electron } = require('playwright');
+
+const exec = promisify(execFile);
+const checkout = path.resolve(__dirname, '../..');
+const appDir = process.env.WORKSPACE_TEST_APP_DIR || checkout;
+const hcBinary = process.env.WORKSPACE_TEST_HC_BIN;
+const nodeWrapper = path.join(checkout, 'tools/run-with-node.sh');
+const proto = path.join(checkout, 'prototypes/canvas');
+const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+
+async function drag(page, node, dx, dy, duringDrag) {
+  await node.hover();
+  const box = await node.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const zoom = await node.evaluate(element => new DOMMatrix(getComputedStyle(element.closest('.react-flow__viewport')).transform).a);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(x + dx * zoom, y + dy * zoom, { steps: 8 });
+    await duringDrag?.();
+  } finally { await page.mouse.up(); }
+}
+
+const position = node => node.evaluate(element => {
+  const transform = new DOMMatrix(element.style.transform);
+  return { x: Math.round(transform.e), y: Math.round(transform.f) };
+});
+
+async function waitForLayout(file, expected) {
+  const deadline = Date.now() + 5000;
+  let layout;
+  do {
+    layout = JSON.parse(await readFile(file, 'utf8')).layout;
+    if (isDeepStrictEqual(layout, expected)) return;
+    await sleep(20);
+  } while (Date.now() < deadline);
+  assert.deepEqual(layout, expected);
+}
+
+async function openWorkspace(desktop, root) {
+  await desktop.evaluate(async ({ BrowserWindow, dialog, Menu }, root) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    const deadline = Date.now() + 5000;
+    do {
+      const item = Menu.getApplicationMenu()?.getMenuItemById('open-workspace');
+      if (item?.enabled) { item.click({}, BrowserWindow.getAllWindows()[0], {}); return; }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } while (Date.now() < deadline);
+    throw new Error('Open Workspace menu did not become enabled');
+  }, root);
+}
+
+test('canvas and Pi terminal edit the same task file in isolated Electron', { timeout: 45_000, skip: !hcBinary || process.platform === 'win32' }, async t => {
+  // Keep the isolated Herdr socket below macOS's UNIX socket path limit.
+  const scratch = await realpath(await mkdtemp('/tmp/ws-canvas-'));
+  const root = path.join(scratch, 'workspace');
+  const cwd = path.join(root, 'tasks/sample');
+  const name = 'architecture.canvas.json';
+  const file = path.join(cwd, name);
+  const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
+  const pi = path.join(scratch, 'pi-fixture');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run'),
+    WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: pi };
+  for (const key of Object.keys(env)) {
+    if ((key.startsWith('HC_') && key !== 'HC_SESSION') || key.startsWith('WORKSPACE_DELEGATION_')
+      || ['WORKSPACE_PI_PREVIEW_SOCKET', 'ELECTRON_RENDERER_URL'].includes(key)) delete env[key];
+  }
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
+  let desktop;
+  let coreStarted = false;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally {
+      try { if (coreStarted) await hc('server', 'stop', '--json'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  });
+  await Promise.all([scripts, cwd, path.join(root, 'tools'), path.join(root, '.the-workspace')].map(dir => mkdir(dir, { recursive: true })));
+  await mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 });
+  await cp(nodeWrapper, path.join(root, 'tools/run-with-node.sh'));
+  await cp(path.join(checkout, '.nvmrc'), path.join(root, '.nvmrc'));
+  const task = { id: 'sample', title: 'Canvas sample', path: cwd, tags: [], archived: false, error: null, markdown: '# Canvas sample' };
+  await writeFile(path.join(scripts, 'task.mjs'), `const task = ${JSON.stringify(task)};\nconsole.log(JSON.stringify(process.argv[2] === 'list' ? { tasks: [task] } : task));\n`);
+  await writeFile(pi, `#!/bin/bash
+    task_dir="$PWD"
+    printf 'Canvas fixture ready\\n'
+    while IFS= read -r line; do
+      if [[ "$line" == 'apply' ]]; then
+        (cd ${quote(checkout)} && \
+          bash ${quote(nodeWrapper)} node ${quote(path.join(proto, 'canvas.mjs'))} read "$task_dir" ${quote(name)} && \
+          bash ${quote(nodeWrapper)} node ${quote(path.join(proto, 'canvas.mjs'))} add "$task_dir" ${quote(name)} "$(< ${quote(path.join(proto, 'add-db.json'))})") \
+          && printf 'Canvas agent saved\\n'
+      fi
+    done
+  `, { mode: 0o700 });
+  const core = await hc('server', 'start', '--json');
+  coreStarted = true;
+  assert.equal(core.live, 0, 'Use an isolated core, never a user terminal');
+
+  desktop = await _electron.launch({ executablePath: electron, args: [appDir,
+    `--user-data-dir=${path.join(scratch, 'profile')}`, '--workspace-hidden-test-window'], env });
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(7500);
+  const errors = [];
+  page.on('pageerror', failure => errors.push(failure.message));
+  const window = await desktop.browserWindow(page);
+  await window.evaluate(view => view.setContentSize(1450, 800));
+  await openWorkspace(desktop, root);
+  await page.getByRole('button', { name: /^Canvas sample/ }).click();
+  const zones = page.getByRole('region', { name: 'Zone', exact: true });
+  const piZone = zones.first();
+  await piZone.locator('.xterm-rows').getByText('Canvas fixture ready', { exact: true }).waitFor();
+  await piZone.getByRole('button', { name: 'Split side by side' }).click();
+  await zones.nth(1).getByRole('button', { name: 'Open Canvas' }).click();
+  const canvas = zones.nth(1).getByRole('region', { name: 'Canvas' });
+  const picker = canvas.getByRole('combobox', { name: 'Canvas document' });
+  await canvas.getByRole('button', { name: 'New canvas' }).click();
+  const createPopup = page.getByRole('dialog', { name: 'New canvas' });
+  await createPopup.getByRole('textbox', { name: 'Canvas name' }).fill('architecture');
+  await createPopup.getByRole('checkbox', { name: 'Start with example' }).check();
+  await createPopup.getByRole('button', { name: 'Create canvas', exact: true }).click();
+  await createPopup.waitFor({ state: 'hidden' });
+  const api = canvas.getByTestId(`rf__node-${apiId}`);
+  await api.waitFor();
+  assert.equal(await canvas.getByRole('button', { name: 'Save canvas' }).count(), 0);
+  const original = await readFile(file);
+  await drag(page, api, 45, -90, async () => {
+    assert.deepEqual(await readFile(file), original, 'No frame is saved while the pointer is held');
+  });
+  await canvas.getByText('Autosaved.', { exact: true }).waitFor();
+  const moved = JSON.parse(await readFile(file, 'utf8'));
+  assert.ok(moved.layout[apiId].x > 370 && moved.layout[apiId].y < 210);
+  assert.deepEqual(await position(api), moved.layout[apiId]);
+  const viewport = canvas.locator('.react-flow__viewport');
+  const transform = () => viewport.evaluate(el => el.style.transform);
+  const zoomIn = await transform();
+  await canvas.getByRole('button', { name: 'Zoom Out', exact: false }).click();
+  await page.waitForFunction(value => document.querySelector('.canvas-flow .react-flow__viewport').style.transform !== value, zoomIn);
+  const zoomed = await transform();
+  const pane = await canvas.locator('.react-flow__pane').boundingBox();
+  await page.mouse.move(pane.x + 20, pane.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(pane.x + 55, pane.y + 50, { steps: 5 });
+  await page.mouse.up();
+  const view = await transform();
+  assert.notEqual(view, zoomed, 'Pan the diagram before moving API');
+  const pending = canvas.getByText('Canvas changed on disk.', { exact: true });
+  let afterCli, draft;
+  await drag(page, api, 0, 70, async () => {
+    draft = await position(api);
+    assert.ok(draft.y > moved.layout[apiId].y);
+    await piZone.locator('[data-terminal-input]').focus();
+    await page.keyboard.type('apply');
+    await page.keyboard.press('Enter');
+    await piZone.locator('.xterm-rows').getByText('Canvas agent saved', { exact: true }).waitFor();
+    afterCli = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(afterCli.layout[apiId], moved.layout[apiId], 'Pi saw the last completed move');
+    await pending.waitFor();
+    assert.equal(await canvas.getByTestId(`rf__node-${afterCli.edges.find(e => e.id === 'api-to-db').to}`).count(), 0, 'Do not replace an active drag');
+    assert.deepEqual(await position(api), draft);
+  });
+  await canvas.getByText('Autosaved and merged disk changes.', { exact: true }).waitFor();
+  await pending.waitFor({ state: 'hidden' });
+  assert.deepEqual(await position(api), draft);
+  assert.equal(await transform(), view, 'Merged save must preserve pan and zoom');
+  const actual = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(actual, { ...afterCli, layout: { ...afterCli.layout, [apiId]: draft } });
+  const dbId = afterCli.edges.find(e => e.id === 'api-to-db').to;
+  const db = canvas.getByTestId(`rf__node-${afterCli.edges.find(e => e.id === 'api-to-db').to}`);
+  assert.deepEqual(await position(db), afterCli.layout[dbId], 'Merged save must not lay out the new node again');
+  const edge = canvas.getByTestId('rf__edge-api-to-db');
+  const arrowPath = edge.locator('path[marker-end]');
+  await arrowPath.waitFor({ state: 'attached' });
+  const caption = canvas.locator('[data-canvas-caption="api-to-db"]');
+  await caption.getByText('READS_WRITES', { exact: true }).waitFor();
+  const description = caption.getByText('Czyta i zapisuje dane', { exact: true });
+  await description.waitFor();
+  const style = canvas.getByRole('combobox', { name: 'Connection style' });
+  const direction = canvas.getByRole('combobox', { name: 'Auto-layout direction' });
+  const straight = await arrowPath.getAttribute('d');
+  const bytesBeforeToggle = await readFile(file);
+  assert.equal(await style.inputValue(), 'straight');
+  assert.equal(await direction.inputValue(), 'LR');
+  await style.selectOption('orthogonal');
+  assert.notEqual(await arrowPath.getAttribute('d'), straight, 'A diagonal connection uses a different path in Orthogonal');
+  assert.equal(await description.isVisible(), true);
+  await style.selectOption('straight');
+  assert.equal(await arrowPath.getAttribute('d'), straight);
+  assert.equal(await direction.inputValue(), 'LR');
+  assert.equal(await transform(), view, 'Toggling the connection style preserves pan and zoom');
+  for (const [id, saved] of Object.entries(actual.layout)) {
+    assert.deepEqual(await position(canvas.getByTestId(`rf__node-${id}`)), saved);
+  }
+  assert.deepEqual(await readFile(file), bytesBeforeToggle, 'The connection style is not saved to the diagram');
+  const operation = JSON.parse(await readFile(path.join(proto, 'add-db.json'), 'utf8'));
+  assert.deepEqual(actual.nodes.find(node => node.id === dbId), { ...operation.node, id: dbId });
+  assert.deepEqual(actual.edges.find(edge => edge.id === 'api-to-db'), { ...operation.edge, to: dbId });
+  assert.deepEqual({ ...afterCli, nodes: afterCli.nodes.filter(node => node.id !== dbId), edges: afterCli.edges.filter(edge => edge.id !== 'api-to-db'),
+    layout: Object.fromEntries(Object.entries(afterCli.layout).filter(([id]) => id !== dbId)) }, moved);
+  const updated = structuredClone(actual);
+  updated.edges.find(edge => edge.id === 'api-to-db').props.description = 'Updated by an external writer';
+  await writeFile(`${file}.tmp`, JSON.stringify(updated));
+  await rename(`${file}.tmp`, file);
+  await caption.getByText('Updated by an external writer', { exact: true }).waitFor();
+  assert.equal(await transform(), view, 'Automatic refresh must preserve pan and zoom');
+  assert.deepEqual(await position(api), draft);
+  assert.deepEqual(await position(db), updated.layout[dbId]);
+  assert.equal(await pending.count(), 0);
+  const updatedBytes = await readFile(file);
+  await page.reload();
+  const web = canvas.getByTestId(`rf__node-${webId}`);
+  await web.click();
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await page.keyboard.down(modifier);
+  try { await api.click(); } finally { await page.keyboard.up(modifier); }
+  await canvas.getByRole('button', { name: 'Zoom Out', exact: false }).click();
+  assert.deepEqual(await readFile(file), updatedBytes, 'Opening, selection and zoom do not save');
+  await api.focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  const keyboardLayout = { ...updated.layout };
+  for (const id of [apiId, webId]) keyboardLayout[id] = { x: updated.layout[id].x + 5, y: updated.layout[id].y + 10 };
+  await waitForLayout(file, keyboardLayout);
+  assert.deepEqual(await position(api), keyboardLayout[apiId]);
+  assert.deepEqual(await position(web), keyboardLayout[webId]);
+
+  const openCanvas = zones.nth(1).getByRole('button', { name: 'Open Canvas' });
+  const closeCanvas = zones.nth(1).getByRole('button', { name: 'Close architecture', exact: true });
+  await canvas.getByRole('button', { name: 'Fit diagram' }).click();
+  await drag(page, db, 0, 55);
+  const dbDraft = await position(db);
+  assert.ok(dbDraft.y > actual.layout[dbId].y);
+  await closeCanvas.click();
+  await openCanvas.click();
+  await picker.selectOption(name);
+  await waitForLayout(file, { ...keyboardLayout, [dbId]: dbDraft });
+  assert.deepEqual(await position(db), dbDraft, 'Closing a module does not cancel a completed move');
+  await canvas.getByRole('button', { name: 'Fit diagram' }).click();
+
+  const conflict = JSON.parse(await readFile(file, 'utf8'));
+  conflict.layout[apiId] = { x: keyboardLayout[apiId].x + 40, y: keyboardLayout[apiId].y };
+  const conflictingBytes = JSON.stringify(conflict);
+  await drag(page, api, 0, 60, async () => {
+    await writeFile(`${file}.tmp`, conflictingBytes);
+    await rename(`${file}.tmp`, file);
+    await pending.waitFor();
+    assert.notDeepEqual(await position(api), conflict.layout[apiId], 'Watch updates must not replace an active drag');
+  });
+  const conflictingDraft = await position(api);
+  assert.ok(conflictingDraft.y > keyboardLayout[apiId].y);
+  const conflictAlert = canvas.getByRole('alert').filter({ hasText: `${apiId} was moved to a different position on disk` });
+  await conflictAlert.waitFor();
+  await closeCanvas.click();
+  await openCanvas.click();
+  await picker.selectOption(name);
+  await conflictAlert.waitFor();
+  assert.deepEqual(await position(api), conflictingDraft);
+  assert.equal(await readFile(file, 'utf8'), conflictingBytes);
+  await canvas.getByRole('button', { name: 'Retry autosave' }).waitFor();
+  await canvas.getByRole('button', { name: 'Refresh from disk' }).click();
+  await canvas.getByRole('button', { name: 'Keep editing' }).click();
+  assert.deepEqual(await position(api), conflictingDraft);
+  await canvas.getByRole('button', { name: 'Refresh from disk' }).click();
+  await canvas.getByRole('button', { name: 'Discard changes and refresh' }).click();
+  await canvas.getByText('Refreshed from disk.').waitFor();
+  assert.deepEqual(await position(api), conflict.layout[apiId]);
+  assert.equal(await canvas.getByRole('button', { name: 'Retry autosave' }).count(), 0);
+  await pending.waitFor({ state: 'hidden' });
+
+  await canvas.getByRole('button', { name: 'Auto-layout' }).click();
+  await canvas.getByText('Autosaved.', { exact: true }).waitFor();
+  const arranged = JSON.parse(await readFile(file, 'utf8'));
+  assert.notDeepEqual(arranged.layout, conflict.layout);
+  assert.deepEqual(arranged.layout, { [apiId]: await position(api), [webId]: await position(web), [dbId]: await position(db) });
+  const left = piZone.getByRole('region', { name: 'Canvas' });
+  await piZone.getByRole('button', { name: 'Add module' }).click();
+  await page.getByRole('button', { name: 'Open Canvas' }).click();
+  await left.getByRole('button', { name: 'New canvas' }).click();
+  await createPopup.getByRole('textbox', { name: 'Canvas name' }).fill('dependencies');
+  await createPopup.getByRole('button', { name: 'Create canvas', exact: true }).click();
+  await left.getByText(/^This canvas is empty/).waitFor();
+  const secondFile = path.join(cwd, 'dependencies.canvas.json');
+  const secondBytes = await readFile(secondFile);
+  async function checkDocumentTabs() {
+    await piZone.getByRole('tab', { name: 'dependencies', exact: true }).waitFor();
+    await zones.nth(1).getByRole('tab', { name: 'architecture', exact: true }).waitFor();
+    assert.equal(await picker.count(), 0);
+  }
+  await checkDocumentTabs();
+  await page.reload();
+  await left.getByText(/^This canvas is empty/).waitFor();
+  await api.waitFor();
+  await checkDocumentTabs();
+  assert.deepEqual(await readFile(secondFile), secondBytes);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), arranged);
+  await assert.rejects(page.evaluate(() => window.workspace.readCanvas('/another/root', 'sample', 'architecture.canvas.json')), /Invalid canvas scope/);
+  await assert.rejects(page.evaluate(root => window.workspace.createCanvas(root, '../elsewhere', 'architecture.canvas.json', false), root), /Invalid canvas scope/);
+  await assert.rejects(page.evaluate(root => window.workspace.readCanvas(root, 'sample', '../outside.canvas.json'), root), /lowercase letters/);
+  assert.deepEqual(errors, []);
+});

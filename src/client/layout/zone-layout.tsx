@@ -27,9 +27,9 @@ interface ZoneLayoutProps<Module> {
   onMoveModule(sourceId: string, moduleId: string, destinationId: string): void;
   moduleChoices: readonly ModuleChoice<Module>[];
   onAddModule(zoneId: string, module: Module): void;
-  moduleTitle(module: Module, moduleId: string): string;
+  moduleTitle(module: Module, moduleId: string, state?: ModuleState): string;
   renderTabIcon?(module: ZoneModule<Module>): ReactNode;
-  showTabMenu(x: number, y: number, canDetach: boolean, attachment?: string): Promise<TabMenuAction | null>;
+  showTabMenu(x: number, y: number, canDetach: boolean, attachment: string | undefined, module: ZoneModule<Module>, zoneId: string): Promise<TabMenuAction | null>;
   onOpenPiHistory?(moduleId: string, ref: PiHistoryRef): void;
   onRenameModule(moduleId: string, title?: string): void;
   moduleSignals?(module: ZoneModule<Module>): readonly ViewSignal[];
@@ -199,7 +199,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   async function openTabMenu(zoneId: string, module: ZoneModule<Module>, title: string, x: number, y: number) {
     const canDetach = moduleHandlesClose?.(module.value) ?? false;
     try {
-      const action = await showTabMenu(x, y, canDetach, attachments.current.get(module.id));
+      const action = await showTabMenu(x, y, canDetach, attachments.current.get(module.id), module, zoneId);
       if (action === 'rename') setNameEditor({ id: module.id, title, customized: module.title !== undefined });
       else if (action === 'detach' && canDetach) onCloseModule(zoneId, module.id);
       else if (typeof action === 'object' && action?.kind === 'open-pi-history' && action.ref.attachment === attachments.current.get(module.id)) {
@@ -259,7 +259,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
       const maximized = id === maximizedZone;
       const hidden = maximizedZone !== undefined && !maximized;
       const tabs = modules.map((module) => ({ id: module.id, module,
-        title: module.title ?? moduleTitle(module.value, module.id), triggerId: `${panelId(module.id)}-tab`, signals: moduleSignals?.(module) }));
+        title: module.title ?? moduleTitle(module.value, module.id, module.state), triggerId: `${panelId(module.id)}-tab`, signals: moduleSignals?.(module) }));
       function enterModule(module: ZoneModule<Module>) {
         onActivateModule(id, module.id);
         onEnterModule?.(module);

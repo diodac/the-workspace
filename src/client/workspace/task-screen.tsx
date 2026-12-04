@@ -1,10 +1,12 @@
-import { Globe, Moon } from 'lucide-react';
+import { Globe, Moon, Workflow } from 'lucide-react';
+import { canvasSuffix } from '../../shared/canvas.mts';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { Button } from '../ui/shadcn/button';
 import { ReviewProvider, ReviewSurface } from '../ui/review';
 import { GitChanges } from './git-changes';
 import { FileBrowser } from './file-browser';
+import { Canvas } from './canvas';
 import { ImageViewer } from '../ui/image-viewer';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { isManualBrowserId, manualBrowserId, type BrowserOpenRequest } from '../../shared/browser';
@@ -12,7 +14,7 @@ import { type PiSourceNavigation, usePiSource } from './pi-source';
 import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
 import { ZoneLayout } from '../layout/zone-layout';
 import { useZoneLayout } from '../layout/use-zone-layout';
-import { activateModule, addModule, findZone } from '../layout/zone-tree';
+import { activateModule, addModule, findZone, setModuleState } from '../layout/zone-tree';
 import type { ModuleState, ZoneModule, ZoneTree } from '../layout/zone-tree';
 import { displayError } from './display-error';
 import type { ViewSignal } from '../ui/signal-indicators';
@@ -26,13 +28,13 @@ import { useScreenPiFocus } from './use-screen-pi-focus';
 import { requestPiResponse } from './pi-response-preview';
 import { isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
 import { isMcpAppsModule, useMcpAppModules, useSubagentMcpApps } from './mcp-apps';
-import { addStartedPi, isLeadPiModule, isParentModule, isPiModule, isSubagentModule, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
+import { addStartedPi, canvasDocument, isLeadPiModule, isParentModule, isPiModule, isSubagentModule, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
 import type { TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
 import { childValue, discoverSubagentTabs, isParentOf, ParentAgentMenu, parentValue, SubagentMenu } from './subagent-tabs';
 
-const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'browser-for-pi' | TaskPreviewModule, string> = {
+const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'browser-for-pi' | 'canvas' | TaskPreviewModule, string> = {
   shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser', 'browser-for-pi': 'Browser',
-  'pi-response': 'Pi response', 'image-preview': 'Image preview',
+  canvas: 'Canvas', 'pi-response': 'Pi response', 'image-preview': 'Image preview',
 };
 function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'navigation-source' }> {
   if (isParentModule(module)) return { kind: 'pi-session', key: module.slice(7) };
@@ -130,7 +132,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     { value: 'briefing', label: 'Add Briefing' },
     { value: 'files', label: 'Browse files' },
     ...(canRun ? [{ value: 'git', label: 'View Git changes' }, { value: 'browser', label: 'Open Browser' },
-      { value: 'browser-for-pi', label: 'Open Browser for Pi' }] as const : []),
+      { value: 'browser-for-pi', label: 'Open Browser for Pi' }, { value: 'canvas', label: 'Open Canvas' }] as const : []),
   ] as const;
   useAcknowledgeVisibleCompletions(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
   const { setTree, setMaximizedZone, close, controls, showPreview } = useZoneLayout<TaskModule, TaskLayout>(setLayout);
@@ -157,6 +159,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
       return next === current ? current : { ...current, ...next };
     });
   }, [canRun, subagents, tree]);
+  const [canvasCreateTab, setCanvasCreateTab] = useState<string>();
   const [layoutSaveFailed, setLayoutSaveFailed] = useState(false);
   const [browserTabs, setBrowserTabs] = useState<ReadonlyMap<string, BrowserTabInfo>>(() => new Map());
   const [piAttachments, setPiAttachments] = useState<ReadonlyMap<string, string>>(() => new Map());
@@ -309,13 +312,24 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
         onAddModule={add}
         onEnterModule={({ id, value }) => setTerminalFocus(isPiModule(value) || value === 'shell'
           ? { moduleId: id, source: 'activation' } : undefined)}
-        showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
+        showTabMenu={async (x, y, canDetach, attachment, module, zoneId) => {
+          if (module.value !== 'canvas') return window.workspace.showTabMenu(root, x, y, canDetach, attachment);
+          const files = await window.workspace.listCanvases(root, task.id);
+          const action = await window.workspace.showTabMenu(root, x, y, canDetach, attachment, files);
+          if (action === 'new-canvas') {
+            setTree(current => activateModule(current, zoneId, module.id));
+            setCanvasCreateTab(module.id);
+          } else if (action && typeof action === 'object' && action.kind === 'choose-canvas') {
+            setTree(current => activateModule(setModuleState(current, module.id, { file: action.file }), zoneId, module.id));
+          } else return action;
+          return null;
+        }}
         onOpenPiHistory={history.open}
         moduleReference={history.sourceModuleId}
-        moduleTitle={(module, id) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
+        moduleTitle={(module, id, state) => module === 'canvas' ? canvasDocument(state)?.slice(0, -canvasSuffix.length) || 'Canvas' : module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
           ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? mcpApps.title(module) : isPiHistoryModule(module) ? 'Pi History'
           : isTerminalLink(module) ? terminalObserverTitle(module) : moduleTitles[module]}
-        renderTabIcon={({ value, id }) => value === 'browser' && !browserTabs.get(id)?.loading
+        renderTabIcon={({ value, id }) => value === 'canvas' ? <Workflow size={14} aria-hidden="true" /> : value === 'browser' && !browserTabs.get(id)?.loading
           ? <Globe size={14} /> : null}
         moduleSignals={moduleSignals}
         renderTabActions={renderAgentActions}
@@ -323,6 +337,10 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
         renderModule={(module, { moduleId, zoneId, selected, state, actionsHost, onAttachmentChange }) => module === 'briefing'
           ? <Briefing root={root} task={task} />
           : module === 'git' ? <GitChanges root={root} task={task.id} />
+          : module === 'canvas' ? <Canvas key={layoutKey} root={root} taskId={task.id} selectedFile={canvasDocument(state)}
+            visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}
+            showCreate={canvasCreateTab === moduleId} setShowCreate={open => setCanvasCreateTab(open ? moduleId : undefined)}
+            onSelect={(file) => setTree(current => setModuleState(current, moduleId, { file }))} />
           : module === 'files' ? <FileBrowser root={root} taskId={task.id} selected={filePreviews[moduleId]}
             onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />
           : module === 'browser' ? <BrowserView root={root} taskId={task.id} id={moduleId}

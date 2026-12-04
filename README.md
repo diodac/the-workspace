@@ -33,6 +33,6 @@ This installs the task CLI and template, not the desktop app. It does not requir
 
 ## Documentation
 
-- [Workspace guide](docs/workspace.md) — tasks, files, Git, Inbox, and Jira.
+- [Workspace guide](docs/workspace.md) — tasks, files, Git, Inbox, Jira, and [Canvas](docs/workspace.md#canvas).
 - [Pi guide](docs/pi.md) — [extension installer](docs/pi.md#install-pi-extensions), terminals, previews, delegation, Browser, and MCP Apps.
 - [Development](docs/development.md) — local development, tests, and installer packaging.

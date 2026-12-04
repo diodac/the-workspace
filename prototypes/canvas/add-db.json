@@ -1,0 +1,1 @@
+{"node":{"labels":["Database"],"props":{"name":"PostgreSQL","engine":"postgres"}},"edge":{"id":"api-to-db","from":"01a23c3b-348c-7b46-9400-e2397f738716","label":"READS_WRITES","props":{"description":"Czyta i zapisuje dane"}}}

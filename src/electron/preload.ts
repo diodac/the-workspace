@@ -1,10 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { channels } from '../shared/desktop-api';
 import type { DesktopApi, TasksChanged } from '../shared/desktop-api';
+import type { CanvasesChanged } from '../shared/canvas.mts';
 
 const taskListeners = new Set<(change: TasksChanged) => void>();
 function deliverTaskChange(_event: unknown, change: TasksChanged) {
   for (const listener of taskListeners) listener(change);
+}
+const canvasListeners = new Set<(change: CanvasesChanged) => void>();
+function deliverCanvasChange(_event: unknown, change: CanvasesChanged) {
+  for (const listener of canvasListeners) listener(change);
 }
 
 const api: DesktopApi = {
@@ -41,7 +46,7 @@ const api: DesktopApi = {
   chooseWorkspace: () => ipcRenderer.invoke(channels.chooseWorkspace),
   restoreWorkspace: () => ipcRenderer.invoke(channels.restoreWorkspace),
   saveOpenTabs: (root, tabs, selectedTab) => ipcRenderer.invoke(channels.saveOpenTabs, root, tabs, selectedTab),
-  showTabMenu: (root, x, y, canDetach = false, attachment) => ipcRenderer.invoke(channels.tabMenu, root, x, y, canDetach, attachment),
+  showTabMenu: (root, x, y, canDetach = false, attachment, canvasFiles) => ipcRenderer.invoke(channels.tabMenu, root, x, y, canDetach, attachment, canvasFiles),
   listTasks: (root) => ipcRenderer.invoke(channels.listTasks, root),
   onTasksChanged: (listener) => {
     if (!taskListeners.size) ipcRenderer.on(channels.tasksChanged, deliverTaskChange);
@@ -56,6 +61,19 @@ const api: DesktopApi = {
   listFiles: (root, task, path) => ipcRenderer.invoke(channels.listFiles, root, task, path),
   readFile: (root, path) => ipcRenderer.invoke(channels.readFile, root, path),
   getFileVersion: (root, path) => ipcRenderer.invoke(channels.fileVersion, root, path),
+  onCanvasChanged: (listener) => {
+    if (!canvasListeners.size) ipcRenderer.on(channels.canvasChanged, deliverCanvasChange);
+    canvasListeners.add(listener);
+    return () => {
+      canvasListeners.delete(listener);
+      if (!canvasListeners.size) ipcRenderer.removeListener(channels.canvasChanged, deliverCanvasChange);
+    };
+  },
+  listCanvases: (root, taskId) => ipcRenderer.invoke(channels.listCanvases, root, taskId),
+  readCanvas: (root, taskId, file) => ipcRenderer.invoke(channels.readCanvas, root, taskId, file),
+  createCanvas: (root, taskId, file, example) => ipcRenderer.invoke(channels.createCanvas, root, taskId, file, example),
+  editCanvasItem: (root, taskId, file, revision, change) => ipcRenderer.invoke(channels.editCanvasItem, root, taskId, file, revision, change),
+  moveCanvasNodes: (root, taskId, file, revision, positions) => ipcRenderer.invoke(channels.moveCanvasNodes, root, taskId, file, revision, positions),
   updateTag: (root, id, action, tag) => ipcRenderer.invoke(channels.updateTag, root, id, action, tag),
   openWebLink: href => ipcRenderer.invoke(channels.openWebLink, href),
   onOpenSettings: listener => {

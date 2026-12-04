@@ -2,6 +2,7 @@ import { watch, type FSWatcher, type Stats } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isTaskId } from '../shared/workspace-links';
+import { isCanvasFileName, type CanvasFileChange } from '../shared/canvas.mts';
 
 async function statIfPresent(path: string) {
   try { return await lstat(path); }
@@ -16,11 +17,14 @@ function isMissing(error: unknown): boolean {
 }
 
 // Watch directories so saves by rename do not orphan a briefing's watch.
-export function watchActiveTasks(root: string, changed: (taskIds: string[]) => void, onError: (error: unknown) => void): () => void {
+export function watchActiveTasks(root: string, changed: (taskIds: string[]) => void, onError: (error: unknown) => void,
+  canvasChanged?: (files: CanvasFileChange[]) => void): () => void {
   const tasksDir = join(root, 'tasks');
   const handles = new Map<string, { identity: string; watcher: FSWatcher }>();
   let previous = new Map<string, { id: string; identity: string }>();
   const pending = new Set<string>();
+  const canvases = new Map<string, Set<CanvasFileChange['file']>>();
+  let notifyCatalog = false;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let scanning = false;
@@ -28,12 +32,25 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
   let closed = false;
   let needsSnapshot = true;
 
+  function markCanvas(taskId: string, file: CanvasFileChange['file']) {
+    if (!canvasChanged) return;
+    const names = canvases.get(taskId);
+    if (file === null || !names) canvases.set(taskId, new Set([file]));
+    else if (!names.has(null)) names.add(file);
+  }
+
   function notify() {
     clearTimeout(debounce);
     debounce = setTimeout(() => {
+      if (closed) return;
       const ids = [...pending];
+      const files = [...canvases].flatMap(([taskId, names]) => [...names].map(file => ({ taskId, file })));
+      const catalog = notifyCatalog;
       pending.clear();
-      if (!closed) changed(ids);
+      canvases.clear();
+      notifyCatalog = false;
+      if (catalog) changed(ids);
+      if (!closed && files.length) canvasChanged?.(files);
     }, 120);
   }
 
@@ -96,7 +113,8 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
           if (closed) return;
           if (!taskStat?.isDirectory()) continue;
           const identity = attach(task, taskStat, (name) => {
-            if (name === null || name === `${id}.md`) { pending.add(id); notify(); }
+            if (name === null || name === `${id}.md`) { pending.add(id); notifyCatalog = true; notify(); }
+            if (canvasChanged && (name === null || isCanvasFileName(name))) { markCanvas(id, name); notify(); }
             if (name === null || name === 'tasks') void reconcile();
           });
           keep.add(task);
@@ -111,13 +129,20 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
         handles.delete(path);
       }
       for (const [path, { id, identity }] of found) {
-        if (needsSnapshot || previous.get(path)?.identity !== identity) pending.add(id);
+        if (needsSnapshot || previous.get(path)?.identity !== identity) {
+          pending.add(id);
+          markCanvas(id, null);
+        }
       }
       for (const [path, { id }] of previous) {
-        if (!found.has(path)) pending.add(id);
+        if (!found.has(path)) {
+          pending.add(id);
+          markCanvas(id, null);
+        }
       }
       previous = found;
-      if (needsSnapshot || pending.size) notify();
+      if (needsSnapshot || pending.size) notifyCatalog = true;
+      if (notifyCatalog || canvases.size) notify();
       needsSnapshot = false;
     } catch (error) { retryScan(error); }
     finally {
