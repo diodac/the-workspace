@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
-import type { BrowserWindow, Session, WebContentsView } from 'electron';
+import type { BrowserWindow, Session, WebContents, WebContentsView } from 'electron';
+import { installBrowserGuestLinks } from './browser-guest-links';
 import { readBrowserToolAction, sameBrowserContext, type BrowserOpenRequest, type BrowserScope, type BrowserState, type BrowserToolAction } from '../shared/browser';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 
@@ -507,6 +508,37 @@ test('modified-link chooser binds its candidates and document and never auto-pic
   newContents.commit(`${first}-changed`, true);
   await assert.rejects(f.browser.command(f.owner, next, { action: 'choose-link-pi', attachment: f.attachment, token }), /no longer available/);
   assert.equal(contents.getURL(), first);
+});
+
+test('guest click reports require one spatially matched input pair from the live main document', () => {
+  const contents = Object.assign(new EventEmitter(), { ipc: new EventEmitter(), mainFrame: {}, isDestroyed: () => false, getZoomFactor: () => 1.5 });
+  const click = 'workspace:browser-guest-link';
+  const opened: string[] = [];
+  let token: string | undefined = 'document-1';
+  installBrowserGuestLinks(contents as unknown as WebContents, () => token ? { token, url: first } : undefined, url => opened.push(url));
+  const actual = { sender: contents, senderFrame: contents.mainFrame };
+  const report = { page: first, url: second, key: 'control', downX: 20, downY: 40, x: 24, y: 40 };
+  function pair() {
+    contents.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left', x: 30, y: 60 });
+    contents.emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left', x: 36, y: 60 });
+  }
+  contents.ipc.emit(click, actual, report); // No native gesture.
+  pair();
+  contents.ipc.emit(click, { ...actual, senderFrame: {} }, report);
+  contents.ipc.emit(click, { ...actual, sender: {} }, report);
+  assert.deepEqual(opened, []);
+  contents.ipc.emit(click, actual, report);
+  contents.ipc.emit(click, actual, report); // One shot.
+  pair();
+  token = 'document-2'; // Same URL, different settled document.
+  contents.ipc.emit(click, actual, report);
+  pair();
+  contents.ipc.emit(click, actual, { ...report, x: 84 });
+  contents.ipc.emit(click, actual, report); // A rejected report consumes the pair, too.
+  pair();
+  token = undefined; // Focus or placement lost before delivery.
+  contents.ipc.emit(click, actual, report);
+  assert.deepEqual(opened, [second]);
 });
 
 test('native guest link menu only opens unshared and rejects stale source tokens', async t => {

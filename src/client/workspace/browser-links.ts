@@ -27,7 +27,8 @@ export function useBrowserLinks(context: BrowserContext, active: boolean, termin
   const onRequest = useEffectEvent((request: BrowserOpenRequest) => {
     if (!active || !sameBrowserContext(context, request)) return;
     if ('link' in request) {
-      seed(request.link.sourceId, request.id, { url: request.link.url, attachments: [] });
+      seed(request.link.sourceId, request.id, { url: request.link.url,
+        attachments: request.link.share ? browserLinkAttachments(terminals) : [] });
     } else {
       const source = terminals.find(({ attachment }) => request.attachments.includes(attachment));
       if (source) openCard(source.moduleId, request.id);

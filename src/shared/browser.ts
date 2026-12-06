@@ -3,7 +3,7 @@ import { webUrl } from './web-url';
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserContext = { root: string } & ({ taskId: string; workspaceTabId?: never } | { workspaceTabId: string; taskId?: never });
 export type BrowserScope = BrowserContext & { id: string };
-export type BrowserOpenRequest = BrowserScope & ({ attachments: string[] } | { link: { url: string; sourceId: string } });
+export type BrowserOpenRequest = BrowserScope & ({ attachments: string[] } | { link: { url: string; sourceId: string; share?: true } });
 export type BrowserLinkIntent = { url: string; attachments: string[] };
 export const sameBrowserContext = (a: BrowserContext, b: BrowserContext) =>
   a.root === b.root && a.taskId === b.taskId && a.workspaceTabId === b.workspaceTabId;

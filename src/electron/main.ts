@@ -23,6 +23,7 @@ import { readWindowState, saveWindowState } from './window-state';
 import { createJiraCredentialStore } from './jira-credentials';
 import { installApplicationMenu, updateApplicationMenu } from './application-menu';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
+import browserGuestLinkPreload from './browser-guest-link-preload.cjs?asset';
 import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
 import { browserManualProfiles, browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
@@ -44,6 +45,8 @@ const canvas = createCanvasViews();
 const browser = createBrowserViews({
   View: WebContentsView,
   profile: browserProfile,
+  // Recheck the guest input, isolated-world and frame ordering on upgrade.
+  guestLinkPreload: process.versions.electron === '45.4.1' ? browserGuestLinkPreload : undefined,
   // Re-audit the native child creation and navigation order before bumping this version.
   manualProfiles: browserManualProfiles,
   nativePopups: process.versions.electron === '45.4.1',

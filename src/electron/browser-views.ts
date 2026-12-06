@@ -7,6 +7,7 @@ import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } fro
 import { createBrowserChannels, type BrowserPiEndpoint } from './browser-bridge';
 import { browserDiagnosticsWindowMs, readBrowserDiagnostics } from './browser-diagnostics';
 import { createBrowserFind } from './browser-find';
+import { installBrowserGuestLinks } from './browser-guest-links';
 import type { createBrowserHistoryStore } from './browser-history';
 import { createBrowserPopups, lockPrivateBrowserSurface, privateBrowserPreferences } from './browser-popups';
 import { createBrowserSessions, type BrowserSessionWork } from './browser-sessions';
@@ -63,13 +64,14 @@ export function readBrowserRequest(root: string | undefined, scope: unknown, inp
   throw new Error('Invalid browser command.');
 }
 
-export function createBrowserViews({ View, profile, manualProfiles, nativePopups = false, openExternal, offerLink, resolvePi, watchPiEnd, publish, publishFind, requestOpen, approveOrigin, history, historyChanged }: {
+export function createBrowserViews({ View, profile, manualProfiles, nativePopups = false, openExternal, offerLink, guestLinkPreload, resolvePi, watchPiEnd, publish, publishFind, requestOpen, approveOrigin, history, historyChanged }: {
   View: typeof WebContentsView;
   profile(root: string): Session;
   manualProfiles?: { acquire(root: string): Session; retire(root: string): () => Promise<void> };
   nativePopups?: boolean;
   openExternal(url: string): Promise<void>;
   offerLink?(owner: BrowserWindow, openUnshared: () => void): void;
+  guestLinkPreload?: string;
   history: ReturnType<typeof createBrowserHistoryStore>;
   historyChanged(root: string): void;
   resolvePi: ResolvePi;
@@ -106,9 +108,10 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
     if (manual && (!isolated || isolated === regular)) throw new Error('The manual Browser profile is unavailable.');
     const popupAvailable = nativePopups && popupPresentation;
     const session = isolated || regular;
-    const surface = new View({ webPreferences: isolated ? { ...privateBrowserPreferences, session } : {
+    const webPreferences = isolated ? { ...privateBrowserPreferences, session } : {
       session, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false, devTools: false, disableDialogs: true,
-    } });
+    };
+    const surface = new View({ webPreferences: guestLinkPreload ? { ...webPreferences, preload: guestLinkPreload } : webPreferences });
     return createBrowserView(surface, owner, scope, resolvePath, (state) => publish(owner, state), (event) => publishFind(owner, event), (url) => {
       if (manual || clearing.has(scope.root)) return;
       void history.record(scope.root, url).then((stored) => {
@@ -123,7 +126,11 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
         try { requestOpen(owner, { ...scope, id: randomUUID(), link: { url, sourceId: scope.id } }); }
         catch { /* The owning screen closed. */ }
       });
-    }));
+    }), guestLinkPreload ? url => {
+      if (clearing.has(scope.root)) return;
+      try { requestOpen(owner, { ...scope, id: randomUUID(), link: { url, sourceId: scope.id, share: true } }); }
+      catch { /* The owning screen closed. */ }
+    } : undefined);
   }
 
   async function clearHistory(root: string) {
@@ -392,7 +399,7 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
 function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: BrowserScope, resolvePi: ResolvePiPath,
   publish: (state: BrowserState) => void, publishFind: (event: BrowserFindEvent) => void, recordVisit: (url: string) => void,
   isolation: { View: typeof WebContentsView; session: Session } | undefined, popupAvailable: boolean,
-  offerLink?: (url: string, verify: () => boolean) => void) {
+  offerLink?: (url: string, verify: () => boolean) => void, followGuestLink?: (url: string) => void) {
   const manual = Boolean(isolation);
   const contents = view.webContents;
   // A card that was closed or navigated by the user while an origin prompt
@@ -708,6 +715,11 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     }
     return { action: 'deny' };
   });
+  if (followGuestLink) installBrowserGuestLinks(contents, () => {
+    if (busy || !state.externalPage || popup?.active() || !foreground(owner) || !contents.isFocused()) return;
+    const url = approvedExternalUrl();
+    if (url) return { token: state.externalPage, url };
+  }, followGuestLink);
   if (offerLink) contents.on('context-menu', (_event, params) => {
     // Native menu choice opens a detached GET, but never creates a Pi grant.
     // A window-open disposition doesn't prove which guest link was clicked.
