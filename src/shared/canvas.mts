@@ -16,6 +16,7 @@ export const maxCardSize = 4096;
 export const defaultCanvasNodeLabel = 'Node';
 export const defaultCanvasRelation = 'LINKED_WITH';
 export type CanvasCreateNode = { kind: 'create-node'; name: string; position: CanvasPosition | null }
+  | { kind: 'duplicate-node'; id: string }
   | { kind: 'create-connected-node'; name: string; from: string; position: CanvasPosition };
 export type CanvasResize = { kind: 'resize'; id: string; size: typeof card; position: CanvasPosition };
 export const captionMaxWidth = 160;
@@ -27,6 +28,7 @@ export const canvasColors = ['slate', 'red', 'orange', 'amber', 'green', 'teal',
 export type CanvasColor = typeof canvasColors[number];
 export type CanvasStyle = { fill?: CanvasColor; stroke?: CanvasColor; width?: 1 | 2 | 4 };
 export type CanvasDelete = { kind: 'delete'; target: 'node' | 'edge'; id: string };
+export type CanvasSelectionStyle = { kind: 'selection-style'; nodes: string[]; edges: string[]; key: keyof CanvasStyle; value: CanvasStyle[keyof CanvasStyle] | null };
 export type CanvasStyleEdit = { kind: 'style'; target: 'node' | 'edge'; id: string; style: CanvasStyle };
 function validateStyle(style: unknown): asserts style is CanvasStyle {
   check(record(style) && Object.entries(style).every(([k, v]) => k === 'width' ? [1, 2, 4].includes(v as number)
@@ -59,7 +61,7 @@ function validateNode(node: unknown): asserts node is CanvasNode {
   if ('style' in node) { validateStyle(node.style); keys.push('style'); }
   if ('size' in node) { validateSize(node.size); keys.push('size'); }
   shape(node, keys, 'Node');
-  check(isNodeId(node.id) && Array.isArray(node.labels) && node.labels.length && node.labels.every(text)
+  check(isNodeId(node.id) && Array.isArray(node.labels) && node.labels.every(text)
     && record(node.props) && text(node.props.name), 'Node requires a UUIDv7 ID, labels and props.name');
 }
 
@@ -228,6 +230,28 @@ export function setCanvasStyle(diagram: CanvasDiagram, operation: unknown): Canv
 
 export function editCanvasItem(diagram: CanvasDiagram, change: unknown): CanvasDiagram {
   check(record(change), 'Invalid canvas edit');
+  if (change.kind === 'selection-style') {
+    shape(change, ['kind', 'nodes', 'edges', 'key', 'value'], 'Selection style');
+    const { key, value } = change;
+    check(key === 'fill' || key === 'stroke' || key === 'width', 'Invalid style property');
+    if (value !== null) validateStyle({ [key]: value });
+    function patch<T extends CanvasNode | CanvasEdge>(items: T[], ids: unknown) {
+      check(Array.isArray(ids) && ids.every(v => typeof v === 'string'), 'Invalid selection');
+      const remaining = new Set(ids);
+      const result = items.map(item => {
+        if (!remaining.delete(item.id)) return item;
+        const style = { ...item.style, [key as keyof CanvasStyle]: value };
+        if (value === null) delete style[key as keyof CanvasStyle];
+        validateStyle(style);
+        const next = { ...item };
+        if (Object.keys(style).length) next.style = style; else delete next.style;
+        return next;
+      });
+      check(!remaining.size, 'Selected item no longer exists');
+      return result;
+    }
+    return { ...diagram, nodes: patch(diagram.nodes, change.nodes), edges: patch(diagram.edges, change.edges) };
+  }
   if (change.kind === 'resize') {
     shape(change, ['kind', 'id', 'size', 'position'], 'Resize node');
     const { id, size, position } = change;
@@ -320,6 +344,17 @@ function insertEdge(diagram: CanvasDiagram, edge: unknown): CanvasDiagram {
 }
 
 export function createCanvasCard(diagram: CanvasDiagram, change: unknown, id: string): CanvasDiagram {
+  if (record(change) && change.kind === 'duplicate-node') {
+    shape(change, ['kind', 'id'], 'Duplicate node');
+    const source = diagram.nodes.find(n => n.id === change.id);
+    check(source, 'Card no longer exists');
+    const node = { ...structuredClone(source), id, props: { ...structuredClone(source.props), name: `${source.props.name} (copy)` } };
+    const size = source.size ?? card;
+    const anchor = diagram.layout[source.id];
+    const position = freeCardPosition(diagram, { x: anchor.x + size.width + nodeGap, y: anchor.y }, size);
+    validatePosition(position);
+    return { ...diagram, nodes: [...diagram.nodes, node], layout: { ...diagram.layout, [id]: position } };
+  }
   if (record(change) && change.kind === 'create-connected-node') {
     shape(change, ['kind', 'name', 'from', 'position'], 'Create connected node');
     check(text(change.name), 'Enter a card name');
@@ -335,7 +370,7 @@ export function createCanvasCard(diagram: CanvasDiagram, change: unknown, id: st
 
 export function addStandaloneNode(diagram: CanvasDiagram, operation: unknown, nodeId: string, placement: CanvasPosition | null = null): CanvasDiagram {
   check(record(operation), 'Expected node properties');
-  const fields = { labels: [defaultCanvasNodeLabel], ...operation };
+  const fields = { labels: [], ...operation };
   shape(fields, ['labels', 'props'], 'New node');
   const node = { ...fields, id: nodeId };
   validateNode(node);
@@ -345,14 +380,13 @@ export function addStandaloneNode(diagram: CanvasDiagram, operation: unknown, no
   return { ...diagram, nodes: [...diagram.nodes, node], layout: { ...diagram.layout, [node.id]: position } };
 }
 
-function freeCardPosition(diagram: CanvasDiagram) {
-  const position = { x: 32, y: 32 };
+function freeCardPosition(diagram: CanvasDiagram, position = { x: 32, y: 32 }, size = card) {
   // Find the first free slot in the starting column without moving existing cards.
   const boxes = diagram.nodes.map(n => ({ ...diagram.layout[n.id], ...(n.size ?? card) }))
-    .filter(b => b.x < position.x + card.width + nodeGap && position.x < b.x + b.width + nodeGap)
+    .filter(b => b.x < position.x + size.width + nodeGap && position.x < b.x + b.width + nodeGap)
     .sort((a, b) => a.y - b.y);
   for (const b of boxes) {
-    if (position.y + card.height + nodeGap <= b.y) break;
+    if (position.y + size.height + nodeGap <= b.y) break;
     position.y = Math.max(position.y, b.y + b.height + nodeGap);
   }
   return position;
@@ -360,9 +394,11 @@ function freeCardPosition(diagram: CanvasDiagram) {
 
 export function addGeneratedNode(diagram: CanvasDiagram, operation: unknown, nodeId: string): CanvasDiagram {
   shape(operation, ['node', 'edge'], 'Add operation');
-  shape(operation.node, ['labels', 'props'], 'New node');
+  check(record(operation.node), 'Expected node properties');
+  const node = { labels: [], ...operation.node };
+  shape(node, ['labels', 'props'], 'New node');
   shape(operation.edge, ['id', 'from', 'label', 'props'], 'Incoming edge');
-  return addLinked(diagram, { node: { ...operation.node, id: nodeId }, edge: { ...operation.edge, to: nodeId } });
+  return addLinked(diagram, { node: { ...node, id: nodeId }, edge: { ...operation.edge, to: nodeId } });
 }
 
 export function addLinked(diagram: CanvasDiagram, operation: unknown): CanvasDiagram {

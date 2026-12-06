@@ -93,11 +93,15 @@ test('canvas node label chips support keyboard selection, creation and removal w
   await dialog.getByRole('option', { name: 'Add “Queue Label”' }).waitFor();
   await labels.press('Enter');
   await dialog.getByRole('button', { name: 'Remove Queue Label' }).waitFor();
+  await page.mouse.move(0, 0); // Keep pointer hover from competing with keyboard navigation.
   await labels.fill('mesh');
   const addMesh = dialog.getByRole('option', { name: 'Add “mesh”' });
   await addMesh.waitFor();
+  // Rendering the list and auto-highlighting its first option are separate updates.
+  const highlighted = id => page.waitForFunction(optionId => document.activeElement?.getAttribute('aria-activedescendant') === optionId, id);
+  await highlighted(await dialog.getByRole('option', { name: 'Service mesh', exact: true }).getAttribute('id'));
   await labels.press('ArrowDown');
-  assert.equal(await labels.getAttribute('aria-activedescendant'), await addMesh.getAttribute('id'));
+  await highlighted(await addMesh.getAttribute('id'));
   await labels.press('Enter');
   await dialog.getByRole('button', { name: 'Remove mesh', exact: true }).click();
   assert.equal(await isFocused(labels), true);
@@ -127,9 +131,7 @@ test('canvas node label chips support keyboard selection, creation and removal w
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await dialog.getByRole('button', { name: 'Remove Legacy' }).click();
-  assert.equal(await dialog.getByRole('button', { name: 'Apply' }).isDisabled(), true);
-  await labels.press('Enter');
-  assert.deepEqual(JSON.parse(await saved.textContent()).labels, expected);
-  await labels.press('Escape');
+  await dialog.getByRole('button', { name: 'Apply' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  assert.deepEqual(JSON.parse(await saved.textContent()).labels, []);
 });

@@ -143,6 +143,72 @@ test('dropping a connection creates a positioned card and outgoing edge in one u
   assert.deepEqual(await edit(saved.revision, { kind: 'undo' }), base);
 });
 
+test('duplicate copies presentation and metadata without connections; one undo restores the original', async t => {
+  const { root, api, create } = await fixture(t);
+  const edit = (revision: string, change: unknown) => api.edit(root, 'child', first, revision, change, active);
+  const resized = await edit((await create()).revision, { kind: 'resize', id: apiId, size: { width: 300, height: 130 }, position: { x: -40, y: -70 } });
+  const base = await edit(resized.revision, { kind: 'style', target: 'node', id: apiId, style: { fill: 'blue' } });
+  const request = { kind: 'duplicate-node', id: apiId };
+  await assert.rejects(edit(resized.revision, request), /changed while editing/);
+  const next = await edit(base.revision, request);
+  const source = base.diagram.nodes.find(n => n.id === apiId)!;
+  const copy = next.diagram.nodes.find(n => !base.diagram.layout[n.id])!;
+  assert.deepEqual(copy, { ...source, id: copy.id, props: { ...source.props, name: `${source.props.name} (copy)` } });
+  assert.ok(next.diagram.layout[copy.id].x >= base.diagram.layout[apiId].x + 300);
+  assert.deepEqual(next.diagram.edges, base.diagram.edges);
+  assert.deepEqual(await edit(next.revision, { kind: 'undo' }), base);
+});
+
+test('batch adds a named sequence atomically and leaves original geometry intact', async t => {
+  const { root, api, create } = await fixture(t);
+  const base = await create();
+  const edit = (revision: string, change: unknown) => api.edit(root, 'child', first, revision, change, active);
+  const op = { kind: 'batch', names: ['build', 'deploy', 'verify'], anchor: apiId, mode: 'chain', direction: 'LR' };
+  await assert.rejects(edit(base.revision, { ...op, names: ['ok', ' '] }), /names/);
+  const saved = await edit(base.revision, op);
+  let previous = apiId;
+  for (const name of op.names) {
+    const n = saved.diagram.nodes.find(n => n.props.name === name)!;
+    assert.ok(saved.diagram.edges.some(e => e.to === n.id && e.from === previous && e.label === 'LINKED_WITH'));
+    previous = n.id;
+  }
+  for (const n of base.diagram.nodes) assert.deepEqual(saved.diagram.layout[n.id], base.diagram.layout[n.id]);
+  await assert.rejects(edit(base.revision, op), /changed while editing/);
+  assert.deepEqual(await edit(saved.revision, { kind: 'undo' }), base);
+});
+
+test('workshop collision preserves both sources, persists ink and can undo the entire synthesis', async t => {
+  const { root, api, create, read } = await fixture(t);
+  const base = await create();
+  const edit = (revision: string, change: unknown) => api.edit(root, 'child', first, revision, change, active);
+  const sources = base.diagram.nodes.slice(0,2).map(n=>n.id);
+  const note = { lane: 'ideas', pinned: false, body: 'A new perspective\nSecond line', ink: [[[10,20],[30,40]]] };
+  const op = { kind:'workshop', id:null, sources, name:'Hybrid', note };
+  await assert.rejects(edit(base.revision, {...op,sources:[sources[0],sources[0]]}), /different existing/);
+  await assert.rejects(edit(base.revision, {...op,note:{...note,ink:[[[999,0]]]}}), /valid note/);
+  const next=await edit(base.revision,op), child=next.diagram.nodes.find(n=>n.props.name==='Hybrid')!;
+  assert.deepEqual(child.props.workshop,note);
+  assert.deepEqual(new Set(next.diagram.edges.filter(e=>e.to===child.id && e.label==='INSPIRES').map(e=>e.from)),new Set(sources));
+  const disk = await read();
+  assert.equal(disk?.revision,next.revision);
+  assert.deepEqual(disk?.diagram.nodes.find(n=>n.id===child.id)?.props.workshop,note);
+  await assert.rejects(edit(base.revision,op),/changed while editing/);
+  assert.deepEqual(await edit(next.revision,{kind:'undo'}),base);
+});
+
+test('selection styles edit only one property across cards and edges in one undo step', async t => {
+  const {root,api,create}=await fixture(t);
+  const edit=(revision:string,change:unknown)=>api.edit(root,'child',first,revision,change,active);
+  const initial=await create(), edge=initial.diagram.edges[0];
+  const base=await edit(initial.revision,{kind:'style',target:'node',id:apiId,style:{stroke:'blue',fill:'red'}});
+  const op={kind:'selection-style',nodes:[apiId],edges:[edge.id],key:'fill',value:'green'};
+  const changed=await edit(base.revision,op);
+  assert.deepEqual(changed.diagram.nodes.find(n=>n.id===apiId)?.style,{stroke:'blue',fill:'green'});
+  assert.equal(changed.diagram.edges[0].style?.fill,'green');
+  await assert.rejects(edit(changed.revision,{...op,edges:['missing']}),/no longer exists/);
+  assert.deepEqual(await edit(changed.revision,{kind:'undo'}),base);
+});
+
 test('corner resize persists position and dimensions together; one undo restores both', async t => {
   const { root, api, read, create } = await fixture(t);
   const base = await create();

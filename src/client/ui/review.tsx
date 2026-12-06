@@ -17,6 +17,10 @@ type Recipient = Delivery & { moduleId: string; label: string };
 type Batch = { recipients: readonly Recipient[]; notes: Note[]; add(note: Note): void; remove(id: string): void };
 const ReviewContext = createContext<Batch | null>(null);
 
+export function usePiDraftRecipients(): readonly Pick<Recipient, 'moduleId' | 'label' | 'appendSelection'>[] {
+  return useContext(ReviewContext)?.recipients ?? [];
+}
+
 export function ReviewProvider({ recipients, children }: { recipients: readonly Recipient[]; children: ReactNode }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const batch = useMemo<Batch>(() => ({ notes, recipients, add: (note) => setNotes((current) => [...current, note]),

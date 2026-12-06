@@ -3,7 +3,9 @@ import type { JiraLink } from './jira-links';
 import type { JiraSyncStatus, PerformanceSample, RepositoryStatus } from './runtime-status';
 import type { WorkspaceSettings } from './workspace-settings';
 import { isTerminalLink, type TerminalLink } from './workspace-links';
-import type { CanvasCreateNode, CanvasResize, CanvasDelete, CanvasStyleEdit, CanvasItemEdit, CanvasFileName, CanvasesChanged, CanvasPositions, CanvasSnapshot } from './canvas.mts';
+import type { WorkshopChange } from './canvas-workshop.mts';
+import type { CanvasBatch } from './canvas-batch.mts';
+import type { CanvasCreateNode, CanvasResize, CanvasDelete, CanvasSelectionStyle, CanvasStyleEdit, CanvasItemEdit, CanvasFileName, CanvasesChanged, CanvasPositions, CanvasSnapshot } from './canvas.mts';
 import type { OpenTabsState, OpenTab } from './screen-tabs';
 import type { McpApp } from './mcp-app';
 import type { PiHistory, PiHistoryRef } from './pi-history';
@@ -37,7 +39,7 @@ export interface WorkspaceOperations {
   listCanvases(root: string, taskId: string): Promise<CanvasFileName[]>;
   readCanvas(root: string, taskId: string, file: CanvasFileName): Promise<CanvasSnapshot | null>;
   createCanvas(root: string, taskId: string, file: CanvasFileName, example: boolean): Promise<CanvasSnapshot>;
-  editCanvasItem(root: string, taskId: string, file: CanvasFileName, revision: string, change: { kind: 'undo' } | CanvasCreateNode | CanvasResize | CanvasDelete | CanvasItemEdit | CanvasStyleEdit): Promise<CanvasSnapshot>;
+  editCanvasItem(root: string, taskId: string, file: CanvasFileName, revision: string, change: { kind: 'undo' } | WorkshopChange | CanvasBatch | CanvasCreateNode | CanvasResize | CanvasDelete | CanvasItemEdit | CanvasSelectionStyle | CanvasStyleEdit): Promise<CanvasSnapshot>;
   moveCanvasNodes(root: string, taskId: string, file: CanvasFileName, revision: string, positions: CanvasPositions): Promise<CanvasSnapshot>;
   readTask(root: string, id: string): Promise<TaskDetail>;
 }

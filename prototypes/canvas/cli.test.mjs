@@ -139,7 +139,7 @@ test('CLI adds disconnected cards to an empty canvas and later connects them by 
   const add = name => succeeded(run('add-node', file, JSON.stringify({ props: { name } }))).trim();
   const first = add('deploy-service');
   const initial = JSON.parse(bytes());
-  assert.deepEqual(initial.nodes, [{ id: first, props: { name: 'deploy-service' }, labels: ['Node'] }]);
+  assert.deepEqual(initial.nodes, [{ id: first, props: { name: 'deploy-service' }, labels: [] }]);
   assert.deepEqual(initial.edges, []);
   const second = add('verify');
   const next = JSON.parse(bytes());

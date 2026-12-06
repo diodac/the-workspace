@@ -31,7 +31,7 @@ Use your usual The Workspace window and profile. Once the current build is loade
 
 ## Add a standalone card
 
-Use `add-node` on an empty or populated canvas. Pass `props.name` and optionally `labels` (default: `["Node"]`). It prints the new UUIDv7 and creates no connections.
+Use `add-node` on an empty or populated canvas. Pass `props.name` and optionally `labels` (default: `[]`). It prints the new UUIDv7 and creates no connections.
 
 ```bash
 bash tools/run-with-node.sh node prototypes/canvas/canvas.mjs add-node "$task_dir" example.canvas.json '{"props":{"name":"deploy-service"}}'

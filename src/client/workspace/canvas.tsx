@@ -4,12 +4,21 @@ import './canvas.css';
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { defaultCanvasNodeLabel, defaultCanvasRelation, arrangeCanvas, canvasFileNameError, canvasPositionPatch, canvasSuffix, card, formatExtraProps, inferLayoutDirection, isCanvasFileName, maxCoordinate, minCardSize, maxCardSize, type CanvasFileName, type CanvasPosition, type CanvasSnapshot, type LayoutDirection } from '../../shared/canvas.mts';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/shadcn/dialog';
-import { Plus, Undo2 } from 'lucide-react';
+import { Lightbulb, ListPlus, Plus, Search, Undo2 } from 'lucide-react';
 import { Button } from '../ui/shadcn/button';
 import { NativeSelect, NativeSelectOption } from '../ui/shadcn/native-select';
 import { Input } from '../ui/shadcn/input';
 import { Textarea } from '../ui/shadcn/textarea';
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from '../ui/shadcn/popover';
+import { traceCanvas } from './canvas-trace.mts';
+import { CanvasTraceBar, type TraceRequest } from './canvas-trace-bar';
+import { BatchEditor } from './canvas-batch-editor';
+import { isNote } from '../../shared/canvas-workshop.mts';
+import { SketchThumbnail } from './canvas-sketch';
+import { CanvasAskPi } from './canvas-ask-pi';
+import { selectionQuote, questionContext } from './canvas-question.mts';
+import { CanvasWorkshop } from './canvas-workshop';
+import { CanvasFind } from './canvas-find';
 import { CanvasInlineName } from './canvas-inline-name';
 import { CanvasItemEditor, type CanvasEditTarget } from './canvas-item-editor';
 import { displayError } from './display-error';
@@ -143,10 +152,10 @@ function flowNodes(canvas: CanvasSnapshot | null): CanvasNode[] {
     position: canvas.diagram.layout[id],
     ...size, type: 'card', sourcePosition: Position.Right, targetPosition: Position.Left,
     ariaLabel: `${props.name}, ${labels.join(', ')}`,
-    data: { label: <div className="flex max-h-full min-w-0 flex-col overflow-hidden text-left" title={props.name}>
+    data: { label: <><div className="flex max-h-full min-w-0 flex-col overflow-hidden text-left" title={props.name}>
       <div className="min-h-0 overflow-hidden text-sm leading-4 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{props.name}</div>
       {labels.some(label => label !== defaultCanvasNodeLabel) && <div className="shrink-0 truncate text-xs text-muted-foreground">{labels.filter(label => label !== defaultCanvasNodeLabel).join(' · ')}</div>}
-    </div> },
+    </div>{isNote(props.workshop) && !!props.workshop.ink?.length && <div className="ml-auto w-2/5 shrink-0" title={props.workshop.body}><SketchThumbnail ink={props.workshop.ink}/></div>}</> },
     style: {
       display: 'flex', alignItems: 'center', boxSizing: 'border-box',
       border: `${style?.width ?? 1}px solid ${paint(style?.stroke) ?? 'var(--border)'}`,  borderRadius: canvasCardRadius, padding: '8px 14px',
@@ -180,13 +189,16 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
     onEdgeMouseLeave: (_, { id }) => changeHover({ type: 'leave', target: { kind: 'edge', id } }),
   }), []);
   const diagramNodes = canvas?.diagram.nodes, diagramEdges = canvas?.diagram.edges;
+  const [trace, setTrace] = useState<TraceRequest>();
+  const traced = useMemo(() => trace && diagramNodes?.some(n => n.id === trace.start) && diagramEdges
+    ? traceCanvas(diagramEdges, trace.start, trace.mode, trace.target) : undefined, [trace, diagramNodes, diagramEdges]);
   const highlights = useMemo(() => visible && hover && diagramNodes && diagramEdges
     ? canvasHoverHighlights({ nodes: diagramNodes, edges: diagramEdges }, hover) : null, [visible, hover, diagramNodes, diagramEdges]);
   // Project a transient style onto Flow's props, never into its editable node/edge state.
-  const displayNodes = useMemo(() => highlights?.nodes.size
-    ? nodes.map(node => highlights.nodes.has(node.id) ? { ...node, className: 'canvas-hovered' } : node) : nodes, [nodes, highlights]);
-  const displayEdges = useMemo(() => highlights?.edges.size
-    ? edges.map(edge => highlights.edges.has(edge.id) ? { ...edge, className: 'canvas-hovered', data: { ...edge.data, hovered: true } } : edge) : edges, [edges, highlights]);
+  const displayNodes = useMemo(() => traced ? nodes.map(n => ({ ...n, className: traced.nodes.has(n.id) ? 'canvas-hovered' : 'canvas-trace-muted' })) : highlights?.nodes.size
+    ? nodes.map(node => highlights.nodes.has(node.id) ? { ...node, className: 'canvas-hovered' } : node) : nodes, [nodes, highlights, traced]);
+  const displayEdges = useMemo(() => traced ? edges.map(e => ({ ...e, className: traced.edges.has(e.id) ? 'canvas-hovered' : 'canvas-trace-muted', data: { ...e.data, muted: !traced.edges.has(e.id) } })) : highlights?.edges.size
+    ? edges.map(edge => highlights.edges.has(edge.id) ? { ...edge, className: 'canvas-hovered', data: { ...edge.data, hovered: true } } : edge) : edges, [edges, highlights, traced]);
   useEffect(() => {
     if (hover && !highlights?.nodes.size) clearHover();
   }, [hover, highlights, clearHover]);
@@ -290,7 +302,10 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
         // Preserve selection across write acknowledgements so rapid arrow keys keep moving the same cards.
         const current = new Map(live.current.nodes.map(node => [node.id, node]));
         replaceNodes(flowNodes(next.canvas ?? null).map(node => ({ ...node, selected: current.get(node.id)?.selected })));
-        if (previous?.diagram.edges !== next.canvas?.diagram.edges) setEdges(flowEdges(next.canvas ?? null));
+        if (previous?.diagram.edges !== next.canvas?.diagram.edges) setEdges(old => {
+          const selected = new Set(old.filter(e=>e.selected).map(e=>e.id));
+          return flowEdges(next.canvas ?? null).map(e=>({...e, selected:selected.has(e.id)}));
+        });
       }
       setState(next);
     });
@@ -301,7 +316,7 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
   const unavailable = loading || dragging;
   const [editing, setEditing] = useState<CanvasEditTarget>();
   function editItem(kind: 'node' | 'edge', id: string) {
-    if (!canvas || unavailable || saving || unsaved) return;
+    if (!canvas || traced || unavailable || saving || unsaved) return;
     if (kind === 'node') {
       const node = canvas.diagram.nodes.find(n => n.id === id);
       if (node) setEditing({ snapshot: canvas, item: { kind, id, name: node.props.name, labels: node.labels, extraPropsJson: formatExtraProps(node.props, 'name') } });
@@ -312,6 +327,7 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
   }
 
   function autoLayout(nextDirection: LayoutDirection) {
+    if (traced) return;
     const { canvas, loading, dragging } = live.current.state;
     if (!canvas || loading || dragging) return;
     try {
@@ -338,7 +354,17 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
   const draftNode = draft?.snapshot.diagram.nodes.find(n => n.id === draft.id);
   const sourceNode = draft?.snapshot.diagram.nodes.find(n => n.id === draft.from);
   const sourcePosition = draft && sourceNode && draft.snapshot.diagram.layout[sourceNode.id];
-  const idle = !!canvas && visible && !draft && !newCard && !editing && !deletion && !styling && !unavailable && !saving && !unsaved;
+  const [batch, setBatch] = useState<{ snapshot: CanvasSnapshot; anchor: string | null; initial: string }>();
+  const [finding, setFinding] = useState(false);
+  const [workshop,setWorkshop] = useState(false);
+  const selectedNodes = new Set(nodes.filter(n=>n.selected).map(n=>n.id));
+  const selectedEdges = new Set(edges.filter(e=>e.selected).map(e=>e.id));
+  const selectedItems = [...(diagramNodes ?? []).filter(n=>selectedNodes.has(n.id)), ...(diagramEdges ?? []).filter(e=>selectedEdges.has(e.id))];
+  const single = selectedItems.length === 1 ? { kind: selectedNodes.size ? 'node' as const : 'edge' as const, id:selectedItems[0].id } : undefined;
+  const idle = !!canvas && visible && !workshop && !batch && !traced && !finding && !draft && !newCard && !editing && !deletion && !styling && !unavailable && !saving && !unsaved;
+  function openBatch(initial: string) {
+    if (canvas && idle) setBatch({ snapshot: canvas, anchor: picked?.kind === 'node' && item ? picked.id : null, initial });
+  }
   function openNewCard(position: CanvasPosition | null) {
     if (!canvas || !idle) return;
     setCardName(''); setCreateError(''); setNewCard({ revision: canvas.revision, position });
@@ -351,22 +377,44 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
     catch (e) { setUndoError(displayError(e)); }
     finally { await sync.current?.refresh(); setStyling(false); section.current?.focus({ preventScroll: true }); }
   }
+  const [duplicateError, setDuplicateError] = useState('');
+  async function duplicateCard(id: string) {
+    if (!idle || !canvas) return;
+    setStyling(true); setDuplicateError('');
+    try {
+      const saved = await window.workspace.editCanvasItem(root, taskId, file, canvas.revision, { kind: 'duplicate-node', id });
+      const copy = saved.diagram.nodes.find(n => !Object.hasOwn(canvas.diagram.layout, n.id));
+      await sync.current?.refresh();
+      if (copy) focusCard(copy.id);
+    } catch (e) { setDuplicateError(displayError(e)); }
+    finally { setStyling(false); }
+  }
+  function focusCard(id: string) {
+    const node = live.current.nodes.find(n => n.id === id);
+    if (!node || !flow) return;
+    pick({ kind: 'node', id });
+    replaceNodes(live.current.nodes.map(n => ({ ...n, selected: n.id === id })));
+    void flow.setCenter(node.position.x + (node.width ?? card.width) / 2, node.position.y + (node.height ?? card.height) / 2, { zoom: flow.getZoom() });
+    section.current?.focus({ preventScroll: true });
+  }
   function requestDelete(selection: { kind: 'node' | 'edge'; id: string }) {
     if (!idle || !canvas) return;
     setDeleteError(''); setDeletion({ ...selection, revision: canvas.revision,
       count: canvas.diagram.edges.filter(e => e.to === selection.id || e.from === selection.id).length });
   }
-  const toolbar = picked && item && !draft && !editing && !dragging && visible && <CanvasStyleToolbar key={`${picked.kind}:${picked.id}`} edge={picked.kind === 'edge'} style={item.style}
-    details={picked.kind === 'node' ? () => editItem('node', picked.id) : undefined} remove={() => requestDelete(picked)}
-    disabled={styling || saving || unsaved || unavailable} apply={async style => {
+  const toolbar = canvas && selectedItems.length > 0 && !traced && !draft && !editing && !dragging && visible && <CanvasStyleToolbar edge={!selectedNodes.size} styles={selectedItems.map(i=>i.style)}
+    trace={single?.kind === 'node' ? () => { setTrace({ start: single.id, mode: 'outgoing' }); section.current?.focus(); } : undefined}
+    duplicate={single?.kind === 'node' ? () => void duplicateCard(single.id) : undefined}
+    details={single?.kind === 'node' ? () => editItem('node', single.id) : undefined} remove={single ? () => requestDelete(single) : undefined}
+    disabled={styling || saving || unsaved || unavailable} apply={async (key,value) => {
       if (!canvas || styling) return;
       setStyling(true); setStyleError('');
       try {
-        await window.workspace.editCanvasItem(root, taskId, file, canvas.revision, { kind: 'style', target: picked.kind, id: picked.id, style });
+        await window.workspace.editCanvasItem(root, taskId, file, canvas.revision, { kind: 'selection-style', nodes:[...selectedNodes], edges:[...selectedEdges], key, value });
         await sync.current?.refresh();
       } catch (e) { setStyleError(displayError(e)); await sync.current?.refresh(); }
       finally { setStyling(false); }
-    }} />;
+    }}><CanvasAskPi disabled={!idle} quote={()=>selectionQuote(questionContext(canvas,taskId,file,selectedNodes,selectedEdges))}/></CanvasStyleToolbar>;
   const [resizeError, setResizeError] = useState('');
   const resizeActions = {
     start(id: string) {
@@ -407,11 +455,20 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
     catch (failure) { setConnectionError(displayError(failure)); }
     finally { await sync.current?.refresh(); setStyling(false); }
   }
-  return <div ref={section} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" onKeyDownCapture={e => {
+  return <div ref={section} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" onPaste={e => {
+    if (!idle || !(e.target instanceof Element) || !section.current?.contains(e.target) || e.target.closest('input,textarea,[contenteditable=true],[role=dialog]')) return;
+    const text = e.clipboardData.getData('text/plain');
+    if (text.trim().includes('\n')) { e.preventDefault(); openBatch(text); }
+  }} onKeyDownCapture={e => {
     const target = e.target;
+    if (traced && e.key === 'Escape' && !(target instanceof HTMLSelectElement)) { e.stopPropagation(); setTrace(undefined); return; }
     if (!idle || !(target instanceof HTMLElement || target instanceof SVGElement) || !section.current?.contains(target)
       || target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="dialog"],[role="combobox"]') || e.nativeEvent.isComposing || e.altKey || e.shiftKey) return;
-    if (e.key.toLowerCase() === 'z' && (e.metaKey || e.ctrlKey)) {
+    if (e.key.toLowerCase() === 'f' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault(); e.stopPropagation(); setFinding(true);
+    } else if (e.key.toLowerCase() === 'd' && (e.metaKey || e.ctrlKey) && picked?.kind === 'node') {
+      e.preventDefault(); e.stopPropagation(); if (!e.repeat) void duplicateCard(picked.id);
+    } else if (e.key.toLowerCase() === 'z' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault(); e.stopPropagation(); if (!e.repeat) void undo();
     } else if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey) {
       const focused = target.closest<HTMLElement>('.react-flow__node,.react-flow__edge');
@@ -419,6 +476,14 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
       if (selection) { e.preventDefault(); e.stopPropagation(); if (!e.repeat) requestDelete(selection); }
     }
   }}> 
+    {workshop && canvas && <CanvasWorkshop snapshot={canvas} close={()=>setWorkshop(false)} reveal={id=>{setWorkshop(false);focusCard(id);}} save={async(revision,change)=>{
+      try { await window.workspace.editCanvasItem(root,taskId,file,revision,change); } finally { await sync.current?.refresh(); }
+    }}/>}
+    {batch && <BatchEditor {...batch} latest={canvas} direction={direction} close={() => setBatch(undefined)} save={async (revision, operation) => {
+      try { await window.workspace.editCanvasItem(root, taskId, file, revision, operation); }
+      finally { await sync.current?.refresh(); }
+    }} />}
+    {finding && canvas && <CanvasFind nodes={canvas.diagram.nodes} close={() => setFinding(false)} choose={id => { setFinding(false); focusCard(id); }} />}
     {newCard && <Dialog open onOpenChange={open => { if (!open && !styling) setNewCard(undefined); }}>
       <DialogContent showCloseButton={false}><DialogTitle>Add card</DialogTitle>
         <DialogDescription>Create a card without connections.</DialogDescription>
@@ -457,10 +522,13 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
       {canvas && <>
         <Button type="button" size="icon-sm" variant="compact-outline" aria-label="Add card" title="Add card" disabled={!idle} onClick={() => openNewCard(null)}><Plus aria-hidden="true" /></Button>
         <Button type="button" size="icon-sm" variant="compact-outline" aria-label="Undo" title="Undo last canvas change (⌘Z / Ctrl+Z)" disabled={!idle || !canvas.canUndo} onClick={() => void undo()}><Undo2 aria-hidden="true" /></Button>
-        <Button size="sm" variant="compact-outline" disabled={unavailable || !nodes.length}
+        <Button type="button" size="sm" variant="compact-outline" aria-label="Idea workshop" title="Brainstorm, sketch and collect decisions" disabled={!idle} onClick={()=>setWorkshop(true)}><Lightbulb/>Workshop</Button>
+        <Button type="button" size="icon-sm" variant="compact-outline" aria-label="Build from list" title="Build from list · paste multiple lines onto the canvas" disabled={!idle} onClick={() => openBatch('')}><ListPlus aria-hidden="true" /></Button>
+        <Button type="button" size="icon-sm" variant="compact-outline" aria-label="Find card" title="Find card (⌘F / Ctrl+F)" disabled={!idle} onClick={() => setFinding(true)}><Search aria-hidden="true" /></Button>
+        <Button type="button" size="sm" variant="compact-outline" disabled={!!traced || unavailable || !nodes.length}
           title="Arrange all cards and save the positions automatically" onClick={() => autoLayout(direction)}>Auto-layout</Button>
         <NativeSelect size="sm" aria-label="Auto-layout direction" title="Change direction and arrange all cards" value={direction}
-          disabled={unavailable || !nodes.length}
+          disabled={!!traced || unavailable || !nodes.length}
           onChange={event => {
             const next = event.target.value === 'TB' ? 'TB' : 'LR';
             setDirection(next);
@@ -481,6 +549,8 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
       }}>Refresh from disk</Button>}
       <span role="status" className="ml-1 text-xs text-muted-foreground">{loading ? 'Loading…' : saving ? 'Autosaving…' : unsaved ? 'Unsaved positions.' : notice}</span>
     </header>
+    {trace && traced && canvas && <CanvasTraceBar request={trace} result={traced} diagram={canvas.diagram} change={setTrace} close={() => setTrace(undefined)} fit={() => void flow?.fitView({ nodes: [...traced.nodes].map(id => ({ id })), padding: 0.18, maxZoom: 1.2 })} />}
+    {duplicateError && <p role="alert" className="px-2 text-xs text-destructive">Could not duplicate card: {duplicateError}</p>}
     {connectionError && <p role="alert" className="px-2 text-xs text-destructive">Could not create connection: {connectionError}</p>}
     {resizeError && <p role="alert" className="px-2 text-xs text-destructive">Could not save node size: {resizeError}</p>}
     {undoError && <p role="alert" className="px-2 text-xs text-destructive">Could not undo: {undoError}</p>}
@@ -501,18 +571,18 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
     {canvas && !canvas.diagram.nodes.length && <p className="p-3 text-sm text-muted-foreground">This canvas is empty. Choose Add card or double-click the canvas to start.</p>}
     {/* Keep the same flow instance, including its viewport, across updates and file removal. */}
     {initialFit !== undefined && <div ref={pane} className={`relative min-h-0 min-w-0 flex-1 bg-muted/40${canvas ? '' : ' invisible'}`} onMouseLeave={clearHover}>
-        <ResizeActions value={resizeActions}><CanvasEdgeTools value={{ id: picked?.kind === 'edge' ? picked.id : undefined, toolbar, select: id => { section.current?.focus({ preventScroll: true }); pick({ kind: 'edge', id }); } }}><CanvasEdgePresentation value={edgePresentation}>
-          <ReactFlow id={flowId} aria-label="Diagram" nodes={displayNodes} edges={displayEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionMode={ConnectionMode.Loose} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+        <ResizeActions value={resizeActions}><CanvasEdgeTools value={{ id: !selectedNodes.size ? selectedEdges.values().next().value : undefined, toolbar, select: (id, additive) => { section.current?.focus({ preventScroll: true }); if(!additive) replaceNodes(live.current.nodes.map(n=>({...n,selected:false}))); setEdges(old=>old.map(e=>({...e,selected:e.id===id ? !(additive && e.selected) : additive && e.selected}))); pick({ kind: 'edge', id }); } }}><CanvasEdgePresentation value={edgePresentation}>
+          <ReactFlow multiSelectionKeyCode={['Meta','Control']} selectionKeyCode="Shift" id={flowId} aria-label="Diagram" nodes={displayNodes} edges={displayEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionMode={ConnectionMode.Loose} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
             zoomOnDoubleClick={false} onDoubleClick={e => {
               if (!(e.target instanceof Element) || !e.target.classList.contains('react-flow__pane') || !flow) return;
               const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
               if (idle && canvas) { pick(undefined); setDraft({ snapshot: canvas, position: { x: Math.round(p.x), y: Math.round(p.y) } }); }
             }}
-            onNodeClick={(_, node) => pick({ kind: 'node', id: node.id })} onEdgeClick={(_, edge) => pick({ kind: 'edge', id: edge.id })} onPaneClick={() => pick(undefined)}
+            onNodeClick={(_, node) => { if (traced && trace?.mode === 'path') setTrace({ ...trace, target: node.id === trace.start ? undefined : node.id }); else if (!traced) pick({ kind: 'node', id: node.id }); }} onEdgeClick={(_, edge) => pick({ kind: 'edge', id: edge.id })} onPaneClick={() => pick(undefined)}
             {...hoverHandlers} onNodeDoubleClick={(event, node) => { event.stopPropagation(); if (idle && canvas) setDraft({ snapshot: canvas, position: node.position, id: node.id }); }}
             onEdgeDoubleClick={(event, edge) => { event.stopPropagation(); editItem('edge', edge.id); }}
             className="canvas-flow" style={{ colorScheme: 'inherit' }}
-            nodeExtent={nodeExtent} nodesDraggable={!loading && (!dragging || live.current.dragging)} nodesConnectable={connectable} connectOnClick={false} connectionRadius={18}
+            nodeExtent={nodeExtent} nodesDraggable={!traced && !loading && (!dragging || live.current.dragging)} nodesConnectable={connectable} connectOnClick={false} connectionRadius={18}
             isValidConnection={connection => connection.source !== connection.target}
             onConnect={({ source, target }) => newConnection(source, target)}
             onConnectEnd={(event, connection) => {
@@ -542,7 +612,7 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
                 await window.workspace.editCanvasItem(root, taskId, file, draft.snapshot.revision, change);
                 await sync.current?.refresh();
               }} />}
-            {picked?.kind === 'node' && toolbar && <NodeToolbar nodeId={picked.id} isVisible position={Position.Bottom}>{toolbar}</NodeToolbar>}
+            {!!selectedNodes.size && toolbar && <NodeToolbar nodeId={[...selectedNodes]} isVisible position={Position.Bottom}>{toolbar}</NodeToolbar>}
             <Background color="var(--border)" />
             <Controls showInteractive={false} fitViewOptions={fitViewOptions} />
           </ReactFlow>

@@ -18,7 +18,7 @@ export function CanvasLabelField({ nodes, labels, onChange, disabled, open, onOp
   const { options, newLabel, alreadyAdded } = useMemo(() => canvasLabelChoices(catalog, labels, query), [catalog, labels, query]);
   return <div className="grid min-w-0 gap-1 text-xs">
     <label htmlFor={id}>Labels</label>
-    <Combobox.Root multiple required disabled={disabled} autoHighlight items={options} filter={null} actionsRef={actions}
+    <Combobox.Root multiple disabled={disabled} autoHighlight items={options} filter={null} actionsRef={actions}
       value={labels} inputValue={query} onInputValueChange={setQuery} open={open && !disabled} onOpenChange={onOpenChange}
       onValueChange={(next, details) => {
         if (details.reason === 'escape-key') details.cancel();
@@ -32,7 +32,7 @@ export function CanvasLabelField({ nodes, labels, onChange, disabled, open, onOp
             <XIcon className="size-3" aria-hidden="true" />
           </Combobox.ChipRemove>
         </Combobox.Chip>)}
-        <Combobox.Input id={id} placeholder="Add label…" aria-describedby={!labels.length ? `${id}-required` : undefined}
+        <Combobox.Input id={id} placeholder="Add label…"
           className="min-w-20 flex-1 px-1 text-sm outline-none placeholder:text-muted-foreground"
           onKeyDown={event => {
             // Base UI handles the highlighted option; even an empty/unmatched input must not submit the editor.
@@ -57,6 +57,5 @@ export function CanvasLabelField({ nodes, labels, onChange, disabled, open, onOp
         </Combobox.Positioner>
       </Combobox.Portal>
     </Combobox.Root>
-    {!labels.length && <span id={`${id}-required`} className="text-muted-foreground">Add at least one label.</span>}
   </div>;
 }

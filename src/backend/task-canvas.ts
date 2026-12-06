@@ -1,3 +1,5 @@
+import { applyWorkshop } from '../shared/canvas-workshop.mts';
+import { applyBatch } from '../shared/canvas-batch.mts';
 import { randomUUIDv7 } from 'node:crypto';
 import { readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -84,7 +86,13 @@ export function createTaskCanvas(workspace: WorkspaceReader) {
         if (previous) previous.after = restored.etag;
         return view(file, restored);
       }
-      if (change && typeof change === 'object' && 'kind' in change && (change.kind === 'create-node' || change.kind === 'create-connected-node')) {
+      if (change && typeof change === 'object' && 'kind' in change && change.kind === 'workshop') {
+        return write(file, current, applyWorkshop(current.diagram, change, randomUUIDv7));
+      }
+      if (change && typeof change === 'object' && 'kind' in change && change.kind === 'batch') {
+        return write(file, current, applyBatch(current.diagram, change, randomUUIDv7));
+      }
+      if (change && typeof change === 'object' && 'kind' in change && (change.kind === 'create-node' || change.kind === 'create-connected-node' || change.kind === 'duplicate-node')) {
         return write(file, current, createCanvasCard(current.diagram, change, randomUUIDv7()));
       }
       return write(file, current, editCanvasItem(current.diagram, change));

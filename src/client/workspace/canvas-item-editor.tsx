@@ -18,10 +18,9 @@ export function CanvasItemEditor({ target, apply, close }: {
   const [error, setError] = useState('');
   const [labelsOpen, setLabelsOpen] = useState(false);
   const dialogContent = useRef<HTMLDivElement>(null);
-  const missingLabels = item.kind === 'node' && item.labels.length === 0;
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || missingLabels) return;
+    if (busy) return;
     setBusy(true);
     try { await apply(item); close(); }
     catch (failure) { setError(displayError(failure)); setBusy(false); }
@@ -29,6 +28,10 @@ export function CanvasItemEditor({ target, apply, close }: {
   const field = 'grid gap-1 text-xs';
   return <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
     <DialogContent ref={dialogContent} showCloseButton={false} className="block p-0"
+      onOpenAutoFocus={event => {
+        const name = dialogContent.current?.querySelector<HTMLTextAreaElement>('textarea[name="card-name"]');
+        if (name) { event.preventDefault(); name.focus(); name.select(); }
+      }}
       onEscapeKeyDown={event => {
         // Radix listens in capture; allow Base UI to dismiss its list before the dialog.
         if (labelsOpen) event.preventDefault();
@@ -43,7 +46,7 @@ export function CanvasItemEditor({ target, apply, close }: {
         <form className="grid gap-3" onSubmit={submit}>
           <fieldset disabled={busy} className="grid gap-3">
             {item.kind === 'node' ? <>
-              <label className={field}>Name<Textarea rows={2} required value={item.name} onChange={e => setItem({ ...item, name: e.target.value })} /></label>
+              <label className={field}>Name<Textarea name="card-name" rows={2} required value={item.name} onChange={e => setItem({ ...item, name: e.target.value })} /></label>
               <CanvasLabelField nodes={target.snapshot.diagram.nodes} labels={item.labels} onChange={labels => setItem({ ...item, labels })}
                 disabled={busy} open={labelsOpen} onOpenChange={setLabelsOpen} popupContainer={dialogContent} />
             </> : <>
@@ -62,7 +65,7 @@ export function CanvasItemEditor({ target, apply, close }: {
           </fieldset>
           {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
           <div className="flex justify-end gap-2"><Button size="sm" variant="outline" type="button" disabled={busy} onClick={close}>Cancel</Button>
-            <Button size="sm" disabled={busy || missingLabels || (item.kind !== 'node' && item.from === item.to)} type="submit">{item.kind === 'create-edge' ? 'Create connection' : 'Apply'}</Button></div>
+            <Button size="sm" disabled={busy || (item.kind !== 'node' && item.from === item.to)} type="submit">{item.kind === 'create-edge' ? 'Create connection' : 'Apply'}</Button></div>
         </form>
       </div>
     </DialogContent>

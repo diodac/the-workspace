@@ -4,8 +4,8 @@ import { captionMaxWidth, card, type LayoutDirection } from '../../shared/canvas
 import { floatingEdgeEndpoints, orthogonalEdgeGeometry, type PortSlots } from './canvas-edge-geometry.mts';
 
 export type CanvasConnectionStyle = 'straight' | 'orthogonal';
-export type CanvasFlowEdge = Edge<{ hovered?: boolean; fill?: string }>;
-export const CanvasEdgeTools = createContext<{ id?: string; toolbar?: ReactNode; select?(id: string): void }>({});
+export type CanvasFlowEdge = Edge<{ hovered?: boolean; muted?: boolean; fill?: string }>;
+export const CanvasEdgeTools = createContext<{ id?: string; toolbar?: ReactNode; select?(id: string, additive: boolean): void }>({});
 export const CanvasEdgePresentation = createContext<{ routing: CanvasConnectionStyle; direction: LayoutDirection; ports?: Map<string, PortSlots>; captions?: Record<string, { x: number; y: number }> }>({
   routing: 'straight', direction: 'LR',
 });
@@ -32,8 +32,8 @@ export function CanvasEdge({ id, source, target, label, style, markerEnd, intera
     {straight && <StraightEdge {...straight} style={style} markerEnd={markerEnd} interactionWidth={interactionWidth} />}
     {orthogonal && <BaseEdge path={orthogonal.path} style={style} markerEnd={markerEnd} interactionWidth={interactionWidth} />}
     {tools.id === id && <EdgeToolbar edgeId={id} x={x} y={y} isVisible alignY="bottom"><div className="-translate-y-6">{tools.toolbar}</div></EdgeToolbar>}
-    {label && <EdgeLabelRenderer><div data-canvas-caption={id} className={data?.hovered ? 'canvas-caption canvas-hovered' : 'canvas-caption'}
-      onClick={event => { event.stopPropagation(); tools.select?.(id); }} style={{ background: data?.fill,
+    {label && <EdgeLabelRenderer><div data-canvas-caption={id} className={data?.hovered ? 'canvas-caption canvas-hovered' : data?.muted ? 'canvas-caption canvas-trace-muted' : 'canvas-caption'}
+      onClick={event => { event.stopPropagation(); tools.select?.(id, event.metaKey || event.ctrlKey); }} style={{ background: data?.fill,
         maxWidth: captionMaxWidth, visibility: straight || orthogonal ? 'visible' : 'hidden', transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`,
       }}>{label}</div></EdgeLabelRenderer>}
   </>;
