@@ -48,11 +48,14 @@ const browser = createBrowserViews({
   manualProfiles: browserManualProfiles,
   nativePopups: process.versions.electron === '45.4.1',
   openExternal: (url) => shell.openExternal(url),
+  offerLink: (owner, openUnshared) => Menu.buildFromTemplate([
+    { label: 'Open link in Browser for Pi (unshared)', click: openUnshared },
+  ]).popup({ window: owner }),
   history: browserHistory,
   historyChanged(root) {
     if (root === activeRoot && window && !window.isDestroyed()) window.webContents.send(channels.browserHistoryChanged, root);
   },
-  resolvePi: ({ root, taskId }, attachment) => server.terminal.browserChannelForAttachment(root, taskId, attachment),
+  resolvePi: (scope, attachment) => server.terminal.browserChannelForAttachment(scope, attachment),
   watchPiEnd: (endpoint, ended) => server.terminal.watchBrowserTerminalEnd(endpoint, ended),
   publish(owner, state) {
     if (window === owner && !owner.isDestroyed()) owner.webContents.send(channels.browserChanged, state);
@@ -591,8 +594,9 @@ app.whenReady().then(async () => {
       server.terminal.detach(id);
       throw new Error('The terminal view was closed.');
     }
-    if (context.kind === 'task') browser.attachPi(owner, activeRoot, context.id, id);
-    return id;
+    const browserAvailable = browser.attachPi(owner, context.kind === 'task' ? { root: activeRoot, taskId: context.id }
+      : { root: activeRoot, workspaceTabId: context.id }, id);
+    return { attachment: id, browserAvailable };
   });
   ipcMain.handle(channels.terminalVisibility, (event, id: unknown, visible: unknown) => {
     requireApplicationWindow(event);

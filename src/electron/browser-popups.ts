@@ -55,9 +55,10 @@ type Child = {
   hasCommitted?: true;
 };
 
-export function createBrowserPopups({ View, owner, session, source, eligible, sourceDocument, changed }: {
+export function createBrowserPopups({ View, owner, session, source, eligible, sourceDocument, changed, offerLink }: {
   View: typeof WebContentsView; owner: BrowserWindow; session: Session; source: WebContents;
   eligible(): boolean; sourceDocument(): string | undefined; changed(): void;
+  offerLink?(url: string, verify: () => boolean): void;
 }) {
   let input: { document: string; until: number } | undefined;
   let pressedSpace = false;
@@ -208,6 +209,17 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       finish(target, 'The popup page could not be loaded.');
     });
     guest.on('render-process-gone', () => finish(target, 'The popup page stopped.'));
+    if (offerLink) guest.on('context-menu', (_event, params) => {
+      const url = browserUrl(params.linkURL);
+      const page = target.page;
+      function verify() {
+        if (!page || child !== target || target.page !== page || target.presentation || owner.isDestroyed()
+          || !owner.isFocused() || !owner.isVisible() || owner.isMinimized() || guest.isDestroyed() || guest.isLoadingMainFrame()) return false;
+        const live = committedPage(guest);
+        return live?.url === page.url && live.process === page.process && live.routing === page.routing;
+      }
+      if (url && page && guest.isFocused() && verify()) offerLink(url.href, verify);
+    });
   }
 
   function open(details: HandlerDetails): WindowOpenHandlerResponse {

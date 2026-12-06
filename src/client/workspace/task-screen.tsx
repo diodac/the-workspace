@@ -1,6 +1,6 @@
 import { Globe, Moon, Workflow } from 'lucide-react';
 import { canvasSuffix } from '../../shared/canvas.mts';
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { Button } from '../ui/shadcn/button';
 import { ReviewProvider, ReviewSurface } from '../ui/review';
@@ -10,7 +10,9 @@ import { Canvas } from './canvas';
 import { ImageViewer } from '../ui/image-viewer';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { CanvasPreview, useCanvasPreview } from './canvas-preview';
-import { isManualBrowserId, manualBrowserId, type BrowserOpenRequest } from '../../shared/browser';
+import { isManualBrowserId, manualBrowserId } from '../../shared/browser';
+import { BrowserLinkNavigation } from '../browser-link-navigation';
+import { useBrowserLinks } from './browser-links';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
 import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
 import { ZoneLayout } from '../layout/zone-layout';
@@ -168,15 +170,11 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
   const browserTerminals = useMemo((): BrowserPiChoice[] => piModules(tree).flatMap(({ id, value, title }) => {
     const child = isSubagentModule(value) ? children.get(value) : undefined;
     const attachment = piAttachments.get(id);
-    if (!attachment || (isSubagentModule(value) && !child?.supportsBrowser)) return [];
+    if (!attachment) return [];
     return [{ moduleId: id, attachment, label: title ?? child?.name ?? task.id }];
   }), [tree, piAttachments, task.id, children]);
-  const openBrowserForPi = useEffectEvent((request: BrowserOpenRequest) => {
-    if (!canRun || !active || request.root !== root || request.taskId !== task.id) return;
-    const source = [...piAttachments].find(([, attachment]) => request.attachments.includes(attachment));
-    if (source) showPreview(source[0], 'browser', { newInstanceId: request.id });
-  });
-  useEffect(() => window.workspace.onBrowserOpenRequest((request) => openBrowserForPi(request)), []);
+  const browserLinks = useBrowserLinks({ root, taskId: task.id }, canRun && active, browserTerminals,
+    (source, id) => showPreview(source, 'browser', { newInstanceId: id }));
   const [terminalFocus, setTerminalFocus] = useState<{ moduleId: string; source: 'draft' | 'activation' }>();
   const [dismissedPiSource, dismissPiSource] = useState<PiSourceNavigation>();
   useScreenPiFocus(active, tree, maximizedZone, isPiModule, (moduleId) => {
@@ -290,6 +288,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
   // Save background launches in the layout without attaching views before the first visit.
   if (!visited) return null;
   return (
+    <BrowserLinkNavigation.Provider value={browserLinks.follow}>
     <ReviewProvider recipients={recipients}><div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!!sleeping?.length && <div aria-label="Sleeping Pi sessions" role="group" className="flex flex-wrap items-center gap-1 border-b border-border px-2 py-1">
         {sleeping.map(({ key, title }) => <Button key={key} variant="compact-ghost" size="sm" title={`Resume Pi: ${title} (${key.slice(0, 8)})`}
@@ -347,7 +346,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
             onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />
           : module === 'browser' ? <BrowserView root={root} taskId={task.id} id={moduleId}
             visible={canRun && active && selected && (!maximizedZone || maximizedZone === zoneId)}
-            piTerminals={browserTerminals} initialUrl={browserUrls[moduleId]} onTabInfo={(info) => setBrowserTabs((current) => {
+            piTerminals={browserTerminals} takeLink={browserLinks.take} initialUrl={browserUrls[moduleId]} onTabInfo={(info) => setBrowserTabs((current) => {
               const previous = current.get(moduleId);
               if (previous?.title === info?.title && previous?.loading === info?.loading) return current;
               const next = new Map(current);
@@ -382,9 +381,10 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
             : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
           visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}
           attachFromSource={piNavigation?.live && piNavigation !== dismissedPiSource && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
-          onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={(attachment) => {
-            onAttachmentChange(attachment);
+          onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={(id, browserAvailable) => {
+            onAttachmentChange(id);
             if (!isPiModule(module)) return;
+            const attachment = browserAvailable ? id : undefined;
             setPiAttachments((current) => {
               if (current.get(moduleId) === attachment) return current;
               const next = new Map(current);
@@ -415,5 +415,6 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
         )}
       />
     </div></ReviewProvider>
+    </BrowserLinkNavigation.Provider>
   );
 }

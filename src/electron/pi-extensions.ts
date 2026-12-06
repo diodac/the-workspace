@@ -20,7 +20,7 @@ const registry: (PiExtensionSpec & { asset: string })[] = [
   { file: 'workspace-response-preview.ts', asset: previewAsset, feature: 'preview' },
   // Both sides need the report protocol. The extension only exposes its tool to leads.
   { file: 'workspace-delegation.ts', asset: delegationAsset, feature: 'delegation' },
-  { file: 'workspace-browser.ts', asset: browserAsset, feature: 'browser', taskOnly: true },
+  { file: 'workspace-browser.ts', asset: browserAsset, feature: 'browser' },
   { file: 'workspace-notify.ts', asset: notifyAsset, feature: 'notify' },
 ];
 

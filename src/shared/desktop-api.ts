@@ -94,7 +94,7 @@ export type TerminalSize = { cols: number; rows: number };
 export type TerminalColors = { foreground: string; background: string; cursor: string };
 export type TerminalOutput = { bytes: Uint8Array } | { size: TerminalSize } | { closed: string };
 export interface TerminalApi {
-  attachTerminal(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize, colors: TerminalColors): Promise<string>;
+  attachTerminal(root: string, context: TerminalContext, target: TerminalTarget, size: TerminalSize, colors: TerminalColors): Promise<{ attachment: string; browserAvailable: boolean }>;
   readTerminal(id: string): Promise<TerminalOutput>;
   writeTerminal(id: string, text: string): Promise<void>;
   resizeTerminal(id: string, size: TerminalSize): Promise<void>;

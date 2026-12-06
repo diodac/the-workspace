@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, Rectangle, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from 'electron';
-import { browserPopupBarHeight, manualBrowserId, readBrowserToolAction, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
+import { browserPopupBarHeight, manualBrowserId, readBrowserToolAction, type BrowserOpenRequest, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 import { browserPopupInputMs, browserPopupPresentationMs } from './browser-popups';
 import type { BrowserPiEndpoint } from './browser-bridge';
@@ -89,6 +89,8 @@ function fixture(t: TestContext) {
     contentView: { addChildView: (view: FakeView) => views.add(view), removeChildView: (view: FakeView) => views.delete(view) },
   } as unknown as BrowserWindow;
   const resolvePi = t.mock.fn((): BrowserPiEndpoint | undefined => undefined);
+  const linkMenu: (() => void)[] = [];
+  const linkRequests: BrowserOpenRequest[] = [];
   const browser = createBrowserViews({
     View: FakeView as unknown as typeof WebContentsView, profile: () => regular,
     nativePopups: true,
@@ -98,7 +100,8 @@ function fixture(t: TestContext) {
     },
     openExternal: async () => assert.fail('Must not open an external window'), resolvePi,
     history: history as unknown as Parameters<typeof createBrowserViews>[0]['history'], historyChanged() {},
-    watchPiEnd: () => () => {}, publish: (_owner, state) => states.set(state.id, state), publishFind() {}, requestOpen() {}, approveOrigin: async () => false,
+    watchPiEnd: () => () => {}, publish: (_owner, state) => states.set(state.id, state), publishFind() {},
+    offerLink: (_owner, click) => linkMenu.push(click), requestOpen: (_owner, request) => linkRequests.push(request), approveOrigin: async () => false,
   });
   t.after(() => { browser.resetViews(); browser.dispose(); for (const { contents } of views) if (contents.delayClose) contents.destroy(); });
   const place = { action: 'place', bounds: { x: 10, y: 120, width: 500, height: 400 } } as const;
@@ -135,11 +138,43 @@ function fixture(t: TestContext) {
     assert.equal(reply.createWindow(options), guest);
     return guest;
   }
-  return { scope, owner, browser, windowState, views, states, status, history, regular, clearPrivate, resolvePi, place, popup, layout, present, mount, navigate, click, attach, latestView };
+  return { scope, owner, browser, windowState, views, states, status, history, regular, clearPrivate, resolvePi, place, popup, layout, present, mount, navigate, click, attach, latestView, linkMenu, linkRequests };
 }
 
 const denied = { action: 'deny' };
 const unavailable = /popup is no longer available/;
+
+test('a presented native popup can offer a detached unshared link, but its stale menu cannot open one', async t => {
+  const f = fixture(t);
+  const { contents: source } = await f.mount();
+  await f.navigate();
+  await f.click(source);
+  const child = f.attach(source);
+  child.commit(targetUrl);
+  child.emit('context-menu', {}, { linkURL: redirected });
+  assert.equal(f.linkMenu.length, 0, 'unpresented child');
+  assert.equal(await f.present(), true);
+  child.emit('context-menu', {}, { linkURL: redirected });
+  assert.equal(f.linkMenu.length, 1);
+  child.start(redirected);
+  f.linkMenu[0]();
+  assert.equal(f.linkRequests.length, 0);
+  child.commit(redirected);
+  assert.equal(await f.present(), true);
+  child.emit('context-menu', {}, { linkURL: targetUrl });
+  f.linkMenu[1]();
+  f.linkMenu[1]();
+  assert.equal(f.linkRequests.length, 1);
+  const [request] = f.linkRequests;
+  assert.ok('link' in request);
+  assert.deepEqual(request.link, { url: targetUrl, sourceId: f.scope.id });
+  const detached = await f.mount({ ...f.scope, id: request.id });
+  assert.equal(child.session, source.session);
+  assert.notEqual(detached.contents.session, child.session);
+  await f.browser.command(f.owner, request, { action: 'follow-link', url: request.link.url, attachments: [] });
+  assert.equal(detached.contents.getURL(), targetUrl);
+  assert.equal(f.states.get(request.id)?.sharedAttachment, undefined);
+});
 
 test('manual cards share only a workspace-local transient session, never restore URLs or record history', async t => {
   const f = fixture(t);
@@ -193,7 +228,7 @@ test('Pi-assisted cards deny even previously submitted automation after grant re
   assert.deepEqual(f.history.record.mock.calls[0].arguments, [card.root, new URL(sourceUrl).origin]);
   const attachment = randomUUID();
   f.resolvePi.mock.mockImplementation(() => ({ path: join(directory, 'pi.sock'), coreId: 'test', address: 't1' }));
-  f.browser.attachPi(f.owner, card.root, card.taskId, attachment);
+  f.browser.attachPi(f.owner, card, attachment);
   await f.browser.command(f.owner, card, { action: 'share', attachment });
   assert.equal(f.states.get(card.id)?.sharedAttachment, attachment);
   const queued = new Promise<ReturnType<FakeContents['open']>>(resolve => setImmediate(() => {

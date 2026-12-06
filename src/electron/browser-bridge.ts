@@ -1,14 +1,14 @@
 import { createConnection, createServer, type Socket } from 'node:net';
 import { lstat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { readBrowserToolAction, type BrowserToolAction, type BrowserToolReply } from '../shared/browser';
+import { readBrowserToolAction, type BrowserToolAction, type BrowserToolReply, type BrowserContext, sameBrowserContext } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
 
 type BrowserChannelAction = BrowserToolAction | { action: 'pointer-done' } | { action: 'session-done' };
 type Execute = (action: BrowserChannelAction, signal: AbortSignal, sessionToken?: string) => Promise<BrowserToolReply>;
 
 export type BrowserPiEndpoint = { path: string; coreId: string; address: string };
-export type BrowserChannelIdentity = BrowserPiEndpoint & { owner: object; root: string; taskId: string };
+export type BrowserChannelIdentity = BrowserPiEndpoint & BrowserContext & { owner: object };
 const browserChannelLimit = 128;
 
 export function createBrowserChannels<Client, State>(createState: () => State,
@@ -22,7 +22,7 @@ export function createBrowserChannels<Client, State>(createState: () => State,
   function lookup(identity: BrowserChannelIdentity) {
     const channel = channels.get(identity.path);
     const bound = channel?.identity;
-    return bound?.owner === identity.owner && bound.root === identity.root && bound.taskId === identity.taskId
+    return bound?.owner === identity.owner && sameBrowserContext(bound, identity)
       && bound.coreId === identity.coreId && bound.address === identity.address ? channel : undefined;
   }
 

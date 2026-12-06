@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm';
 import { webUrl } from '../../shared/web-url';
 import { parseWorkspaceNavigationLink } from '../../shared/workspace-links';
 import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
+import { BrowserLinkNavigation, type FollowBrowserLink } from '../browser-link-navigation';
 import { markdownClipboardHtml } from './markdown-clipboard';
 import { MermaidDiagram } from './mermaid-diagram';
 import { Button } from './shadcn/button';
@@ -39,7 +40,8 @@ function reviewSelection(host: HTMLElement, onTarget: OnReviewTarget, clicked?: 
   onTarget(quote && last > first ? { start: first, end: last, quote, kind: range ? undefined : 'block' } : undefined, anchor);
 }
 
-function previewComponents(openLink: (href: string) => void, codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>): Components {
+function previewComponents(openLink: (href: string) => void, followBrowserLink: FollowBrowserLink | undefined,
+  codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>): Components {
   return {
     a: ({ href, title, children }) => {
       const internal = parseWorkspaceNavigationLink(href);
@@ -51,6 +53,7 @@ function previewComponents(openLink: (href: string) => void, codeBlockRenderers?
           if (internal && !event.isTrusted) return;
           const selection = window.getSelection();
           if (event.detail && selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) return;
+          if (!internal && followBrowserLink?.(event.nativeEvent, event.currentTarget, destination)) return;
           openLink(destination);
         }}>{children}</a>;
     },
@@ -96,6 +99,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
   const [copyStatus, setCopyStatus] = useState('');
   const [linkError, setLinkError] = useState('');
   const openWorkspaceLink = useContext(WorkspaceLinkNavigation);
+  const followBrowserLink = useContext(BrowserLinkNavigation);
   const components = useMemo(() => previewComponents((href) => {
     setLinkError('');
     if (parseWorkspaceNavigationLink(href)) {
@@ -103,7 +107,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
     } else {
       void window.workspace.openWebLink(href).catch(() => setLinkError('Could not open link in the browser.'));
     }
-  }, codeBlockRenderers), [codeBlockRenderers, openWorkspaceLink]);
+  }, followBrowserLink, codeBlockRenderers), [codeBlockRenderers, openWorkspaceLink, followBrowserLink]);
 
   function copySelection(event: ClipboardEvent<HTMLElement>) {
     const article = event.currentTarget;

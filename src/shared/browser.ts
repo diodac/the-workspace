@@ -1,12 +1,17 @@
 import { webUrl } from './web-url';
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
-export type BrowserScope = { root: string; taskId: string; id: string };
-export type BrowserOpenRequest = BrowserScope & { attachments: string[] };
+export type BrowserContext = { root: string } & ({ taskId: string; workspaceTabId?: never } | { workspaceTabId: string; taskId?: never });
+export type BrowserScope = BrowserContext & { id: string };
+export type BrowserOpenRequest = BrowserScope & ({ attachments: string[] } | { link: { url: string; sourceId: string } });
+export type BrowserLinkIntent = { url: string; attachments: string[] };
+export const sameBrowserContext = (a: BrowserContext, b: BrowserContext) =>
+  a.root === b.root && a.taskId === b.taskId && a.workspaceTabId === b.workspaceTabId;
 export type BrowserVisit = { origin: string; visitedAt: number };
 export type BrowserState = {
   id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean;
   externalPage?: string; sharedAttachment?: string; error?: string;
+  linkChoice?: { token: string; attachments: string[] };
   manualOnly?: true; addressReset?: true; popupBlocked?: true;
   privatePopup?: BrowserPopupState; privateLayout?: { token: string };
 };
@@ -38,7 +43,9 @@ export type BrowserCommand = BrowserFindCommand
   | { action: 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
   | { action: 'place'; bounds: BrowserBounds | null }
   | { action: 'navigate' | 'restore'; url: string }
-  | { action: 'share'; attachment: string };
+  | { action: 'share'; attachment: string }
+  | ({ action: 'follow-link' } & BrowserLinkIntent)
+  | { action: 'choose-link-pi'; token: string; attachment: string };
 
 export const browserKeys = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'Escape', 'Tab', 'Space', 'Home', 'End', 'PageUp', 'PageDown'] as const;
 export type BrowserKey = typeof browserKeys[number];

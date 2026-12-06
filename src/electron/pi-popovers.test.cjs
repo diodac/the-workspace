@@ -52,7 +52,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   // Drive the real renderer and xterm with fixture replies instead of starting any Pi or Herdr sessions.
-  const endedTerminals = await desktop.evaluateHandle(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent }) => {
+  const terminalCalls = await desktop.evaluateHandle(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent }) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     const webContents = BrowserWindow.getAllWindows()[0].webContents;
     const parentKey = 'a'.repeat(64);
@@ -103,9 +103,10 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       const id = `${target.kind}:${target.key ?? target.id}`;
       output.set(id, `\x1b[1m${target.kind === 'terminal' ? 'Rollout review' : 'Fixture reviewer'}\x1b[0m\r\nLocal terminal fixture\r\n`);
       if (target.kind === 'terminal') await attachGate;
-      return id;
+      return { attachment: id, browserAvailable: false };
     });
     mock('terminal:read', (_event, id) => {
+      if (typeof id !== 'string') throw new Error('Invalid terminal attachment.');
       if (!output.has(id)) {
         if (disconnectSubagent && id === `subagent:${childId}`) return { closed: 'Fixture terminal disconnected' };
         return new Promise(() => {});
@@ -115,10 +116,11 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       return { bytes };
     });
     mock('pi:view-state', () => ({ apps: [] }));
-    for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
-    const endedTerminals = [];
-    mock('terminal:end', (_event, id) => { endedTerminals.push(id); });
-    return endedTerminals;
+    for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:visibility']) mock(channel, () => {});
+    const terminalCalls = { ended: [], detached: [] };
+    mock('terminal:end', (_event, id) => { terminalCalls.ended.push(id); });
+    mock('terminal:detach', (_event, id) => { terminalCalls.detached.push(id); });
+    return terminalCalls;
   }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent });
   await clickAppMenu(desktop, 'open-workspace');
   const task = page.getByRole('button', { name: /^Rollout review/ });
@@ -134,7 +136,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       seenSubagents: detachedSubagent ? [childId] : [] }));
   }, { root, terminalKey, childId, detachedSubagent });
   await task.click();
-  return { desktop, page, endedTerminals };
+  return { desktop, page, terminalCalls };
 }
 
 async function assertFocus(locator) {
@@ -164,7 +166,7 @@ test('a late Pi attachment does not take focus from an already open popover', { 
 });
 
 test('the close button removes a disconnected subagent tab without ending a session', { timeout: 20_000 }, async t => {
-  const { page, endedTerminals } = await openFixture(t, { disconnectSubagent: true });
+  const { page, terminalCalls } = await openFixture(t, { disconnectSubagent: true });
   const childTab = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
   const childPanel = page.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true });
   const childActions = childTab.locator('..');
@@ -178,7 +180,9 @@ test('the close button removes a disconnected subagent tab without ending a sess
   await childTab.waitFor({ state: 'detached' });
   await page.getByRole('tab', { name: 'rollout', exact: true, selected: true }).waitFor();
   assert.equal(confirmations, 0);
-  assert.deepEqual(await endedTerminals.jsonValue(), []);
+  const { ended, detached } = await terminalCalls.jsonValue();
+  assert.deepEqual(ended, []);
+  assert.ok(detached.includes(`subagent:${childId}`), 'Detach receives the attachment ID, not the attach reply');
 });
 
 test('a detached subagent and overflowed module show the same live signals as their tabs', { timeout: 20_000 }, async t => {

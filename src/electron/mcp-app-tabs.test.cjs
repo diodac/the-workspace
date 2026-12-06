@@ -59,7 +59,7 @@ async function openFixture(t) {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, reply);
     };
-    mock('terminal:attach', () => 'fixture-attachment');
+    mock('terminal:attach', () => ({ attachment: 'fixture-attachment', browserAvailable: false }));
     mock('terminal:read', () => new Promise(() => {}));
     for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
     mock('pi:view-state', () => ({ apps, historySessionId: null }));

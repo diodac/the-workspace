@@ -3,7 +3,7 @@ import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink, RotateCw, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { browserPopupBarHeight, isManualBrowserId, type BrowserCommand, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../../shared/browser';
+import { browserPopupBarHeight, isManualBrowserId, type BrowserCommand, type BrowserLinkIntent, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../../shared/browser';
 import { ModuleReference } from '../layout/module-reference';
 import { useNativeSurface } from '../ui/use-native-surface';
 import { browserAddressBar, browserAddressControls, createBrowserAddressNavigation, initialBrowserAddress } from './browser-address-bar';
@@ -19,10 +19,10 @@ const openExternallyLabel = 'Open in default browser';
 const manualCard = 'This card stays out of Pi’s reach. Choose Open Browser for Pi to open a separate card.';
 const shareDescription = 'Share this card without stopping access to other cards. Use Stop sharing on this card to revoke access.';
 
-function BrowserSharePicker({ terminals, disabled, onShare }: {
-  terminals: readonly BrowserPiChoice[]; disabled: boolean; onShare(attachment: string): void;
+function BrowserSharePicker({ terminals, disabled, onShare, initiallyOpen = false }: {
+  terminals: readonly BrowserPiChoice[]; disabled: boolean; onShare(attachment: string): void; initiallyOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
       <Button type="button" variant="compact-outline" size="status" className={`${toolbarButton} gap-1`} disabled={disabled} title={shareDescription} aria-description={shareDescription}>
@@ -32,7 +32,8 @@ function BrowserSharePicker({ terminals, disabled, onShare }: {
     <PopoverContent unstyled aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
       className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
       {terminals.map(({ moduleId, attachment, label }) => <ModuleReference key={moduleId} moduleId={moduleId}>
-        {(events) => <button {...events} type="button" className="zone-module-option break-words" onClick={() => {
+        {(events) => <button {...events} type="button" className="zone-module-option break-words" onClick={event => {
+          if (!event.isTrusted) return;
           onShare(attachment);
           setOpen(false);
         }}>{label}</button>}
@@ -41,10 +42,11 @@ function BrowserSharePicker({ terminals, disabled, onShare }: {
   </Popover>;
 }
 
-export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl, onNavigate, onTabInfo }: BrowserScope & {
-  visible: boolean; piTerminals: readonly BrowserPiChoice[]; initialUrl?: string; onNavigate(url: string): void; onTabInfo(info?: BrowserTabInfo): void;
+export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTerminals, initialUrl, takeLink, onNavigate, onTabInfo }: BrowserScope & {
+  visible: boolean; piTerminals: readonly BrowserPiChoice[]; initialUrl?: string; takeLink?(id: string): BrowserLinkIntent | undefined;
+  onNavigate(url: string): void; onTabInfo(info?: BrowserTabInfo): void;
 }) {
-  const scope = useMemo(() => ({ root, taskId, id }), [root, taskId, id]);
+  const scope: BrowserScope = useMemo(() => taskId !== undefined ? { root, taskId, id } : { root, workspaceTabId: workspaceTabId!, id }, [root, taskId, workspaceTabId, id]);
   const manualId = isManualBrowserId(id);
   const restoredUrl = manualId ? undefined : initialUrl;
   const [state, setState] = useState<BrowserState>();
@@ -86,6 +88,8 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   const [sharing, setSharing] = useState(false);
   const canShare = Boolean(!manual && state?.url && !state.loading && piTerminals.length && !sharing);
   const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
+  const linkChoice = state?.linkChoice;
+  const linkChoices = visible && linkChoice ? piTerminals.filter(({ attachment }) => linkChoice.attachments.includes(attachment)) : [];
   const sharingDescription = `${sharingWith ? `Shared with ${sharingWith.label}` : 'Shared with Pi'} · access continues in the background. Stop sharing revokes only this card.`;
   const addressField = useRef<HTMLInputElement>(null);
   const section = useRef<HTMLElement>(null);
@@ -168,20 +172,22 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
   }, [listId, activeOption]);
 
   useEffect(() => {
-    if (!visible || !pendingUrl.current) return;
-    const url = pendingUrl.current;
+    if (!visible) return;
     let active = true;
-    // StrictMode mounts, cleans up and remounts effects. Do not consume the
-    // restored address or navigate the native view that cleanup is closing.
+    // StrictMode mounts, cleans up and remounts effects. Consume the one-shot
+    // link or restored address only for the view that will remain mounted.
     queueMicrotask(() => {
       if (!active) return;
+      const intent = takeLink?.(id);
+      const url = pendingUrl.current;
       pendingUrl.current = undefined;
-      void window.workspace.browserCommand(scope, { action: 'restore', url }).catch((error: unknown) => {
+      const command: BrowserCommand | undefined = intent ? { action: 'follow-link', ...intent } : url ? { action: 'restore', url } : undefined;
+      if (command) void window.workspace.browserCommand(scope, command).catch((error: unknown) => {
         if (active) setError(displayError(error));
       });
     });
     return () => { active = false; };
-  }, [scope, visible]);
+  }, [scope, visible, id, takeLink]);
 
   const run = useCallback(async (command: BrowserCommand, isCurrent?: () => boolean) => {
     const generation = addressGeneration.current;
@@ -223,9 +229,9 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
     void addressNavigation.navigate(url);
   }
 
-  function share(attachment: string) {
+  function share(attachment: string, token?: string) {
     setSharing(true);
-    void run({ action: 'share', attachment }).finally(() => setSharing(false));
+    void run(token ? { action: 'choose-link-pi', attachment, token } : { action: 'share', attachment }).finally(() => setSharing(false));
   }
 
   const message = error ?? state?.error;
@@ -320,6 +326,8 @@ export function BrowserView({ root, taskId, id, visible, piTerminals, initialUrl
           {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}
             onClick={() => void run({ action: 'stop' })}>Stop sharing</Button>}
         </ModuleReference>
+        : linkChoice && linkChoices.length ? <BrowserSharePicker key={linkChoice.token} terminals={linkChoices} initiallyOpen disabled={!canShare}
+          onShare={attachment => share(attachment, linkChoice.token)} />
         : piTerminals.length > 1 ? <BrowserSharePicker terminals={piTerminals} disabled={!canShare} onShare={share} />
         : <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
           title={shareDescription} aria-description={shareDescription} onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</Button>}

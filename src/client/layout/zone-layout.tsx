@@ -101,7 +101,8 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, onA
     if (!panelHost.hasChildNodes()) panelHost.remove();
   }, [panelHost]);
 
-  return createPortal(<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-tab`} hidden={!selected} className="min-h-0 flex-1">
+  return createPortal(<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-tab`} hidden={!selected}
+    data-workspace-module-id={entry.id} className="min-h-0 flex-1">
     <div className="zone-module-body">
       {render(entry.value, { moduleId: entry.id, zoneId, selected, state: entry.state, actionsHost, onAttachmentChange })}
     </div>

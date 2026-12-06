@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, rm } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setImmediate as nextTurn } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import type { BrowserWindow, Session, WebContentsView } from 'electron';
-import { readBrowserToolAction, type BrowserScope, type BrowserState } from '../shared/browser';
+import { readBrowserToolAction, sameBrowserContext, type BrowserOpenRequest, type BrowserScope, type BrowserState, type BrowserToolAction } from '../shared/browser';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 
 const first = 'https://example.test/path?from=workspace#section';
@@ -21,6 +22,7 @@ class FakeContents extends EventEmitter {
   destroyed = false;
   navigationHistory = { canGoBack: () => false, canGoForward: () => false };
   isDestroyed = () => this.destroyed;
+  isFocused = () => true;
   isLoadingMainFrame = () => this.loading;
   isLoading = () => this.loading || this.inPageLoading;
   getURL = () => this.mainFrame.url;
@@ -29,14 +31,15 @@ class FakeContents extends EventEmitter {
   reload() {} // The command reaches Chromium before it sends a navigation event.
   stop() {} // Electron can report its final loading state asynchronously.
   async loadURL(url: string) { this.load(url); }
+  async executeJavaScriptInIsolatedWorld() { return { value: false }; }
   close() { this.destroyed = true; this.emit('destroyed'); }
-  block(url: string, event: 'will-frame-navigate' | 'will-redirect' = 'will-frame-navigate') {
+  guard(url: string, event: 'will-frame-navigate' | 'will-redirect' = 'will-frame-navigate', main = true, initiator?: object) {
     let prevented = false;
-    this.emit(event, { url, isMainFrame: true, preventDefault: () => { prevented = true; } });
-    assert.equal(prevented, true);
+    this.emit(event, { url, isMainFrame: main, initiator, preventDefault: () => { prevented = true; } });
+    return prevented;
   }
-  start(url: string, { inPage = false, main = true } = {}) {
-    this.emit('did-start-navigation', { url, isMainFrame: main, isSameDocument: inPage });
+  start(url: string, { inPage = false, main = true, initiator }: { inPage?: boolean; main?: boolean; initiator?: object } = {}) {
+    this.emit('did-start-navigation', { url, isMainFrame: main, isSameDocument: inPage, initiator });
   }
   commit(url: string, inPage = false) {
     if (inPage) {
@@ -68,8 +71,9 @@ class FakeContents extends EventEmitter {
   }
 }
 
-function fixture(t: TestContext) {
-  const scope = { root: '/workspace', taskId: 'task', id: randomUUID() };
+function fixture(t: TestContext, general = false) {
+  const scope: BrowserScope = general ? { root: '/workspace', workspaceTabId: randomUUID(), id: randomUUID() }
+    : { root: '/workspace', taskId: 'task', id: randomUUID() };
   const placement = { action: 'place', bounds: { x: 0, y: 90, width: 600, height: 400 } } as const;
   const windowState = { destroyed: false, visible: true, minimized: false, focused: true };
   const owner = {
@@ -83,8 +87,10 @@ function fixture(t: TestContext) {
   const session = { clearData: async () => {}, cookies: { flushStore: async () => {} } };
   const shell = { openExternal: t.mock.fn(async (_url: string) => {}) };
   const history = { clear: t.mock.fn(async (_root: string) => {}), record: t.mock.fn(async (_root: string, _url: string) => false) };
-  let endpoint: { path: string; coreId: string; address: string } | undefined;
+  const endpoints = new Map<string, { path: string; coreId: string; address: string }>();
   const attachment = randomUUID();
+  const menuChoices: (() => void)[] = [];
+  let onOpen: ((request: BrowserOpenRequest) => void) | undefined;
   const browser = createBrowserViews({
     View: class {
       webContents = new FakeContents();
@@ -95,18 +101,37 @@ function fixture(t: TestContext) {
     profile: () => session as unknown as Session,
     openExternal: url => shell.openExternal(url),
     history: history as unknown as Parameters<typeof createBrowserViews>[0]['history'], historyChanged() {},
-    resolvePi: (_scope, key) => key === attachment ? endpoint : undefined,
+    resolvePi: (request, key) => sameBrowserContext(request, scope) ? endpoints.get(key) : undefined,
+    offerLink: (_owner, click) => menuChoices.push(click),
     watchPiEnd: () => () => {}, publish: (_owner, state) => states.set(state.id, state),
-    publishFind() {}, requestOpen() {}, approveOrigin: async () => false,
+    publishFind() {}, requestOpen: (_owner, request) => onOpen?.(request), approveOrigin: async () => false,
   });
   t.after(() => { browser.resetViews(); browser.dispose(); });
+  async function attachPi(key = attachment) {
+    const directory = await mkdtemp(join(tmpdir(), 'wb-'));
+    const path = join(directory, 'browser.sock');
+    endpoints.set(key, { path, coreId: randomUUID(), address: randomUUID() });
+    assert.equal(browser.attachPi(owner, scope, key), true);
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await lstat(path).then(file => file.isSocket(), () => false)) return;
+      await delay(5);
+    }
+    throw new Error('Browser test socket did not start');
+  }
   return {
-    browser, scope, owner, windowState, shell, history, placement, attachment,
+    browser, scope, owner, windowState, shell, history, placement, attachment, attachPi, contents, menuChoices,
+    handleOpen: (handler: typeof onOpen) => { onOpen = handler; },
+    async action(action: BrowserToolAction, key = attachment): Promise<{ text?: string; error?: string }> {
+      const socket = createConnection(endpoints.get(key)!.path, () => socket.write(`${JSON.stringify(action)}\n`));
+      socket.setTimeout(3000, () => socket.destroy(new Error('Browser test request timed out')));
+      socket.setEncoding('utf8');
+      let reply = '';
+      for await (const chunk of socket) reply += chunk;
+      return JSON.parse(reply);
+    },
     async share() {
-      const directory = await mkdtemp(join(tmpdir(), 'wb-'));
-      endpoint = { path: join(directory, 'browser.sock'), coreId: randomUUID(), address: randomUUID() };
-      browser.attachPi(owner, scope.root, scope.taskId, attachment);
-      t.after(() => rm(directory, { recursive: true, force: true }));
+      await attachPi();
       await browser.command(owner, scope, { action: 'share', attachment });
     },
     async mount(card: BrowserScope = scope) {
@@ -114,7 +139,7 @@ function fixture(t: TestContext) {
       await browser.command(owner, card, placement);
       return contents.at(-1)!;
     },
-    state: (card = scope) => states.get(card.id),
+    state: (card: BrowserScope = scope) => states.get(card.id),
     page(card = scope) {
       const page = states.get(card.id)?.externalPage;
       assert.ok(page, 'the host made a settled page available');
@@ -158,7 +183,7 @@ test('only the live, placed card in the active workspace and focused owner can b
   const page = f.page();
   await assert.rejects(f.open(page, otherCard), unavailable);
   await assert.rejects(f.open(page, { ...f.scope, id: randomUUID() }), unavailable);
-  await assert.rejects(f.open(page, { ...f.scope, taskId: 'different-task' }), unavailable);
+  await assert.rejects(f.open(page, { id: f.scope.id, root: f.scope.root, taskId: 'different-task' }), unavailable);
   await assert.rejects(f.open(page, { ...f.scope, root: '/other' }), /Invalid browser scope/);
   await assert.rejects(f.browser.openExternally(f.owner, '/other', f.scope, page), /Invalid browser scope/);
   await assert.rejects(f.browser.openExternally(f.owner, undefined, f.scope, page), /Invalid browser scope/);
@@ -230,10 +255,10 @@ test('a refused navigation on a shared card rotates the token for the unchanged 
   await f.share();
   const before = f.page();
   const revision = f.state()?.addressRevision;
-  contents.start(second);
+  contents.start('file:///not-allowed');
   await assert.rejects(f.open(before), unavailable);
   // The guard can deny the navigation before there is any loading-stop event.
-  contents.block(second);
+  assert.equal(contents.guard('file:///not-allowed'), true);
   assert.equal(f.state()?.externalPage, undefined);
   await nextTurn();
   const recovered = f.page();
@@ -243,7 +268,7 @@ test('a refused navigation on a shared card rotates the token for the unchanged 
   assert.deepEqual(f.opened(), [first]);
   assert.equal(f.state()?.sharedAttachment, f.attachment);
   assert.equal(f.state()?.addressRevision, revision);
-  assert.match(f.state()?.error ?? '', /Stop sharing/);
+  assert.match(f.state()?.error ?? '', /only opens HTTP/);
   assert.equal(f.history.record.mock.callCount(), 0);
 });
 
@@ -255,16 +280,17 @@ test('a blocked redirect does not settle a newer navigation or open an unfinishe
   const before = f.page();
   const third = 'https://example.test/new';
   contents.beginLoad('https://example.test/redirect');
-  contents.block(second, 'will-redirect');
+  assert.equal(contents.guard('file:///not-allowed', 'will-redirect'), true);
   await nextTurn();
   assert.equal(f.state()?.externalPage, undefined); // The refused redirect is still draining.
   contents.stopLoading();
   const recovered = f.page();
 
-  contents.start(second);
-  contents.block(second);
+  contents.start('file:///not-allowed');
+  assert.equal(contents.guard('file:///not-allowed'), true);
   await f.browser.command(f.owner, f.scope, { action: 'reload' });
-  contents.block(second, 'will-redirect'); // A late guard event must not settle the reload either.
+  assert.equal(contents.guard(second, 'will-redirect'), false); // A late redirect must not settle or revoke the replacement.
+  assert.equal(f.state()?.sharedAttachment, f.attachment);
   contents.emit('did-stop-loading'); // A tab-wide signal from before the reload starts.
   await nextTurn();
   assert.equal(f.state()?.externalPage, undefined);
@@ -277,6 +303,8 @@ test('a blocked redirect does not settle a newer navigation or open an unfinishe
   const changed = `${first}-changed`;
   contents.start(changed, { inPage: true });
   contents.commit(changed, true);
+  contents.emit('did-navigate-in-page', {}, second, true, 9, 9); // Stale frame.
+  assert.equal(f.state()?.sharedAttachment, f.attachment);
   contents.commit(third);
   contents.stopLoading();
   assert.equal(f.state()?.externalPage, undefined);
@@ -287,6 +315,222 @@ test('a blocked redirect does not settle a newer navigation or open an unfinishe
   await f.open(current);
   assert.deepEqual(f.opened(), [third]);
   assert.equal(f.state()?.sharedAttachment, f.attachment);
+});
+
+test('a normal main-frame link revokes synchronously, cancels a wait and proceeds; Pi open still cannot cross origins', async t => {
+  const f = fixture(t);
+  const contents = await f.mount();
+  contents.load(first);
+  await f.share();
+  const { cardId } = JSON.parse((await f.action({ action: 'list' })).text!).cards[0];
+  assert.match((await f.action({ action: 'open', cardId, url: second })).error!, /Pi may only open URLs/);
+  let onProbe!: () => void;
+  let finishProbe!: (result: { value: boolean }) => void;
+  const probing = new Promise<void>(resolve => { onProbe = resolve; });
+  const probe = new Promise<{ value: boolean }>(resolve => { finishProbe = resolve; });
+  t.mock.method(contents, 'executeJavaScriptInIsolatedWorld', (_world: number, scripts: { code: string }[]) => {
+    if (!scripts[0].code.includes('workspaceBrowserPointer?.clear')) { onProbe(); return probe; }
+    return Promise.resolve({ value: false });
+  });
+  const wait = f.action({ action: 'wait', cardId, until: { kind: 'text-present', text: 'Not here' }, timeoutMs: 2000 });
+  await probing;
+  assert.equal(contents.guard(second, 'will-frame-navigate', false), false);
+  assert.equal(f.state()?.sharedAttachment, f.attachment);
+  contents.start(second);
+  assert.equal(contents.guard(second), false);
+  assert.equal(f.state()?.sharedAttachment, undefined);
+  assert.equal(contents.getURL(), first);
+  assert.match((await wait).error!, /navigated|no longer has browser access/);
+  assert.match((await f.action({ action: 'snapshot', cardId })).error!, /not shared/);
+  contents.load(second);
+  finishProbe({ value: false });
+  assert.equal(f.state()?.url, second);
+});
+
+test('Pi initial open prevents a cross-origin redirect and never reports a usable card ID', async t => {
+  const f = fixture(t);
+  const final = 'http://127.0.0.1:3001/final';
+  let card: BrowserOpenRequest | undefined;
+  f.handleOpen(request => {
+    card = request;
+    void f.browser.command(f.owner, request, { action: 'mount' });
+    const contents = f.contents.at(-1)!;
+    t.mock.method(contents, 'loadURL', async (url: string) => {
+      contents.beginLoad(url);
+      assert.equal(contents.guard(`${second}?same-origin`, 'will-redirect'), false);
+      assert.equal(contents.guard(final, 'will-redirect'), true);
+      contents.stopLoading();
+    });
+    void f.browser.command(f.owner, request, f.placement);
+  });
+  await f.attachPi();
+  const reply = await f.action({ action: 'open', url: second });
+  assert.match(reply.error!, /redirects to another origin/);
+  assert.equal(reply.text, undefined);
+  assert.equal(f.state(card)?.url, '');
+  assert.equal(f.state(card)?.sharedAttachment, undefined);
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+});
+
+test('an existing Pi open blocks only its own redirect; a later human redirect proceeds unshared', async t => {
+  const f = fixture(t);
+  const contents = await f.mount();
+  contents.load(first);
+  await f.share();
+  const { cardId } = JSON.parse((await f.action({ action: 'list' })).text!).cards[0];
+  const requested = 'https://example.test/redirect';
+  t.mock.method(contents, 'loadURL', async (url: string) => {
+    assert.equal(contents.guard(second, 'will-redirect'), false, 'a stale redirect before this command starts has no fence');
+    assert.equal(f.state()?.sharedAttachment, f.attachment);
+    contents.beginLoad(url);
+    assert.equal(contents.guard(second, 'will-redirect', false), false, 'subframes do not inherit the fence');
+    assert.equal(contents.guard(second, 'will-redirect'), true);
+    contents.stopLoading();
+    throw new Error('ERR_ABORTED');
+  });
+  assert.match((await f.action({ action: 'open', cardId, url: requested })).error!, /redirects to another origin/);
+  assert.equal(f.state()?.sharedAttachment, f.attachment);
+  assert.equal(contents.getURL(), first);
+
+  const initiator = contents.mainFrame;
+  contents.start(requested, { initiator });
+  assert.equal(contents.guard(second, 'will-redirect', true, initiator), false);
+  assert.equal(f.state()?.sharedAttachment, undefined);
+  assert.equal(contents.getURL(), first, 'revoked before the new origin commits');
+  contents.load(second);
+  assert.equal(f.state()?.url, second);
+});
+
+test('a human replacement with the same URL does not acquire a pending Pi redirect fence', async t => {
+  const f = fixture(t);
+  const contents = await f.mount();
+  contents.load(first);
+  await f.share();
+  const requested = 'https://example.test/redirect';
+  t.mock.method(contents, 'loadURL', async (url: string) => {
+    const initiator = contents.mainFrame;
+    contents.start(url, { initiator });
+    assert.equal(contents.guard(second, 'will-redirect', true, initiator), false);
+    assert.equal(f.state()?.sharedAttachment, undefined);
+    contents.load(second);
+  });
+  assert.match((await f.action({ action: 'open', url: requested })).error!, /replaced or cancelled/);
+  assert.equal(f.state()?.url, second);
+});
+
+test('modified links share only a settled document in their General Pi scope and preserve explicit IDs', async t => {
+  const f = fixture(t, true);
+  (await f.mount()).load(first);
+  await f.share();
+  const card = { ...f.scope, id: randomUUID() };
+  const contents = await f.mount(card);
+  const target = `${first}/redirected`;
+  t.mock.method(contents, 'loadURL', async (url: string) => {
+    contents.beginLoad(url);
+    assert.equal(contents.guard(second, 'will-redirect', false), false);
+    assert.equal(contents.guard(target, 'will-redirect'), false);
+    contents.commit(target);
+    contents.finishLoad();
+  });
+  await f.browser.command(f.owner, card, { action: 'follow-link', url: first, attachments: [f.attachment] });
+  assert.equal(f.state(card)?.sharedAttachment, undefined);
+  contents.stopLoading();
+  assert.equal(f.state(card)?.sharedAttachment, f.attachment);
+  const { cards } = JSON.parse((await f.action({ action: 'list' })).text!);
+  assert.deepEqual(cards.map(({ url }: { url: string }) => url), [first, target]);
+  await f.browser.command(f.owner, card, { action: 'stop' });
+  assert.match((await f.action({ action: 'snapshot' })).error!, /Specify cardId/);
+
+  const spoof = { root: card.root, taskId: f.scope.workspaceTabId!, id: randomUUID() };
+  await f.mount(spoof);
+  await f.browser.command(f.owner, spoof, { action: 'follow-link', url: first, attachments: [f.attachment] });
+  assert.equal(f.state(spoof)?.url, first);
+  assert.equal(f.state(spoof)?.sharedAttachment, undefined);
+  assert.throws(() => readBrowserRequest(card.root, { ...card, taskId: spoof.taskId }, { action: 'mount' }), /Invalid browser scope/);
+  assert.throws(() => readBrowserRequest(card.root, { ...card, workspaceTabId: 'not-a-tab' }, { action: 'mount' }), /Invalid browser scope/);
+});
+
+test('modified links stay unshared on cross-origin-and-back redirects, replacements and detached Pi', async t => {
+  const f = fixture(t);
+  await f.attachPi();
+  const open = async (duringLoad: (contents: FakeContents) => void) => {
+    const card = { ...f.scope, id: randomUUID() };
+    const contents = await f.mount(card);
+    t.mock.method(contents, 'loadURL', async (url: string) => {
+      contents.beginLoad(url);
+      duringLoad(contents);
+      contents.commit(first);
+      contents.finishLoad();
+      contents.stopLoading();
+    });
+    await f.browser.command(f.owner, card, { action: 'follow-link', url: first, attachments: [f.attachment] });
+    assert.equal(f.state(card)?.url, first);
+    assert.equal(f.state(card)?.sharedAttachment, undefined);
+  };
+  await open(contents => {
+    assert.equal(contents.guard(second, 'will-redirect'), false);
+    assert.equal(contents.guard(first, 'will-redirect'), false);
+  });
+  await open(contents => contents.start(`${first}?replaced`));
+  await open(() => f.browser.detachPi(f.attachment));
+});
+
+test('modified-link chooser binds its candidates and document and never auto-picks after a detach', async t => {
+  const f = fixture(t);
+  const other = randomUUID();
+  await f.attachPi();
+  await f.attachPi(other);
+  const contents = await f.mount();
+  await f.browser.command(f.owner, f.scope, { action: 'follow-link', url: first, attachments: [f.attachment, other] });
+  const choice = f.state()?.linkChoice;
+  assert.ok(choice);
+  assert.deepEqual(choice.attachments, [f.attachment, other]);
+  assert.equal(f.state()?.sharedAttachment, undefined);
+  f.browser.detachPi(other);
+  const choose = (attachment: string) => f.browser.command(f.owner, f.scope, { action: 'choose-link-pi', token: choice.token, attachment });
+  await assert.rejects(choose(other), /no longer available/);
+  await assert.rejects(choose(randomUUID()), /no longer available/);
+  assert.equal(f.state()?.sharedAttachment, undefined);
+  // Chooser's overlay temporarily hides the native surface.
+  await f.browser.command(f.owner, f.scope, { action: 'place', bounds: null });
+  await choose(f.attachment);
+  assert.equal(f.state()?.sharedAttachment, f.attachment);
+  await assert.rejects(choose(f.attachment), /no longer available/);
+
+  const next = { ...f.scope, id: randomUUID() };
+  await f.attachPi(other);
+  const newContents = await f.mount(next);
+  await f.browser.command(f.owner, next, { action: 'follow-link', url: first, attachments: [f.attachment, other] });
+  const token = f.state(next)?.linkChoice?.token;
+  assert.ok(token);
+  newContents.start(`${first}-changed`, { inPage: true });
+  newContents.commit(`${first}-changed`, true);
+  await assert.rejects(f.browser.command(f.owner, next, { action: 'choose-link-pi', attachment: f.attachment, token }), /no longer available/);
+  assert.equal(contents.getURL(), first);
+});
+
+test('native guest link menu only opens unshared and rejects stale source tokens', async t => {
+  const f = fixture(t);
+  const contents = await f.mount();
+  const requests: BrowserOpenRequest[] = [];
+  f.handleOpen(request => requests.push(request));
+  contents.load(first);
+  contents.emit('context-menu', {}, { linkURL: 'javascript:alert(1)' });
+  assert.equal(f.menuChoices.length, 0);
+  contents.emit('context-menu', {}, { linkURL: second });
+  assert.equal(f.menuChoices.length, 1);
+  assert.equal(requests.length, 0);
+  contents.load(first);
+  f.menuChoices[0]();
+  assert.equal(requests.length, 0);
+  contents.emit('context-menu', {}, { linkURL: second });
+  f.menuChoices[1]();
+  const [request] = requests;
+  assert.ok(request && 'link' in request);
+  assert.equal(sameBrowserContext(request, f.scope), true);
+  assert.notEqual(request.id, f.scope.id);
+  assert.deepEqual(request.link, { url: second, sourceId: f.scope.id });
+  assert.equal('attachments' in request, false);
 });
 
 test('cancel waits for settlement and only recovers a previously verified main frame', async t => {

@@ -13,6 +13,7 @@ import type { TerminalColors, TerminalContext, TerminalSize, TerminalTarget } fr
 import { isTerminalLink, parseWorkspaceNavigationLink, type TerminalLink } from '../../shared/workspace-links';
 import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
 import { displayError } from './display-error';
+import { BrowserLinkNavigation } from '../browser-link-navigation';
 import type { McpAppsSnapshot } from './mcp-apps';
 import '@xterm/xterm/css/xterm.css';
 
@@ -33,7 +34,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
   onClose(): void;
   focusWhenAttached?: object;
   onFocusHandled(): void;
-  onAttachmentChange(attachment?: string): void;
+  onAttachmentChange(attachment?: string, browserAvailable?: boolean): void;
   onMcpApps?(snapshot: McpAppsSnapshot): void;
   onOpenHistory(ref: PiHistoryRef): void;
   onPiConversationChange?(ref?: PiHistoryRef): void;
@@ -46,7 +47,8 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
   const readOnly = kind === 'observe-child';
   const program = kind === 'terminal' ? target.program : readOnly ? 'observer' : 'pi';
   const openWorkspaceLink = useContext(WorkspaceLinkNavigation);
-  const linkActivated = useEffectEvent(async (link: { attachment: string; href: string; signal: AbortSignal }) => {
+  const followBrowserLink = useContext(BrowserLinkNavigation);
+  const linkActivated = useEffectEvent(async (link: { attachment: string; href: string; signal: AbortSignal }, event: MouseEvent) => {
     if (parseWorkspaceNavigationLink(link.href)) return openWorkspaceLink?.(link.href, link.signal);
     if (isTerminalLink(link.href)) {
       if (program === 'pi') onOpenTerminalLink?.(link.href, link.attachment);
@@ -54,6 +56,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
     }
     const canvas = parseCanvasLink(link.href);
     if (canvas) return onCanvasActivate({ href: link.href, name: canvas.name });
+    if (program === 'pi' && visible && host.current && followBrowserLink?.(event, host.current, link.href, link.attachment)) return;
     return onLinkActivate?.(link);
   });
   const imageActivated = useEffectEvent(onImageActivate);
@@ -135,7 +138,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
           event.preventDefault();
           linkRequest?.abort();
           const { signal } = linkRequest = new AbortController();
-          void linkActivated({ attachment: id, href, signal }).then(() => {
+          void linkActivated({ attachment: id, href, signal }, event).then(() => {
             if (!signal.aborted) setState({ kind: 'attached' });
           }, (error: unknown) => {
             if (!signal.aborted) setState({ kind: 'attached', message: displayError(error) });
@@ -213,7 +216,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
       try {
         const destination = getTarget();
         const initialColors = colors;
-        const attachment = await api.attachTerminal(root, { kind: contextKind, id: contextId }, destination, lastSize, initialColors);
+        const { attachment, browserAvailable } = await api.attachTerminal(root, { kind: contextKind, id: contextId }, destination, lastSize, initialColors);
         if (!active) { await api.detachTerminal(attachment); return; }
         id = attachment;
         current.current = attachment;
@@ -224,7 +227,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
           await api.resizeTerminal(attachment, next);
         }
         if (!active) return;
-        attachmentChanged(attachment);
+        attachmentChanged(attachment, browserAvailable);
         setState({ kind: 'attached' });
         if (program === 'pi') void observePi(attachment);
         while (active) {

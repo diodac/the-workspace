@@ -87,7 +87,7 @@ async function openFixture(t, { browser = false, iframe = false } = {}) {
     };
     mock('terminal:attach', () => {
       attachments.push('attach');
-      return '12345678-0000-4000-8000-000000000002';
+      return { attachment: '12345678-0000-4000-8000-000000000002', browserAvailable: false };
     });
     mock('terminal:read', () => new Promise(() => {}));
     for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});

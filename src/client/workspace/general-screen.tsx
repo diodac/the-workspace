@@ -1,11 +1,17 @@
 import { useLayoutEffect, useState } from 'react';
+import { Globe } from 'lucide-react';
+import { isManualBrowserId, manualBrowserId } from '../../shared/browser';
+import { BrowserLinkNavigation } from '../browser-link-navigation';
+import { useBrowserLinks } from './browser-links';
+import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browser-view';
+import { readBrowserUrls } from './browser-layout';
 import { isTerminalKey } from '../../shared/desktop-api';
 import type { SessionActivity } from '../../shared/desktop-api';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
 import { ZoneLayout } from '../layout/zone-layout';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { activateModule, addModule, createZone, findZone } from '../layout/zone-tree';
-import type { ZoneModule } from '../layout/zone-tree';
+import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
 import { useZoneLayout } from '../layout/use-zone-layout';
 import { forgetPreviewHistory, isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
@@ -27,13 +33,17 @@ const choices = [
   { value: 'pi', label: 'Open Pi terminal' },
   { value: 'shell', label: 'Open Shell' },
   { value: 'files', label: 'Browse files' },
+  { value: 'browser', label: 'Open Browser' },
+  { value: 'browser-for-pi', label: 'Open Browser for Pi' },
 ] as const;
 
 type StartModule = typeof choices[number]['value'];
 type GeneralModule = StartModule | 'pi-response' | 'image-preview' | 'canvas-preview' | McpAppsModule | PiHistoryModule | TerminalLink;
-type GeneralLayout = PreviewLayout<GeneralModule>;
-const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | TerminalLink>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas' };
-const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
+type GeneralLayout = PreviewLayout<GeneralModule> & { browserUrls: Record<string, string> };
+const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | TerminalLink>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas', browser: 'Browser', 'browser-for-pi': 'Browser' };
+const isStartModule = (value: unknown): value is StartModule => value !== 'browser-for-pi' && choices.some((choice) => choice.value === value);
+const piModules = (tree: ZoneTree<GeneralModule>): ZoneModule<GeneralModule>[] => tree.kind === 'split'
+  ? [...piModules(tree.first), ...piModules(tree.second)] : tree.modules.filter(({ value }) => value === 'pi');
 
 const storageKey = (root: string, id: string) => `workspace-general-layout:v1:${JSON.stringify([root, id])}`;
 
@@ -47,12 +57,13 @@ function restoreLayout(key: string, startWithPi: boolean): GeneralLayout {
   try {
     const raw = localStorage.getItem(key);
     if (raw && raw.length <= 256 * 1024) {
-      const { tree: saved, maximizedZone, filePreviews } = JSON.parse(raw);
+      const { tree: saved, maximizedZone, filePreviews, browserUrls } = JSON.parse(raw);
       const tree = decodeZoneTree<GeneralModule>(saved, isTerminalKey, (value): value is GeneralModule => isStartModule(value) || isPreviewModule(value) || isPiHistoryModule(value), 'inbox', decodePiHistoryState);
-      if (tree) return { tree, filePreviews: readFilePreviews(tree, filePreviews), maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
+      if (tree) return { tree, browserUrls: readBrowserUrls(tree, browserUrls), filePreviews: readFilePreviews(tree, filePreviews),
+        maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
     }
   } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
-  return { filePreviews: {}, tree: createZone(crypto.randomUUID(), startWithPi ? { id: crypto.randomUUID(), value: 'pi' } : undefined) };
+  return { browserUrls: {}, filePreviews: {}, tree: createZone(crypto.randomUUID(), startWithPi ? { id: crypto.randomUUID(), value: 'pi' } : undefined) };
 }
 
 function matchesAgent({ id, value }: ZoneModule<GeneralModule>, { session }: Pick<SessionActivity, 'session'>) {
@@ -76,6 +87,14 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
     return { matches: entry => matchesAgent(entry, source), create: () => ({ id, value: 'pi' }) };
   }, setFocusModule);
   const { controls, close, setTree, showPreview, setMaximizedZone } = useZoneLayout<GeneralModule, GeneralLayout>(setLayout);
+  const [piAttachments, setPiAttachments] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [browserTabs, setBrowserTabs] = useState<ReadonlyMap<string, BrowserTabInfo>>(() => new Map());
+  const browserTerminals = piModules(layout.tree).flatMap(({ id, title }): BrowserPiChoice[] => {
+    const attachment = piAttachments.get(id);
+    return attachment ? [{ moduleId: id, attachment, label: title ?? 'Pi' }] : [];
+  });
+  const browserLinks = useBrowserLinks({ root, workspaceTabId: id }, active, browserTerminals,
+    (source, id) => showPreview(source, 'browser', { newInstanceId: id }));
   const previews = useWorkspacePreviews<GeneralModule, GeneralLayout>(key, setLayout, showPreview);
   const { canvas, openCanvas } = useCanvasPreview(showPreview);
   const { image, response } = previews;
@@ -86,7 +105,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
   useLayoutEffect(() => {
     try {
       const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && !isTerminalLink(value) && value !== 'canvas-preview');
-      localStorage.setItem(key, JSON.stringify({ ...saved, filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
+      localStorage.setItem(key, JSON.stringify({ ...saved, browserUrls: readBrowserUrls(saved.tree, layout.browserUrls),
+        filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
       setSaveFailed(false);
     } catch { setSaveFailed(true); }
   }, [key, layout]);
@@ -94,7 +114,8 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
   function add(zoneId: string, value: GeneralModule) {
     const id = crypto.randomUUID();
     if (value === 'pi' || value === 'shell') setFocusModule(id);
-    setTree((tree) => addModule(tree, zoneId, { id, value }));
+    setTree((tree) => addModule(tree, zoneId, { id: value === 'browser' ? manualBrowserId(id) : id,
+      value: value === 'browser-for-pi' ? 'browser' : value }));
   }
 
   function focusSource(moduleId: string) {
@@ -105,7 +126,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
     setFocusModule(moduleId);
   }
 
-  return <>
+  return <BrowserLinkNavigation.Provider value={browserLinks.follow}>
     {saveFailed && <p role="status" className="px-2 text-xs text-muted-foreground">Could not save this screen layout.</p>}
     {previews.error && <p role="status" className="px-2 text-xs text-muted-foreground">{previews.error}</p>}
     {mcpApps.closeError && <p role="alert" className="px-2 text-xs">{mcpApps.closeError}</p>}
@@ -116,9 +137,11 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
       onOpenPiHistory={history.open}
       moduleReference={history.sourceModuleId}
-      moduleTitle={(module) => isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History'
+      renderTabIcon={({ value, id }) => value === 'browser' && !browserTabs.get(id)?.loading ? <Globe size={14} /> : null}
+      moduleTitle={(module, id) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History'
         : isTerminalLink(module) ? terminalObserverTitle(module) : titles[module]}
-      moduleSignals={(module) => agentSignals(agents?.findLast((agent) => matchesAgent(module, agent))?.activity)}
+      moduleSignals={(module) => module.value === 'browser' ? (browserTabs.get(module.id)?.loading ? ['browser-loading'] : [])
+        : agentSignals(agents?.findLast((agent) => matchesAgent(module, agent))?.activity)}
       renderEmpty={(zoneId) => <div className="flex flex-wrap gap-2 p-4">
         {choices.map(({ value, label }) => <button key={value} type="button" className="action" onClick={() => add(zoneId, value)}>{label}</button>)}
       </div>}
@@ -126,6 +149,23 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
       renderModule={(module, { moduleId, zoneId, selected, state, actionsHost, onAttachmentChange }) => {
         if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]}
           onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />;
+        if (module === 'browser') return <BrowserView root={root} workspaceTabId={id} id={moduleId}
+          visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
+          piTerminals={browserTerminals} takeLink={browserLinks.take} initialUrl={layout.browserUrls[moduleId]}
+          onTabInfo={(info) => setBrowserTabs(current => {
+            const previous = current.get(moduleId);
+            if (previous?.title === info?.title && previous?.loading === info?.loading) return current;
+            const next = new Map(current);
+            if (info) next.set(moduleId, info);
+            else next.delete(moduleId);
+            return next;
+          })}
+          onNavigate={(url) => setLayout(current => {
+            if (isManualBrowserId(moduleId) || current.browserUrls[moduleId] === url
+              || !findZone(current.tree, zone => zone.modules.some(entry => entry.id === moduleId))) return current;
+            return { ...current, browserUrls: { ...current.browserUrls, [moduleId]: url } };
+          })} />;
+        if (module === 'browser-for-pi') return null;
         if (module === 'pi-response') return response ? <div key={response.href} className="min-h-0 flex-1 overflow-auto">
           <MarkdownPreview label="Pi response" text={response.markdown} copyMarkdown toolbarEnd={previews.menu(moduleId, module)} />
         </div> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
@@ -148,7 +188,18 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
         return <TerminalView root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
           attachFromSource={piNavigation?.live && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
-          actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={onAttachmentChange}
+          actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={(id, browserAvailable) => {
+            onAttachmentChange(id);
+            if (module !== 'pi') return;
+            const attachment = browserAvailable ? id : undefined;
+            setPiAttachments(current => {
+              if (current.get(moduleId) === attachment) return current;
+              const next = new Map(current);
+              if (attachment) next.set(moduleId, attachment);
+              else next.delete(moduleId);
+              return next;
+            });
+          }}
           focusWhenAttached={active && selected && terminalFocus?.moduleId === moduleId && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? terminalFocus : undefined}
           onFocusHandled={() => setTerminalFocus((current) => current === terminalFocus ? undefined : current)}
           onOpenTerminalLink={(href, attachment) => showPreview(moduleId, href, { state: { source: attachment } })}
@@ -162,5 +213,5 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
           onImageActivate={(source) => previews.openImage(moduleId, source)}
           onCanvasActivate={(artifact) => openCanvas(moduleId, artifact)} />;
       }} />
-  </>;
+  </BrowserLinkNavigation.Provider>;
 }

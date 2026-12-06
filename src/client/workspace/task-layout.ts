@@ -1,8 +1,8 @@
 import { isCanvasFileName } from '../../shared/canvas.mts';
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
-import { browserUrl, isManualBrowserId } from '../../shared/browser';
+import { readBrowserUrls } from './browser-layout';
 import { isTerminalLink, type TerminalLink } from '../../shared/workspace-links';
-import { addModule, createZone, findZone, type ZoneTree } from '../layout/zone-tree';
+import { addModule, createZone, findZone } from '../layout/zone-tree';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { isMcpAppsModule, type McpAppsModule } from './mcp-apps';
@@ -17,22 +17,6 @@ export const isParentModule = (value: unknown): value is ParentModule => typeof 
 export const isLeadPiModule = (value: TaskModule) => value === 'pi' || isParentModule(value);
 export const isPiModule = (value: TaskModule) => isLeadPiModule(value) || isSubagentModule(value);
 export type TaskLayout = PreviewLayout<TaskModule> & { seenSubagents: string[]; browserUrls: Record<string, string> };
-
-function readBrowserUrls(tree: ZoneTree<TaskModule>, stored: unknown): Record<string, string> {
-  const urls: Record<string, string> = {};
-  if (!stored || typeof stored !== 'object') return urls;
-  const entries = stored as Record<string, unknown>;
-  function visit(node: ZoneTree<TaskModule>) {
-    if (node.kind === 'split') { visit(node.first); visit(node.second); return; }
-    for (const { id, value } of node.modules) {
-      if (value !== 'browser' || isManualBrowserId(id) || !Object.hasOwn(entries, id)) continue;
-      const url = browserUrl(entries[id]);
-      if (url) urls[id] = url.href;
-    }
-  }
-  visit(tree);
-  return urls;
-}
 
 export function canvasDocument(state: unknown) {
   const file = state && typeof state === 'object' && 'file' in state ? state.file : undefined;

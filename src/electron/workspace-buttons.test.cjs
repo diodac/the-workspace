@@ -65,7 +65,7 @@ async function openFixture(t, values = ['files', 'git', 'pi', 'pi-response', 'im
       return [{ id: 'fixture-repo', files: [{ path: 'notes.md', index: ' ', working: 'M' }] }];
     });
     mock('workspace:git-patch', () => '@@ -1 +1 @@\n-before\n+after\n');
-    mock('terminal:attach', () => `fixture-pi-${++counters.attachments}`);
+    mock('terminal:attach', () => ({ attachment: `fixture-pi-${++counters.attachments}`, browserAvailable: false }));
     mock('terminal:read', () => new Promise(() => {}));
     for (const channel of ['terminal:resize', 'terminal:colors', 'terminal:detach']) mock(channel, () => {});
     mock('pi:view-state', () => ({ apps: [], sessionId: counters.sessionId, historySessionId: counters.sessionId }));

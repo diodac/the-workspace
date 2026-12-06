@@ -3088,11 +3088,13 @@ test('Workspace Browser scrolls the page and panels, hovers and selects native v
 
 test('Workspace Browser isolates multiple manually shared cards across grants and Pi sessions', { timeout: 65_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkCards: true }));
 
+test('Workspace Browser opens and shares beside a live General Pi', { timeout: 45_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkGeneral: true }));
+
 test('Workspace Browser drains submitted work before admitting a different Pi conversation', { timeout: 55_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkSessionDrain: true }));
 
 test('Workspace Browser reports bounded loopback diagnostics through Pi', { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkDiagnostics: true }));
 
-async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false } = {}) {
+async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false, checkGeneral = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -3231,7 +3233,11 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6500);
     await openWorkspaceFromMenu(desktop);
-    await page.getByRole('button', { name: /^First task/ }).click();
+    if (checkGeneral) {
+      await page.getByRole('button', { name: 'New general tab' }).click();
+      await page.getByRole('textbox', { name: 'Tab name' }).fill('Browser fixture');
+      await page.getByRole('button', { name: 'Create tab', exact: true }).click();
+    } else await page.getByRole('button', { name: /^First task/ }).click();
     const zones = page.getByRole('region', { name: 'Zone', exact: true });
     const terminal = zones.first();
     await terminal.getByRole('button', { name: 'Split side by side' }).click();
@@ -3253,7 +3259,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics) {
+    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics && !checkGeneral) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -3300,6 +3306,22 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
+    if (checkGeneral) {
+      await share.and(page.locator(':enabled')).click();
+      await stop.waitFor();
+      const existing = await tool({ action: 'list' });
+      assert.equal(existing.isError, false);
+      assert.equal(JSON.parse(existing.content[0].text).cards[0].url, `${origin}/slow-page`);
+      await stop.click();
+      const opened = await tool({ action: 'open', url: `${origin}/general` });
+      assert.equal(opened.isError, false, JSON.stringify(opened.content));
+      await stop.waitFor();
+      assert.equal(await right.getByRole('tab').count(), 2);
+      const snapshot = await tool({ action: 'snapshot' });
+      assert.equal(snapshot.isError, false, JSON.stringify(snapshot.content));
+      assert.equal(JSON.parse(snapshot.content[0].text).url, `${origin}/general`);
+      return;
+    }
     if (checkSessionDrain) {
       await share.and(page.locator(':enabled')).click();
       await stop.waitFor();
@@ -3528,16 +3550,29 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     assert.match(stale.content[0].text, /stale or unavailable/);
     const redirected = await tool({ action: 'open', url: `${origin}/cross-origin` });
     assert.equal(redirected.isError, true);
-    assert.equal((await readGuest()).url, `${origin}/next`, 'A redirect cannot escape a shared origin');
-    assert.equal((await tool({ action: 'snapshot' })).isError, false, 'The original page is still usable');
-    await stop.click();
-    await share.waitFor();
-    assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Stopping sharing revokes access');
+    assert.match(redirected.content[0].text, /redirects to another origin/);
+    assert.ok(!visited.includes('/other'), 'An explicit Pi redirect never makes the destination request');
+    assert.equal((await readGuest()).url, `${origin}/next`);
+    assert.equal((await tool({ action: 'snapshot' })).isError, false, 'The same-origin page is still shared');
+
+    await address.fill(`${origin}/cross-origin`);
+    await address.press('Enter');
+    await share.and(page.locator(':enabled')).waitFor();
+    assert.ok(visited.includes('/other'), 'The same redirect for a human navigation reaches its destination');
+    assert.equal((await readGuest()).url, `http://localhost:${site.address().port}/other`, 'A human redirect continues unshared');
+    assert.equal((await tool({ action: 'snapshot' })).isError, true, 'The new origin is not exposed to Pi');
     const closeBrowser = async () => {
       await closeButtons.click();
       await browser.waitFor({ state: 'detached' });
       assert.equal(await readGuest(), null, 'Closing the module destroys the content view');
     };
+    await closeBrowser();
+    const otherRequests = visited.filter(url => url === '/other').length;
+    const initialRedirect = await tool({ action: 'open', url: `${origin}/cross-origin` });
+    assert.equal(initialRedirect.isError, true);
+    assert.match(initialRedirect.content[0].text, /redirects to another origin/);
+    assert.equal(visited.filter(url => url === '/other').length, otherRequests, 'Pi initial open cannot request the redirected origin either');
+    assert.equal((await tool({ action: 'snapshot' })).isError, true);
     await closeBrowser();
     const automatic = await tool({ action: 'open', url: `${origin}/auto` });
     assert.equal(automatic.isError, false, JSON.stringify(automatic.content));
@@ -3698,7 +3733,14 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     assert.equal(await restoredTabs.count(), 2, 'Reset preserves the layout');
     assert.equal(await restoredAddress.inputValue(), `${origin}/choose`, 'Reset preserves the address');
     await restoredAddress.press('Enter');
-    await restoredShare.and(restored.locator(':enabled')).waitFor();
+    const ready = restoredShare.and(restored.locator(':enabled'));
+    const draining = restoredRight.getByRole('alert').getByText(/clearing browser data/);
+    // The blank replacement renders before asynchronous cookie clearing ends.
+    await until(async () => {
+      if (await ready.isVisible()) return true;
+      if (await draining.isVisible()) await restoredAddress.press('Enter');
+      return false;
+    }, 'The preserved address opens once clearing browser data finishes');
     assert.deepEqual(await readProfile(`${origin}/choose`), { stored: null, cookie: null, tab: null, output: '' });
     assert.equal(await desktop.evaluate(async ({ session }, url) => (await session.defaultSession.cookies.get({ url, name: 'outside-profile' }))[0]?.value, origin), 'keep');
   } finally {

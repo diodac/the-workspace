@@ -90,8 +90,6 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
 
   await bad({ action: 'open', cardId: a.cardId, url: `http://localhost:${new URL(origin).port}/forbidden` }, /shared origin/);
   assert.ok(!visited.includes('/forbidden'));
-  await bad({ action: 'open', cardId: b.cardId, url: `${origin}/cross-origin` }, /Stop sharing to navigate to another origin/);
-  assert.ok(!visited.includes('/other'));
   const beforeClick = await snapshot(b.cardId);
   assert.equal(beforeClick.url, secondUrl);
   await desktop.evaluate(({ webContents }, url) => {
@@ -132,6 +130,17 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
   assert.equal(await bad({ action: 'open', cardId: b.cardId, url: `${origin}/not-opened` }, /not shared/), revoked);
   assert.ok(!visited.includes('/not-opened'));
   assert.equal((await snapshot(a.cardId)).url, firstUrl);
+
+  await share.click();
+  await stop.waitFor();
+  const redirected = (await list()).find(({ cardId }) => cardId !== a.cardId);
+  assert.ok(redirected);
+  await bad({ action: 'open', cardId: redirected.cardId, url: `${origin}/cross-origin` }, /redirects to another origin/);
+  assert.ok(!visited.includes('/other'), 'Explicit Pi open never requests the redirected origin');
+  assert.equal((await snapshot(redirected.cardId)).url, `${secondUrl}#next`);
+  await stop.click();
+  assert.deepEqual(await list(), [a]);
+  await share.and(page.locator(':enabled')).waitFor();
 
   await terminal.getByRole('button', { name: 'Add module' }).click();
   await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Pi terminal', exact: true }).click();

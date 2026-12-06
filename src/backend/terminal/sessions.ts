@@ -4,6 +4,7 @@ import { open as openFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
+import type { BrowserContext } from '../../shared/browser';
 import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, TerminalColors, TerminalContext, TerminalProgram, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import type { WorkspaceReader } from '../workspace-cli';
 import { workspaceSettingsPath } from '../workspace-settings';
@@ -796,9 +797,10 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const active = views.get(id);
       if (active?.root === root && active.session) return { address: active.address, coreId: active.coreId };
     },
-    browserChannelForAttachment(root: string, taskId: string, id: string) {
+    browserChannelForAttachment(scope: BrowserContext, id: string) {
       const active = views.get(id);
-      if (active?.supportsBrowser && active.piChannel && active.root === root && active.context.kind === 'task' && active.context.id === taskId) {
+      if (active?.supportsBrowser && active.piChannel && !active.readOnly && active.root === scope.root
+        && active.context.id === (active.context.kind === 'task' ? scope.taskId : scope.workspaceTabId)) {
         return { path: active.piChannel, coreId: active.coreId, address: active.address };
       }
     },
