@@ -92,7 +92,7 @@ function showPointer(svg: string, ...[kind, x, y, rect]: PointerTarget) {
 // Serialized into a dedicated isolated world. Only this code and validated data enter the page.
 function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate: (...args: PointerTarget) => void, modalScope?: ModalScope) {
   if (location.origin !== origin) throw new Error('The page changed origins.');
-  type Ref = { node: HTMLElement; kind: 'control' | 'scroll' };
+  type Ref = { node: HTMLElement; kind: 'control' | 'password' | 'scroll' };
   const world = globalThis as typeof globalThis & { workspaceBrowserRefs?: Map<string, Ref> };
   const normalize = (text: string) => text.replace(/\s+/g, ' ').trim();
   const clean = (text: string) => normalize(text).slice(0, 160);
@@ -107,17 +107,23 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
   const visible = (node: HTMLElement) => rendered(node) && !node.closest(unavailable);
   // Some popups stay in the layout after closing (e.g. Slim Select's animated listbox).
   const popupState = new Map<string, boolean>();
-  for (const combo of document.querySelectorAll('[role="combobox"][aria-expanded][aria-controls]')) {
-    for (const id of combo.getAttribute('aria-controls')!.trim().split(/\s+/)) {
-      popupState.set(id, popupState.get(id) === true || combo.getAttribute('aria-expanded') === 'true');
+  const refreshPopupState = () => {
+    popupState.clear();
+    for (const combo of document.querySelectorAll('[role="combobox"][aria-expanded][aria-controls]')) {
+      for (const id of combo.getAttribute('aria-controls')!.trim().split(/\s+/)) {
+        popupState.set(id, popupState.get(id) === true || combo.getAttribute('aria-expanded') === 'true');
+      }
     }
-  }
+  };
+  refreshPopupState();
   const inClosedPopup = (node: Element) => {
     const list = node.closest('[role="listbox"][id]');
     return list !== null && popupState.get(list.id) === false;
   };
+  const passwordInput = (node: Element) => node instanceof HTMLInputElement && node.type === 'password';
   const fillable = (node: HTMLElement): node is HTMLInputElement | HTMLTextAreaElement =>
-    (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement && ['text', 'search', 'email', 'tel', 'url'].includes(node.type))) && !node.readOnly;
+    (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement && ['text', 'search', 'email', 'tel', 'url', 'password'].includes(node.type)))
+    && !node.readOnly && (!passwordInput(node) || node.getAttribute('aria-readonly') !== 'true');
   // Text sources need not have a box (e.g. display:contents labels). Cache styles and
   // ancestor decisions only for this inspection, and prune hidden subtrees before reading text.
   const styles = new WeakMap<Element, CSSStyleDeclaration>();
@@ -126,7 +132,7 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     if (!style) { style = getComputedStyle(node); styles.set(node, style); }
     return style;
   };
-  const branches = new WeakMap<Element, boolean>();
+  let branches = new WeakMap<Element, boolean>();
   const hiddenInDetails = (parent: Element | null, child: Node) => parent instanceof HTMLDetailsElement && !parent.open
     && child !== parent.querySelector(':scope > summary');
   // The host's top-layer query can see shadow dialogs, but its ordering may be
@@ -226,10 +232,12 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
       .map(id => visibleTextFrom(document.getElementById(id), root)).join(' ').trim();
   const ariaName = (node: HTMLElement, root: Document | HTMLElement) => linkedText(node, 'aria-labelledby', root) || node.getAttribute('aria-label') || '';
   const label = (node: HTMLElement, root: Document | HTMLElement) => {
+    // Do not surface password input attributes (even as fallback labels).
+    if (passwordInput(node)) return 'Password';
     const labels = 'labels' in node ? Array.from((node as HTMLInputElement).labels ?? [], target => visibleTextFrom(target, root)).join(' ').trim() : '';
     return clean(ariaName(node, root) || labels || visibleTextFrom(node, root) || node.getAttribute('placeholder') || node.getAttribute('name') || '');
   };
-  const typeOf = (node: HTMLElement) => node.getAttribute('role') ?? node.tagName.toLowerCase();
+  const typeOf = (node: HTMLElement) => passwordInput(node) ? 'input' : node.getAttribute('role') ?? node.tagName.toLowerCase();
   const scopeType = (node: Element) => node.matches('dialog, [role="dialog"], [role="alertdialog"]') ? 'dialog' : 'form';
   function* scopeNodes() {
     for (const node of document.querySelectorAll('form, dialog, [role="form"], [role="dialog"], [role="alertdialog"]')) {
@@ -288,8 +296,9 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     return Boolean(wrapper?.previousElementSibling?.matches(tomBacking) && node.parentElement && exposed(node.parentElement)
       && rendered(node) && styleOf(node).contentVisibility !== 'hidden');
   };
-  const control = (node: Element): node is HTMLElement => node instanceof HTMLElement && !node.matches(protectedInput)
-    && !backingSelect(node) && (exposed(node) || tomFocusProxy(node)) && !inClosedPopup(node);
+  const passwordEditable = (node: HTMLElement) => passwordInput(node) && fillable(node) && visible(node) && exposed(node);
+  const control = (node: Element): node is HTMLElement => node instanceof HTMLElement && !inClosedPopup(node)
+    && (passwordInput(node) ? passwordEditable(node) : !node.matches(protectedInput) && !backingSelect(node) && (exposed(node) || tomFocusProxy(node)));
   const viewportOverflow = () => {
     const root = document.documentElement;
     const body = document.body;
@@ -468,6 +477,9 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     };
     const returned = new Set([...other.slice(0, 100 - options.length), ...options]);
     const controls = Array.from(returned, node => {
+      if (passwordInput(node)) {
+        return { ref: addRef(node, 'password'), type: 'input', label: label(node, root), fillable: true };
+      }
       const ref = addRef(node, 'control');
       const type = typeOf(node);
       const selection = selectedOptions(node, root);
@@ -505,7 +517,7 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     const validation: { type: string; label: string; message?: string }[] = [];
     for (const node of candidates) {
       if (validation.length >= 30) break;
-      if (!(node instanceof HTMLElement) || returned.has(node) || !isInvalid(node) || !control(node)) continue;
+      if (!(node instanceof HTMLElement) || returned.has(node) || passwordInput(node) || !isInvalid(node) || !control(node)) continue;
       const message = errorText(node);
       validation.push({ type: typeOf(node), label: label(node, root), ...(message ? { message } : {}) });
     }
@@ -555,7 +567,9 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     return before !== (horizontal ? region.scrollLeft : region.scrollTop);
   }
   const node = target?.node;
-  if (target?.kind !== 'control' || !node?.isConnected || node.matches(protectedInput) || !visible(node) || inClosedPopup(node)) {
+  const passwordFill = target?.kind === 'password' && command.action === 'fill';
+  if (!node?.isConnected || (passwordFill ? !passwordEditable(node) : target?.kind !== 'control' || node.matches(protectedInput))
+    || !visible(node) || inClosedPopup(node)) {
     throw new Error('This control is stale or unavailable. Take a fresh snapshot.');
   }
   if (command.action === 'select') {
@@ -609,7 +623,15 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
     if (!fillable(node)) throw new Error('This control is not an editable text field.');
     node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
     node.focus({ preventScroll: true });
-    if (document.activeElement !== node || !node.isConnected || !visible(node) || !fillable(node)) throw new Error('This field could not be focused. Take a fresh snapshot.');
+    // Focus handlers can hide an ancestor or close a popup without changing its layout.
+    if (passwordFill) {
+      refreshPopupState();
+      branches = new WeakMap();
+    }
+    if (document.activeElement !== node || !node.isConnected || !visible(node) || !fillable(node)
+      || (passwordFill ? !passwordEditable(node) : node.matches(protectedInput))) {
+      throw new Error('This field could not be focused. Take a fresh snapshot.');
+    }
     const { left, top, right, bottom } = node.getBoundingClientRect();
     const x = Math.max(0, left);
     const y = Math.max(0, top);

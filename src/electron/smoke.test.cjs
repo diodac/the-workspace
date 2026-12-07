@@ -3484,7 +3484,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     assert.equal(snapshot.isError, false, JSON.stringify(snapshot.content));
     const { text, controls } = JSON.parse(snapshot.content[0].text);
     assert.match(text, /Native Browser Page/);
-    assert.ok(!controls.some(({ label }) => label === 'Private password'));
+    assert.ok(controls.some(({ label, fillable }) => label === 'Password' && fillable));
     await desktop.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript(`
       window.pointerMarks = [];
       new MutationObserver((records) => {

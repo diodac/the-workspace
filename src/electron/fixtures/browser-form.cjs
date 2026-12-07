@@ -31,7 +31,16 @@ const formPage = `<!doctype html><meta charset="utf-8"><title>Browser form fixtu
     <span id="hidden-error" hidden>fixture-hidden-error</span>
     <input aria-label="Unlinked error" aria-invalid="true" aria-errormessage="hidden-error outside-error">
     <input id="custom-invalid" aria-label="Custom invalid" aria-describedby="hidden-error outside-error">
-    <input type="password" aria-label="Secret password" value="fixture-password-value" aria-invalid="true" aria-errormessage="private-error">
+    <button id="password-toggle" type="button" role="combobox" aria-expanded="true" aria-controls="password-popup">Password options</button>
+    <div id="password-popup" role="listbox">
+      <input id="private-password" type="password" aria-label="fixture-password-label" placeholder="fixture-password-placeholder"
+        name="fixture-password-name" value="fixture-password-value" aria-invalid="true" aria-errormessage="private-error">
+    </div>
+    <input type="password" readonly aria-label="Read-only password">
+    <input type="password" aria-readonly="true" aria-label="ARIA read-only password">
+    <input type="password" disabled aria-label="Disabled password">
+    <div style="opacity:0"><input type="password" aria-label="Transparent password"></div>
+    <input type="hidden" aria-label="Secret hidden control">
     <input id="private-file" type="file" aria-label="Secret file" aria-invalid="true"><span hidden id="private-error">fixture-private-error</span>
     <label>Archive <input id="archive" type="checkbox"></label>
     <label>Some studies <input id="some" type="checkbox"></label>
@@ -58,6 +67,9 @@ const formPage = `<!doctype html><meta charset="utf-8"><title>Browser form fixtu
     files.items.add(new File(['synthetic'], 'fixture-chosen-file.txt'));
     get('private-file').files = files.files;
     get('custom-invalid').setCustomValidity('fixture-native-custom-validity');
+    get('private-password').setCustomValidity('fixture-password-validation');
+    window.passwordEvents = [];
+    for (const type of ['input', 'change']) get('private-password').addEventListener(type, event => passwordEvents.push(event.type));
     get('some').indeterminate = true;
     get('notify').onclick = event => event.currentTarget.setAttribute('aria-checked', 'true');
     get('study-code').oninput = event => {
@@ -100,7 +112,7 @@ async function checkBrowserForms({ origin, tool, evaluateGuest, stopSharing, wai
   const page = await snapshot();
   assert.ok(page.text.includes('Outside-only fixture text'));
   assert.deepEqual(page.scopes.find(scope => scope.id === 'study-form'), { type: 'form', name: 'Study details', id: 'study-form' });
-  assert.doesNotMatch(JSON.stringify(page), /fixture-(?:opacity-|transparent-label|hidden-(?:label|heading|error)|native-custom-validity|password-value|chosen-file)/);
+  assert.doesNotMatch(JSON.stringify(page), /fixture-(?:opacity-|transparent-label|hidden-(?:label|heading|error)|native-custom-validity|password-|chosen-file)/);
   assert.ok(page.scopes.some(scope => scope.type === 'dialog' && scope.id === 'help-dialog'));
   assert.ok(!page.scopes.some(scope => ['closed-dialog', 'transparent-form'].includes(scope.id)));
   await bad({ action: 'snapshot', scope: { type: 'form', id: 'transparent-form' } }, /No visible form or dialog/);
@@ -124,7 +136,40 @@ async function checkBrowserForms({ origin, tool, evaluateGuest, stopSharing, wai
   assert.doesNotMatch(editing.text, /Outside-only|Only in the dialog/);
   assert.ok(!editing.controls.some(node => /Secret/.test(node.label) || node.label === 'Review'));
   assert.deepEqual(editing.unavailableControls.find(node => node.label === 'Review'), { type: 'button', label: 'Review' });
-  assert.doesNotMatch(JSON.stringify(editing), /fixture-(?:opacity-|external-|hidden-|transparent-label|native-custom-validity|password-value|private-error|chosen-file)|Secret file/);
+  assert.doesNotMatch(JSON.stringify(editing), /fixture-(?:opacity-|external-|hidden-|transparent-label|native-custom-validity|password-|private-error|chosen-file)|Secret (?:file|hidden control)/);
+  assert.equal(editing.controls.filter(node => node.label === 'Password').length, 1);
+  const { ref: passwordRef, ...passwordControl } = control(editing, 'Password');
+  assert.deepEqual(passwordControl, { type: 'input', label: 'Password', fillable: true });
+  const passwordText = 'fixture-password-replacement';
+  const passwordFill = { action: 'fill', ref: passwordRef, text: passwordText };
+  for (const action of ['click', 'hover', 'press']) {
+    await bad({ action, ref: passwordRef, ...(action === 'press' ? { key: 'Enter' } : {}) }, /stale or unavailable/);
+  }
+  await evaluateGuest("document.getElementById('private-password').readOnly = true; void 0");
+  await bad(passwordFill, /^This control is stale or unavailable\. Take a fresh snapshot\.$/);
+  await evaluateGuest(`(() => {
+    const field = document.getElementById('private-password');
+    const toggle = document.getElementById('password-toggle');
+    field.readOnly = false;
+    field.addEventListener('focus', () => toggle.setAttribute('aria-expanded', 'false'), { once: true });
+  })()`);
+  await bad(passwordFill, /^This field could not be focused\. Take a fresh snapshot\.$/);
+  assert.equal(await evaluateGuest(`(() => {
+    const field = document.getElementById('private-password');
+    return document.getElementById('password-toggle').getAttribute('aria-expanded') === 'false'
+      && document.activeElement === field && field.getClientRects().length > 0 && field.value === field.defaultValue;
+  })()`), true, 'Closing a still-laid-out popup on focus must leave the password unchanged');
+  assert.deepEqual(await evaluateGuest('window.passwordEvents'), []);
+  await evaluateGuest("document.getElementById('password-toggle').setAttribute('aria-expanded', 'true')");
+  assert.equal(await good(passwordFill), 'Filled the text field.');
+  assert.equal(await evaluateGuest(`document.getElementById('private-password').value === ${JSON.stringify(passwordText)}`), true);
+  assert.deepEqual(await evaluateGuest('window.passwordEvents'), ['input', 'change']);
+  const afterPassword = await snapshot(formScope);
+  assert.doesNotMatch(JSON.stringify(afterPassword), /fixture-password-/);
+  const { ref: filledRef, ...filledPasswordControl } = control(afterPassword, 'Password');
+  assert.notEqual(filledRef, passwordRef);
+  assert.deepEqual(filledPasswordControl, passwordControl);
+  await bad({ action: 'click', ref: control(dialog, 'Dismiss').ref }, /stale or unavailable/);
   assert.ok(control(editing, 'Local fallback').ref);
   assert.ok(control(editing, 'Local placeholder').ref);
   assert.ok(control(editing, 'Real label').ref);
@@ -148,12 +193,11 @@ async function checkBrowserForms({ origin, tool, evaluateGuest, stopSharing, wai
   }
   assert.equal(control(editing, 'Study code').invalid, true);
   assert.equal(control(editing, 'Study code').validationMessage, 'Use a three-letter code');
-  await bad({ action: 'click', ref: control(dialog, 'Dismiss').ref }, /stale or unavailable/);
-  await good({ action: 'fill', ref: control(editing, 'Study name').ref, text: 'Fixture study' });
-  await good({ action: 'fill', ref: control(editing, 'Study code').ref, text: 'ABC' });
-  await good({ action: 'click', ref: control(editing, 'Archive').ref });
-  await good({ action: 'click', ref: control(editing, 'Notify').ref });
-  await good({ action: 'click', ref: control(editing, 'Save').ref });
+  await good({ action: 'fill', ref: control(afterPassword, 'Study name').ref, text: 'Fixture study' });
+  await good({ action: 'fill', ref: control(afterPassword, 'Study code').ref, text: 'ABC' });
+  await good({ action: 'click', ref: control(afterPassword, 'Archive').ref });
+  await good({ action: 'click', ref: control(afterPassword, 'Notify').ref });
+  await good({ action: 'click', ref: control(afterPassword, 'Save').ref });
   await wait({ kind: 'control-ready', label: editing.unavailableControls.find(node => node.label === 'Review').label }, async () => {
     assert.equal(await evaluateGuest("document.getElementById('review').disabled"), true);
     await evaluateGuest("document.getElementById('review').disabled = false");

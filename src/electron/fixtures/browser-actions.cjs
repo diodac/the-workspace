@@ -115,7 +115,7 @@ async function checkBrowserActions({ origin, tool, evaluateGuest, beforeDomActio
   assert.deepEqual(limits.map(options => options?.length), [20, 20, 16, undefined]);
   assert.deepEqual(limits[0].map(({ value }) => value), Array.from({ length: 20 }, (_, index) => `option-${index}`));
   assert.deepEqual(first.scrollRegions.map(({ label, axes }) => ({ label, axes })), [{ label: 'Results panel', axes: ['horizontal', 'vertical'] }]);
-  assert.ok(!first.controls.some(({ label }) => /Results panel|Disabled select|Protected (password|file)/.test(label)));
+  assert.ok(!first.controls.some(({ label }) => /Results panel|Disabled select|Protected file/.test(label)));
   const page = await snapshot({ type: 'form', name: 'Preferences' });
   const panel = page.scrollRegions[0].ref;
   const hover = { action: 'hover', ref: control(first, 'Preview details').ref };
