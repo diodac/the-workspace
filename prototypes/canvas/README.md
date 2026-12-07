@@ -51,7 +51,42 @@ bash tools/run-with-node.sh node "$p/canvas.mjs" add-edge "$task_dir" example.ca
   '{"id":"api-to-web","from":"01a23c3b-348c-7b46-9400-e2397f738716","to":"01a23c3b-348c-7996-9611-9fe7ab5b8b0a","label":"NOTIFIES","description":"Powiadamia o zmianach"}'
 ```
 
-`set-edge-description` changes only `props.description` on the edge with that ID. An identical description leaves the file byte for byte unchanged. `add-edge` requires a unique edge ID, two distinct existing node IDs and a nonblank label. The description is optional. Neither command moves cards, runs auto-layout or changes unrelated data. Use the original `add` command above when you need to create a node and its incoming relation together.
+`set-edge-description` changes only `props.description` on the edge with that ID. An identical description leaves the file byte for byte unchanged. `add-edge` requires a unique edge ID, two distinct existing node IDs and a nonblank label. The description is optional. Use the original `add` command above when you need to create a node and its incoming relation together.
+
+To remove one relation, find its ID with `read`, then run:
+
+```bash
+bash tools/run-with-node.sh node "$p/canvas.mjs" delete-edge "$task_dir" example.canvas.json \
+  '{"id":"web-to-api"}'
+```
+
+`delete-edge` leaves both cards, their positions, and all other edges intact, even parallel edges between the same cards. An unknown ID is an error and leaves the file unchanged. Relation commands do not run auto-layout.
+
+## Delete a card from Pi
+
+Use `read` to find the card's UUID and check its connections. For a card with no connections, pass only `id`. If the card has connections, the command reports how many and leaves the file unchanged unless you explicitly add `"cascade": true`.
+
+This example removes the Web card and its connections from the scratch diagram:
+
+```bash
+bash tools/run-with-node.sh node "$p/canvas.mjs" delete-node "$task_dir" example.canvas.json \
+  '{"id":"01a23c3b-348c-7996-9611-9fe7ab5b8b0a","cascade":true}'
+```
+
+Other cards, their positions, and their connections to each other stay intact.
+
+## Move cards from Pi
+
+Use `read` to identify cards by UUID and `read-layout` to get their saved `x` and `y` positions and the file revision. `move-nodes` accepts a map of absolute positions for just the cards you want to move. The coordinates refer to the top-left corner of each card, with `x` increasing rightward and `y` downward.
+
+```bash
+revision=$(bash tools/run-with-node.sh node "$p/canvas.mjs" read-layout "$task_dir" example.canvas.json | jq -er '.revision') || exit 1
+id=01a23c3b-348c-7996-9611-9fe7ab5b8b0a
+bash tools/run-with-node.sh node "$p/canvas.mjs" move-nodes "$task_dir" example.canvas.json \
+  "$(jq -nc --arg revision "$revision" --arg id "$id" '{revision:$revision, positions:{($id):{x:320,y:480}}}')"
+```
+
+A move saves all supplied positions together and does not change connections or run auto-layout. If the file changed since `read-layout`, read the new positions and recompute the move before retrying.
 
 ## Style a node or edge from Pi
 

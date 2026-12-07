@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { cp, mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -28,7 +28,7 @@ async function clickMenuItem(desktop, id) {
   }, id);
 }
 
-async function openFixture(t) {
+async function openFixture(t, { canvasFile, reviewerTitle = 'Reviewer Pi' } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-review-popovers-')));
   const root = path.join(scratch, 'workspace');
   const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
@@ -39,6 +39,7 @@ async function openFixture(t) {
   });
   await Promise.all([scripts, path.join(root, 'tools'), path.dirname(path.join(root, file))].map(dir => mkdir(dir, { recursive: true })));
   await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
+  if (canvasFile) await cp(path.join(appDir, 'prototypes/canvas/example.canvas.json'), path.join(root, 'tasks', taskId, canvasFile));
   await writeFile(path.join(root, file), '# Fixture notes\n\nA paragraph to review.\n\nA link to [example](https://example.com).\n\n- Outer item\n  - Inner item\n');
   const task = { id: taskId, title: 'Review fixture', path: path.join(root, 'tasks', taskId), tags: [], archived: false, error: null };
   await writeFile(path.join(scripts, 'task.mjs'), `
@@ -65,16 +66,17 @@ async function openFixture(t) {
   }, root);
   await clickMenuItem(desktop, 'open-workspace');
   await clickMenuItem(desktop, 'show-performance');
-  await page.evaluate(async ({ root, taskId, file, firstPi, secondPi }) => {
+  await page.evaluate(async ({ root, taskId, file, firstPi, secondPi, canvasFile, reviewerTitle }) => {
     const files = { id: crypto.randomUUID(), value: 'files' };
     const briefing = { id: crypto.randomUUID(), value: 'briefing' };
     const response = { id: crypto.randomUUID(), value: 'pi-response' };
+    const canvas = canvasFile ? [{ id: crypto.randomUUID(), value: 'canvas', state: { file: canvasFile } }] : [];
     const zone = (active, ...others) => ({ kind: 'zone', id: crypto.randomUUID(), modules: [active, ...others], activeId: active.id });
     const key = `workspace-task-layout:v1:${JSON.stringify([root, taskId, false])}`;
     localStorage.setItem(key, JSON.stringify({
       tree: { kind: 'split', id: crypto.randomUUID(), direction: 'side-by-side', ratio: 0.5,
         first: zone(files, { id: firstPi, value: 'pi', title: 'Author Pi' }),
-        second: zone(briefing, response, { id: secondPi, value: 'pi', title: 'Reviewer Pi' }),
+        second: zone(briefing, response, ...canvas, { id: secondPi, value: 'pi', title: reviewerTitle }),
       },
       filePreviews: { [files.id]: file },
     }));
@@ -92,7 +94,7 @@ async function openFixture(t) {
       tx.objectStore('screens').put({ recent: [{ kind: 'files', path: file }, preview], response: preview }, key);
     });
     db.close();
-  }, { root, taskId, file, firstPi, secondPi });
+  }, { root, taskId, file, firstPi, secondPi, canvasFile, reviewerTitle });
   await page.getByRole('button', { name: /^Review fixture/ }).click();
   const files = page.getByRole('tabpanel', { name: 'Files', exact: true });
   await files.getByRole('heading', { name: 'Fixture notes' }).waitFor();
@@ -277,6 +279,56 @@ test('Review draft picker keeps keyboard and selection behavior and routes to th
   })));
   const note = '[Text note]\n' + JSON.stringify({ source: `${file}:3:1`, quote: 'A paragraph to review.' }, null, 2);
   assert.deepEqual(drafts.map(({ text }) => text), [`${note}\nCheck the wording.`, note]);
+});
+
+test('Canvas Ask Pi fits long labels and highlights the referenced tab without switching', { timeout: 25_000 }, async t => {
+  const reviewerTitle = 'Review the rollout across all regions before removing the Kafka kill switches';
+  const { desktop, page } = await openFixture(t, { canvasFile: 'rollout.canvas.json', reviewerTitle });
+  const canvasTab = page.getByRole('tab', { name: 'rollout', exact: true });
+  const authorTab = page.getByRole('tab', { name: 'Author Pi', exact: true });
+  const reviewerTab = page.getByRole('tab', { name: reviewerTitle, exact: true });
+  const referenced = page.locator('[role="tab"][data-referenced="true"]');
+  await canvasTab.click();
+  const panel = page.getByRole('tabpanel', { name: 'rollout', exact: true });
+  await panel.getByTestId('rf__node-01a23c3b-348c-7996-9611-9fe7ab5b8b0a').click();
+  const ask = button(panel, 'Ask Pi');
+  const picker = page.getByRole('dialog', { name: 'Choose Pi chat', exact: true });
+  const author = button(picker, 'Author Pi · 11111111');
+  const reviewer = button(picker, `${reviewerTitle} · 22222222`);
+  await ask.press('Enter');
+  await focused(author);
+  await authorTab.and(referenced).waitFor();
+
+  const { width, textWidth, fits } = await reviewer.evaluate(option => {
+    const range = document.createRange();
+    range.selectNodeContents(option);
+    const text = range.getBoundingClientRect();
+    const dialog = option.closest('[role="dialog"]').getBoundingClientRect();
+    return { width: dialog.width, textWidth: text.width, fits: text.right <= dialog.right && dialog.right <= innerWidth && dialog.left >= 0 };
+  });
+  assert.ok(textWidth > 256 && width > textWidth && fits, 'The menu grows to contain the long label within the window');
+
+  await reviewer.hover();
+  await reviewerTab.and(referenced).waitFor();
+  assert.equal(await canvasTab.getAttribute('aria-selected'), 'true', 'Hover must not switch tabs');
+  await picker.getByText('Choose Pi chat', { exact: true }).hover();
+  await authorTab.and(referenced).waitFor();
+  await page.keyboard.press('Tab');
+  await focused(reviewer);
+  await reviewerTab.and(referenced).waitFor();
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'detached' });
+  await referenced.waitFor({ state: 'detached' });
+  await focused(ask);
+  assert.deepEqual(await desktop.evaluate(() => globalThis.reviewDrafts), []);
+
+  await ask.press('Enter');
+  await reviewer.click();
+  await picker.waitFor({ state: 'detached' });
+  await reviewerTab.and(page.locator('[aria-selected="true"]')).waitFor();
+  assert.deepEqual(await desktop.evaluate(() => globalThis.reviewDrafts.map(({ action, task, target }) => ({ action, task, target }))), [
+    { action: 'append', task: taskId, target: { kind: 'terminal', key: secondPi } },
+  ]);
 });
 
 test('Capture the review and preview popovers in both themes and sizes', { timeout: 30_000, skip: !screenshots }, async t => {

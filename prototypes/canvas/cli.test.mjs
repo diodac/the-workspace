@@ -51,6 +51,7 @@ function rejected(result, message) {
 
 const setDescription = (file, id, description) => run('set-edge-description', file, JSON.stringify({ id, description }));
 const addEdge = (file, fields) => run('add-edge', file, JSON.stringify(fields));
+const deleteEdge = (file, id) => run('delete-edge', file, JSON.stringify({ id }));
 
 test('CLI sets only the description of the edge with the matching stable ID', t => {
   const { file, diagram, bytes } = fixture(t);
@@ -94,6 +95,47 @@ test('CLI adds only one edge between existing nodes in canonical order', t => {
   assert.equal(bytes(), canonical(expected));
 });
 
+test('CLI deletes just the specified edge, preserving other edges between the same cards', t => {
+  const { file, diagram, bytes } = fixture(t);
+  assert.equal(succeeded(deleteEdge(file, 'web-to-api')), '');
+  const expected = { ...diagram, edges: diagram.edges.filter(edge => edge.id !== 'web-to-api') };
+  assert.deepEqual(JSON.parse(bytes()), expected);
+  assert.equal(bytes(), canonical(expected));
+  assert.deepEqual(JSON.parse(succeeded(run('read', file))), { nodes: expected.nodes, edges: expected.edges });
+  rejected(deleteEdge(file, 'web-to-api'), /Unknown edge ID: web-to-api/);
+  assert.equal(bytes(), canonical(expected), 'Repeating a deletion does not change the file');
+});
+
+test('CLI deletes a standalone node without changing remaining cards, edges or positions', t => {
+  const { file, diagram, bytes } = fixture(t);
+  const id = succeeded(run('add-node', file, '{"props":{"name":"Standalone"}}')).trim();
+  assert.equal(succeeded(run('delete-node', file, JSON.stringify({ id }))), '');
+  assert.deepEqual(JSON.parse(bytes()), diagram);
+});
+
+test('CLI requires explicit cascade to delete a connected node and removes only its own connections', t => {
+  const { file, bytes } = fixture(t);
+  const dbId = succeeded(run('add-node', file, '{"props":{"name":"DB"}}')).trim();
+  succeeded(addEdge(file, { id: 'api-to-db', from: apiId, to: dbId, label: 'PERSISTS' }));
+  succeeded(addEdge(file, { id: 'db-to-web', from: dbId, to: webId, label: 'REPORTS' }));
+  const before = bytes();
+  const original = JSON.parse(before);
+  const remove = (operation) => run('delete-node', file, JSON.stringify(operation));
+  rejected(remove({ id: webId }), /3 connected edges.*"cascade": true/);
+  rejected(remove({ id: webId, cascade: false }), /3 connected edges/);
+  rejected(remove({ id: webId, cascade: 'true' }), /cascade to be a boolean/);
+  rejected(remove({ id: webId, cascade: true, extra: true }), /requires exactly/);
+  rejected(remove({ id: 'Web' }), /valid node ID/);
+  assert.equal(bytes(), before);
+
+  assert.equal(succeeded(remove({ id: webId, cascade: true })), '');
+  const { [webId]: omitted, ...layout } = original.layout;
+  const expected = { ...original, layout, nodes: original.nodes.filter(node => node.id !== webId), edges: original.edges.filter(edge => edge.id === 'api-to-db') };
+  assert.deepEqual(JSON.parse(bytes()), expected);
+  rejected(remove({ id: webId, cascade: true }), /Unknown node ID/);
+  assert.equal(bytes(), canonical(expected));
+});
+
 test('CLI rejects invalid relation edits without changing the file', t => {
   const { file, original } = fixture(t);
   const cases = [
@@ -108,6 +150,9 @@ test('CLI rejects invalid relation edits without changing the file', t => {
     [() => addEdge(file, { ...addition, id: 'web-to-api' }), /Edge ID already exists: web-to-api/],
     [() => addEdge(file, { ...addition, description: 123 }), /description must be text/],
     [() => addEdge(file, { ...addition, layout: {} }), /requires exactly/],
+    [() => deleteEdge(file, 'missing'), /Unknown edge ID: missing/],
+    [() => deleteEdge(file, 'Web-to-api'), /valid edge ID/],
+    [() => run('delete-edge', file, '{"id":"web-to-api","from":"web"}'), /requires exactly/],
   ];
   for (const [invoke, message] of cases) {
     rejected(invoke(), message);
@@ -129,6 +174,8 @@ test('CLI relation edits respect the shared writer lock', t => {
   writeFileSync(`${file}.lock`, 'busy');
   rejected(setDescription(file, 'web-to-api', 'Changed'), /write is in progress/);
   rejected(addEdge(file, addition), /write is in progress/);
+  rejected(deleteEdge(file, 'web-to-api'), /write is in progress/);
+  rejected(run('delete-node', file, JSON.stringify({ id: webId, cascade: true })), /write is in progress/);
   assert.equal(bytes(), original);
   assert.equal(readFileSync(`${file}.lock`, 'utf8'), 'busy');
 });
@@ -163,6 +210,47 @@ test('CLI still adds a linked node with the original add command', t => {
   const { [dbId]: db, ...unchanged } = layout;
   assert.deepEqual(unchanged, diagram.layout);
   assert.equal(db.y, diagram.layout[apiId].y);
+});
+
+test('CLI reads saved geometry separately and moves several cards in one write', t => {
+  const { file, diagram, original, bytes } = fixture(t);
+  const view = JSON.parse(succeeded(run('read-layout', file)));
+  assert.deepEqual(view.layout, diagram.layout);
+  assert.match(view.revision, /^"[0-9a-f]{64}"$/);
+  assert.equal(bytes(), original);
+  const positions = { [apiId]: { x: -40, y: 180 }, [webId]: { x: 120, y: -50 } };
+  assert.equal(succeeded(run('move-nodes', file, JSON.stringify({ revision: view.revision, positions }))), '');
+  const next = JSON.parse(succeeded(run('read-layout', file)));
+  assert.deepEqual(next.layout, positions);
+  assert.notEqual(next.revision, view.revision);
+  assert.deepEqual(JSON.parse(bytes()), { ...diagram, layout: positions });
+});
+
+test('CLI rejects stale or invalid moves and preserves unrelated positions and bytes', t => {
+  const { file, original, bytes } = fixture(t);
+  const { revision, layout } = JSON.parse(succeeded(run('read-layout', file)));
+  const update = (positions, at = revision) => run('move-nodes', file, JSON.stringify({ revision: at, positions }));
+  const before = statSync(file);
+  succeeded(update({ [apiId]: layout[apiId] }));
+  assert.equal(bytes(), original);
+  assert.equal(statSync(file).ino, before.ino);
+  const patch = { [apiId]: { x: 0, y: 85 } };
+  rejected(run('move-nodes', file, JSON.stringify({ positions: patch })), /requires a revision/);
+  rejected(update({ ...patch, invalid: { x: 4, y: 4 } }), /Unknown node ID/);
+  rejected(update({ ...patch, [webId]: { x: 1.5, y: 10 } }), /requires integer/);
+  writeFileSync(`${file}.lock`, 'busy');
+  rejected(update(patch), /write is in progress/);
+  assert.equal(bytes(), original);
+  rmSync(`${file}.lock`);
+  succeeded(setDescription(file, 'web-to-api', 'Concurrent edit'));
+  const changed = bytes();
+  rejected(update(patch), /canvas changed on disk/);
+  assert.equal(bytes(), changed);
+  const latest = JSON.parse(succeeded(run('read-layout', file)));
+  succeeded(update(patch, latest.revision));
+  const expected = JSON.parse(changed);
+  expected.layout[apiId] = patch[apiId];
+  assert.deepEqual(JSON.parse(bytes()), expected);
 });
 
 test('CLI targets exactly one document and rejects file and directory symlinks and traversal', t => {

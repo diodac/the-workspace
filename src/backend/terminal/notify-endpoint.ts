@@ -14,6 +14,7 @@ export async function startNotifyEndpoint(locator: string, handlers: {
   addInboxCase(token: string, input: unknown): Promise<void>;
   buildWorkspaceLink(token: string, input: unknown): Promise<WorkspaceLinkResult>;
   startTaskPi(token: string, input: unknown, signal: AbortSignal): Promise<WorkspaceLinkResult>;
+  capturePiCanvas(token: string, file: unknown, signal: AbortSignal): Promise<string>;
   isPiAttended(token: string): boolean;
 }) {
   const directory = await mkdtemp('/tmp/workspace-notify-');
@@ -42,10 +43,13 @@ export async function startNotifyEndpoint(locator: string, handlers: {
     const request = JSON.parse(input);
     if (!isTerminalKey(request?.token)) throw new Error('The source is not a Workspace Pi terminal.');
     if (request.attention === true) return { attended: handlers.isPiAttended(request.token) };
-    if (Object.hasOwn(request, 'startTaskPi')) {
+    if (Object.hasOwn(request, 'startTaskPi') || Object.hasOwn(request, 'canvasScreenshot')) {
       socket.setTimeout(30_000);
       const cancellation = new AbortController();
       socket.once('close', () => cancellation.abort());
+      if (Object.hasOwn(request, 'canvasScreenshot')) {
+        return { image: await handlers.capturePiCanvas(request.token, request.canvasScreenshot, cancellation.signal) };
+      }
       return { link: await handlers.startTaskPi(request.token, request.startTaskPi, cancellation.signal) };
     }
     if (Object.hasOwn(request, 'workspaceLink')) return { link: await handlers.buildWorkspaceLink(request.token, request.workspaceLink) };

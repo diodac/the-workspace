@@ -3,6 +3,8 @@ const apiId = '01a23c3b-348c-7b46-9400-e2397f738716';
 const webId = '01a23c3b-348c-7996-9611-9fe7ab5b8b0a';
 
 const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { createConnection } = require('node:net');
 const { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } = require('node:fs/promises');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -59,6 +61,21 @@ async function openWorkspace(desktop, root) {
     } while (Date.now() < deadline);
     throw new Error('Open Workspace menu did not become enabled');
   }, root);
+}
+
+function requestHost(endpoint, token, fields) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(endpoint);
+    socket.setEncoding('utf8');
+    let body = '';
+    socket.once('connect', () => socket.write(`${JSON.stringify({ token, ...fields })}\n`));
+    socket.on('data', chunk => body += chunk);
+    socket.once('error', reject);
+    socket.setTimeout(20_000, () => socket.destroy(new Error('Workspace host timed out')));
+    socket.once('end', () => {
+      try { resolve(JSON.parse(body)); } catch (error) { reject(error); }
+    });
+  });
 }
 
 test('canvas and Pi terminal edit the same task file in isolated Electron', { timeout: 45_000, skip: !hcBinary || process.platform === 'win32' }, async t => {
@@ -156,6 +173,64 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await page.mouse.up();
   const view = await transform();
   assert.notEqual(view, zoomed, 'Pan the diagram before moving API');
+
+  const { address } = (await hc('ls', '--json')).terminals[0];
+  const token = (await hc('get', address, '--json')).labels['workspace-app-notify-token'];
+  assert.ok(token, 'The fixture Pi has a task-scoped Workspace host token');
+  const endpoint = JSON.parse(await readFile(path.join(scratch, 'profile', 'workspace-notify.json'), 'utf8'));
+  assert.match((await requestHost(endpoint, randomUUID(), { canvasScreenshot: name })).error, /not a live Pi terminal/);
+  assert.match((await requestHost(endpoint, token, { canvasScreenshot: '../architecture.canvas.json' })).error, /lowercase letters/);
+  await desktop.evaluate(({ app }) => {
+    globalThis.canvasCaptures = [];
+    globalThis.captureFailures = [];
+    globalThis.captureWindowShown = false;
+    app.on('browser-window-created', function captureProbe(_, win) {
+      const contents = win.webContents;
+      win.on('show', () => { globalThis.captureWindowShown = true; });
+      contents.on('console-message', ({ level, message }) => { if (level === 'error') globalThis.captureFailures.push(message); });
+      contents.on('did-fail-load', (_event, code, message) => globalThis.captureFailures.push(`${code}: ${message}`));
+      const execute = contents.executeJavaScript.bind(contents);
+      contents.executeJavaScript = async (...args) => {
+        try { return await execute(...args); }
+        catch (error) { globalThis.captureFailures.push(error.message); throw error; }
+      };
+      const capture = contents.capturePage.bind(contents);
+      contents.capturePage = async (...args) => {
+        const summary = await contents.executeJavaScript(`(() => {
+          const nodes = [...document.querySelectorAll('.react-flow__node')];
+          const captions = [...document.querySelectorAll('[data-canvas-caption]')];
+          const paths = [...document.querySelectorAll('.react-flow__edge-path')];
+          const fits = [...nodes, ...captions, ...paths].every(el => {
+            const box = el.getBoundingClientRect();
+            return box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+          });
+          return { nodes: nodes.length, captions: captions.length, edges: paths.length, fits, hasWriter: !!window.workspace };
+        })()`);
+        globalThis.canvasCaptures.push({ ...summary, visible: win.isVisible() });
+        return capture(...args);
+      };
+    });
+  });
+  const wideName = 'wide.canvas.json';
+  const wideFile = path.join(cwd, wideName);
+  const wideGraph = structuredClone(moved);
+  wideGraph.layout[apiId] = { x: 100_000, y: 80_000 };
+  wideGraph.layout[webId] = { x: -100_000, y: -80_000 };
+  const wideBytes = JSON.stringify(wideGraph);
+  await writeFile(wideFile, wideBytes);
+  for (const canvasScreenshot of [name, wideName]) {
+    const reply = await requestHost(endpoint, token, { canvasScreenshot });
+    assert.equal(reply.ok, true, reply.ok ? undefined : `${reply.error} ${JSON.stringify(await desktop.evaluate(() => globalThis.captureFailures))}`);
+    const png = Buffer.from(reply.image, 'base64');
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.ok(png.readUInt32BE(16) > 500 && png.readUInt32BE(20) > 500);
+  }
+  assert.deepEqual(await desktop.evaluate(({ BrowserWindow }) => ({ captures: globalThis.canvasCaptures, shown: globalThis.captureWindowShown, windows: BrowserWindow.getAllWindows().length })), {
+    captures: Array.from({ length: 2 }, () => ({ nodes: 2, captions: 1, edges: 1, fits: true, hasWriter: false, visible: false })), shown: false, windows: 1,
+  });
+  assert.equal(await transform(), view, 'Capturing must not change the live viewport');
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), moved);
+  assert.equal(await readFile(wideFile, 'utf8'), wideBytes);
   const pending = canvas.getByText('Canvas changed on disk.', { exact: true });
   let afterCli, draft;
   await drag(page, api, 0, 70, async () => {
@@ -239,7 +314,27 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
 
   const openCanvas = zones.nth(1).getByRole('button', { name: 'Open Canvas' });
   const closeCanvas = zones.nth(1).getByRole('button', { name: 'Close architecture', exact: true });
-  await canvas.getByRole('button', { name: 'Fit diagram' }).click();
+  const beforeFit = await transform();
+  assert.equal(await canvas.getByRole('button', { name: /^Fit diagram/ }).count(), 1);
+  await canvas.getByTestId('rf__controls').getByRole('button', { name: 'Fit diagram (0)', exact: true }).click();
+  await page.waitForFunction(value => document.querySelector('.canvas-flow .react-flow__viewport').style.transform !== value, beforeFit);
+  const fitted = await transform();
+  await canvas.getByRole('button', { name: 'Zoom Out', exact: false }).click();
+  await page.waitForFunction(value => document.querySelector('.canvas-flow .react-flow__viewport').style.transform !== value, fitted);
+  const beforeShortcut = await transform();
+  const bytesBeforeShortcut = await readFile(file);
+  await canvas.getByRole('button', { name: 'Add card', exact: true }).click();
+  const addCard = page.getByRole('dialog', { name: 'Add card' });
+  const cardName = addCard.getByRole('textbox', { name: 'Card name' });
+  await cardName.press('0');
+  assert.equal(await cardName.inputValue(), '0');
+  await addCard.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await transform(), beforeShortcut, 'Typing 0 into an editor must not fit the diagram');
+  await canvas.locator('.react-flow__pane').click({ position: { x: 8, y: 8 } });
+  assert.ok(await canvas.locator('.canvas-flow').evaluate(el => el === document.activeElement), 'Clicking empty canvas focuses the diagram');
+  await page.keyboard.press('0');
+  await page.waitForFunction(value => document.querySelector('.canvas-flow .react-flow__viewport').style.transform === value, fitted);
+  assert.deepEqual(await readFile(file), bytesBeforeShortcut, 'Fit via the keyboard only changes the viewport');
   await drag(page, db, 0, 55);
   const dbDraft = await position(db);
   assert.ok(dbDraft.y > actual.layout[dbId].y);
@@ -248,7 +343,7 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await picker.selectOption(name);
   await waitForLayout(file, { ...keyboardLayout, [dbId]: dbDraft });
   assert.deepEqual(await position(db), dbDraft, 'Closing a module does not cancel a completed move');
-  await canvas.getByRole('button', { name: 'Fit diagram' }).click();
+  await canvas.getByRole('button', { name: 'Fit diagram (0)', exact: true }).click();
 
   const conflict = JSON.parse(await readFile(file, 'utf8'));
   conflict.layout[apiId] = { x: keyboardLayout[apiId].x + 40, y: keyboardLayout[apiId].y };

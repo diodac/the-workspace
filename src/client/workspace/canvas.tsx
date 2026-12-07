@@ -29,7 +29,7 @@ import { canvasCardRadius, distributePorts } from './canvas-edge-geometry.mts';
 import { canvasHoverHighlights, reduceCanvasHover } from './canvas-hover.mts';
 import { createCanvasSessions, initialCanvasState } from './canvas-sync.mts';
 
-type CanvasNode = Node<{ label: ReactNode }>;
+export type CanvasNode = Node<{ label: ReactNode }>;
 const ResizeActions = createContext<{ start(id: string): void; active(id: string): boolean; end(id: string, bounds: typeof card & CanvasPosition): void } | null>(null);
 function FlowCard({ id, data }: { id: string; data: CanvasNode['data'] }) {
   const resize = useContext(ResizeActions);
@@ -39,12 +39,12 @@ function FlowCard({ id, data }: { id: string; data: CanvasNode['data'] }) {
       onResizeStart={() => resize?.start(id)} shouldResize={() => !!resize?.active(id)} onResizeEnd={(_, size) => resize?.end(id, size)} />)}
   </>;
 }
-const nodeTypes = { card: FlowCard };
+export const nodeTypes = { card: FlowCard };
 const nodeExtent: CoordinateExtent = [[-maxCoordinate, -maxCoordinate], [maxCoordinate + card.width, maxCoordinate + card.height]];
 const fitViewOptions = { padding: 0.15, maxZoom: 1 };
-const flowLabels = { 'controls.fitView.ariaLabel': 'Fit diagram' };
+const flowLabels = { 'controls.fitView.ariaLabel': 'Fit diagram (0)' };
 const arrow: EdgeMarker = { type: MarkerType.ArrowClosed, color: 'context-stroke' };
-const edgeTypes = { canvas: CanvasEdge };
+export const edgeTypes = { canvas: CanvasEdge };
 const sessions = createCanvasSessions((root, taskId, file) => ({
   read: () => window.workspace.readCanvas(root, taskId, file),
   write: (revision, positions) => window.workspace.moveCanvasNodes(root, taskId, file, revision, positions),
@@ -146,7 +146,7 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
   </section>;
 }
 
-function flowNodes(canvas: CanvasSnapshot | null): CanvasNode[] {
+export function flowNodes(canvas: CanvasSnapshot | null): CanvasNode[] {
   return canvas?.diagram.nodes.map(({ id, labels, props, style, size = card }) => ({
     id,
     position: canvas.diagram.layout[id],
@@ -164,12 +164,26 @@ function flowNodes(canvas: CanvasSnapshot | null): CanvasNode[] {
   })) ?? [];
 }
 
-function flowEdges(canvas: CanvasSnapshot | null): CanvasFlowEdge[] {
+export function flowEdges(canvas: CanvasSnapshot | null): CanvasFlowEdge[] {
   return canvas?.diagram.edges.map(edge => ({
     id: edge.id, source: edge.from, target: edge.to, ariaLabel: `Connection: ${edge.label}`, type: 'canvas', markerEnd: arrow,
     style: { stroke: paint(edge.style?.stroke), strokeWidth: edge.style?.width }, data: { fill: paint(edge.style?.fill, true) },
     label: edge.label === defaultCanvasRelation ? edge.props.description || undefined : <><strong className="block">{edge.label}</strong><span>{edge.props.description}</span></>,
   })) ?? [];
+}
+
+export const canvasRoutingKey = (root: string, taskId: string, file: CanvasFileName) =>
+  `workspace:canvas:routing:${JSON.stringify([root, taskId, file])}`;
+
+export function readCanvasRouting(key: string): CanvasConnectionStyle {
+  try { return localStorage.getItem(key) === 'orthogonal' ? 'orthogonal' : 'straight'; }
+  catch { return 'straight'; }
+}
+
+export function canvasEdgePorts(nodes: CanvasNode[], edges: CanvasFlowEdge[], direction: LayoutDirection) {
+  return distributePorts(new Map(nodes.map(n => [n.id, {
+    ...n.position, width: n.measured?.width ?? n.width ?? card.width, height: n.measured?.height ?? n.height ?? card.height,
+  }])), edges, direction);
 }
 
 function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: CanvasFileName; visible: boolean }) {
@@ -232,19 +246,14 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [flow, visible, initialFit]);
   const [direction, setDirection] = useState<LayoutDirection>('LR');
-  const routingKey = `workspace:canvas:routing:${JSON.stringify([root, taskId, file])}`;
-  const [routing, setRouting] = useState<CanvasConnectionStyle>(() => {
-    try { return localStorage.getItem(routingKey) === 'orthogonal' ? 'orthogonal' : 'straight'; }
-    catch { return 'straight'; }
-  });
+  const routingKey = canvasRoutingKey(root, taskId, file);
+  const [routing, setRouting] = useState(() => readCanvasRouting(routingKey));
   function selectRouting(next: CanvasConnectionStyle) {
     setRouting(next);
     try { localStorage.setItem(routingKey, next); } catch { /* Keep the choice for this view. */ }
   }
   const captions = useCanvasCaptionLayout(pane, initialFit !== undefined && visible);
-  const ports = useMemo(() => routing === 'orthogonal' ? distributePorts(new Map(nodes.map(n => [n.id, {
-    ...n.position, width: n.measured?.width ?? n.width ?? card.width, height: n.measured?.height ?? n.height ?? card.height,
-  }])), edges, direction) : undefined, [nodes, edges, direction, routing]);
+  const ports = useMemo(() => routing === 'orthogonal' ? canvasEdgePorts(nodes, edges, direction) : undefined, [nodes, edges, direction, routing]);
   const edgePresentation = useMemo(() => ({ routing, direction, captions, ports }), [routing, direction, captions, ports]);
   const [layoutError, setLayoutError] = useState('');
   const [confirmRefresh, setConfirmRefresh] = useState(false);
@@ -462,8 +471,14 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
   }} onKeyDownCapture={e => {
     const target = e.target;
     if (traced && e.key === 'Escape' && !(target instanceof HTMLSelectElement)) { e.stopPropagation(); setTrace(undefined); return; }
-    if (!idle || !(target instanceof HTMLElement || target instanceof SVGElement) || !section.current?.contains(target)
+    if (!(target instanceof HTMLElement || target instanceof SVGElement) || !section.current?.contains(target)
       || target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="dialog"],[role="combobox"]') || e.nativeEvent.isComposing || e.altKey || e.shiftKey) return;
+    if (e.key === '0' && !e.metaKey && !e.ctrlKey && visible && canvas && flow && nodes.length && !unavailable) {
+      e.preventDefault(); e.stopPropagation();
+      if (!e.repeat) void flow.fitView(fitViewOptions);
+      return;
+    }
+    if (!idle) return;
     if (e.key.toLowerCase() === 'f' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault(); e.stopPropagation(); setFinding(true);
     } else if (e.key.toLowerCase() === 'd' && (e.metaKey || e.ctrlKey) && picked?.kind === 'node') {
@@ -572,8 +587,12 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
     {/* Keep the same flow instance, including its viewport, across updates and file removal. */}
     {initialFit !== undefined && <div ref={pane} className={`relative min-h-0 min-w-0 flex-1 bg-muted/40${canvas ? '' : ' invisible'}`} onMouseLeave={clearHover}>
         <ResizeActions value={resizeActions}><CanvasEdgeTools value={{ id: !selectedNodes.size ? selectedEdges.values().next().value : undefined, toolbar, select: (id, additive) => { section.current?.focus({ preventScroll: true }); if(!additive) replaceNodes(live.current.nodes.map(n=>({...n,selected:false}))); setEdges(old=>old.map(e=>({...e,selected:e.id===id ? !(additive && e.selected) : additive && e.selected}))); pick({ kind: 'edge', id }); } }}><CanvasEdgePresentation value={edgePresentation}>
-          <ReactFlow multiSelectionKeyCode={['Meta','Control']} selectionKeyCode="Shift" id={flowId} aria-label="Diagram" nodes={displayNodes} edges={displayEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionMode={ConnectionMode.Loose} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
-            zoomOnDoubleClick={false} onDoubleClick={e => {
+          <ReactFlow multiSelectionKeyCode={['Meta','Control']} selectionKeyCode="Shift" id={flowId} tabIndex={0} aria-label="Diagram" aria-keyshortcuts="0" nodes={displayNodes} edges={displayEdges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionMode={ConnectionMode.Loose} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange}
+            onPointerDownCapture={e => {
+              if (e.button === 0 && e.target instanceof Element && e.target.classList.contains('react-flow__pane')) {
+                e.currentTarget.focus({ preventScroll: true });
+              }
+            }} zoomOnDoubleClick={false} onDoubleClick={e => {
               if (!(e.target instanceof Element) || !e.target.classList.contains('react-flow__pane') || !flow) return;
               const p = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
               if (idle && canvas) { pick(undefined); setDraft({ snapshot: canvas, position: { x: Math.round(p.x), y: Math.round(p.y) } }); }

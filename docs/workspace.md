@@ -44,7 +44,9 @@ Choose **Open Canvas** in an active task, then pick a document or use **New canv
 
 To compare two documents, split the zone, add another Canvas and choose a different document there. Each module remembers its selected file when the task layout is restored. If a selected file disappears, the module keeps the selection and waits for that file to return or for you to choose another.
 
-Card positions are saved to the selected document automatically when you release a drag, move a selection with the arrow keys, or choose **Auto-layout**. Opening a document, selecting cards, and changing pan or zoom don't write to disk. Pi can edit the same file with the [Canvas CLI](../prototypes/canvas/README.md).
+Card positions are saved to the selected document automatically when you release a drag, move a selection with the arrow keys, or choose **Auto-layout**. To fit all cards in the view, click **Fit diagram** below the zoom buttons in the lower-left corner, or press **0** while the diagram has focus. Opening a document, selecting cards, and changing pan or zoom don't write to disk. Pi can edit the same file with the [Canvas CLI](../prototypes/canvas/README.md).
+
+Ask Pi in the task to inspect the whole layout of a named Canvas. `workspace_canvas_screenshot` renders the saved diagram in a hidden window of the running app and returns an image to Pi. It includes cards outside your current view without changing your zoom, switching tabs, or saving anything. Unsaved moves aren't included. Run `/reload` in an existing Workspace Pi terminal to load the tool after updating the app.
 
 Use **Straight** or **Orthogonal** to change how connections are drawn without moving cards, saving the file, or changing the view. Orthogonal connections follow the selected horizontal or vertical direction and place captions near the destination arrows. The app remembers the connection style for each canvas in your local profile, including after a restart. It is separate from **Auto-layout**, which arranges and saves the cards.
 

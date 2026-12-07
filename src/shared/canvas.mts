@@ -268,13 +268,9 @@ export function editCanvasItem(diagram: CanvasDiagram, change: unknown): CanvasD
   if (change.kind === 'delete') {
     shape(change, ['kind', 'id', 'target'], 'Delete item');
     const { id, target } = change;
-    if (target === 'edge') {
-      check(diagram.edges.some(e => e.id === id), 'Edge no longer exists');
-      return { ...diagram, edges: diagram.edges.filter(e => e.id !== id) };
-    }
-    check(target === 'node' && typeof id === 'string' && diagram.nodes.some(n => n.id === id), 'Node no longer exists');
-    const layout = { ...diagram.layout }; delete layout[id];
-    return { ...diagram, layout, nodes: diagram.nodes.filter(n => n.id !== id), edges: diagram.edges.filter(e => e.from !== id && e.to !== id) };
+    if (target === 'edge') return deleteEdge(diagram, { id });
+    check(target === 'node', 'Invalid delete target');
+    return deleteNode(diagram, { id, cascade: true });
   }
   if (change.kind === 'style') {
     shape(change, ['kind', 'id', 'target', 'style'], 'Style edit');
@@ -325,6 +321,34 @@ export function setEdgeDescription(diagram: CanvasDiagram, operation: unknown): 
     ...diagram,
     edges: diagram.edges.map(item => item === edge ? { ...edge, props: { ...edge.props, description } } : item),
   };
+}
+
+export function deleteEdge(diagram: CanvasDiagram, operation: unknown): CanvasDiagram {
+  shape(operation, ['id'], 'Delete edge operation');
+  const { id: edgeId } = operation;
+  check(id(edgeId), 'Expected a valid edge ID');
+  const edges = diagram.edges.filter(edge => edge.id !== edgeId);
+  check(edges.length !== diagram.edges.length, `Unknown edge ID: ${edgeId}`);
+  return { ...diagram, edges };
+}
+
+export function deleteNode(diagram: CanvasDiagram, operation: unknown): CanvasDiagram {
+  let cascade = false;
+  if (record(operation) && Object.hasOwn(operation, 'cascade')) {
+    shape(operation, ['id', 'cascade'], 'Delete node operation');
+    check(typeof operation.cascade === 'boolean', 'Expected cascade to be a boolean');
+    cascade = operation.cascade;
+  } else shape(operation, ['id'], 'Delete node operation');
+  const { id: nodeId } = operation;
+  check(isNodeId(nodeId), 'Expected a valid node ID');
+  const nodes = diagram.nodes.filter(node => node.id !== nodeId);
+  check(nodes.length !== diagram.nodes.length, `Unknown node ID: ${nodeId}`);
+  const edges = diagram.edges.filter(edge => edge.from !== nodeId && edge.to !== nodeId);
+  const connected = diagram.edges.length - edges.length;
+  check(!connected || cascade, `Node has ${connected} connected ${connected === 1 ? 'edge' : 'edges'}. Pass "cascade": true to delete the node and its edges.`);
+  const layout = { ...diagram.layout };
+  delete layout[nodeId];
+  return { ...diagram, nodes, edges, layout };
 }
 
 export function addEdge(diagram: CanvasDiagram, operation: unknown): CanvasDiagram {

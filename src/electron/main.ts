@@ -28,6 +28,7 @@ import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-his
 import { browserManualProfiles, browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 import { createCanvasViews } from './canvas-views';
+import { createCanvasCapture } from './canvas-capture';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
 if (hiddenTestWindow && process.platform === 'darwin') app.setActivationPolicy('prohibited');
@@ -293,7 +294,7 @@ app.whenReady().then(async () => {
     decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
   });
   server = createServer(undefined, { profile, terminalProfileId, readJiraCredentials: jira.readCredentials,
-    jiraRequest: (input, init) => net.fetch(input, init), piExtensions,
+    jiraRequest: (input, init) => net.fetch(input, init), piExtensions, captureCanvas: createCanvasCapture(rendererUrl),
     isWindowAttentive: () => rendererReady && !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized() && window.isFocused(),
   });
   const alertEndpoint = await server.startNotifyEndpoint().catch((error: unknown) => {

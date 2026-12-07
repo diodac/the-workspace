@@ -40,4 +40,23 @@ cv read | jq -e --arg id "$redis" '.nodes[] | select(.id == $id)'
 cv set-style "$(jq -nc --arg id "$redis" '{target:"node",id:$id,style:{fill:"green"}}')" && cv read
 ```
 
+**“Remove the arrow from API to Redis.”** Find the exact edge in `.edges` from a fresh `cv read`, using `from`, `to`, and `label` if needed. If several edges match, ask which to remove. Pass the edge's ID, not a node ID:
+
+```bash
+cv delete-edge '{"id":"api-to-redis"}' && cv read
+```
+
+The command keeps both cards, their positions and any other edges between them.
+
+**“Delete Redis from the canvas.”** Resolve its UUID and inspect all incoming and outgoing edges with a fresh `cv read`. Use `cv delete-node "$(jq -nc --arg id "$redis" '{id:$id}')"` for an unconnected card. If the card has edges, include `cascade:true` in the JSON only when removing those edges is authorized too. Re-read to verify. Other cards and their positions stay unchanged.
+
+**“Move Redis below API.”** Resolve the card IDs with `cv read`, then use `cv read-layout` for saved coordinates and the document revision. Compute the new absolute `x` and `y` (integers; `y` increases downward). Pass the revision and the positions of only the cards to move:
+
+```bash
+layout=$(cv read-layout) || exit 1
+cv move-nodes "$(jq -nc --arg revision "$(jq -er '.revision' <<<"$layout")" --arg id "$redis" '{revision:$revision,positions:{($id):{x:320,y:480}}}')" && cv read-layout
+```
+
+If the revision is stale, re-read and recompute the move. For a visual check, use `workspace_canvas_screenshot` when available; it renders the saved diagram without changing the open view.
+
 Other supported writes: `add-edge` (`id`, `from`, `to`, `label`, optional `description`), `set-edge-description` (`id`, `description`), and `set-style` for edges as well as nodes. Do not promise GUI-only operations such as undo through this CLI. See the app checkout's `prototypes/canvas/README.md` for palette values and examples.

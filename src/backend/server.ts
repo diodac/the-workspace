@@ -10,7 +10,7 @@ import { createGitChanges } from './git-changes';
 import type { ChangedRepo, PatchRequest } from '../shared/git-changes';
 import { createWorkspaceFiles } from './workspace-files';
 import { createTaskCanvas } from './task-canvas';
-import type { CanvasFileName, CanvasesChanged, CanvasSnapshot } from '../shared/canvas.mts';
+import { canvasFileNameError, isCanvasFileName, type CanvasFileName, type CanvasesChanged, type CanvasSnapshot } from '../shared/canvas.mts';
 import { watchActiveTasks } from './task-watcher';
 import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
@@ -80,7 +80,8 @@ type Commands = {
   'pi.append-draft': Commands['pi.insert-draft'];
 };
 
-export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider; isWindowAttentive?: () => boolean } = {}) {
+export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider; isWindowAttentive?: () => boolean;
+  captureCanvas?(input: { root: string; taskId: string; file: CanvasFileName; snapshot: CanvasSnapshot }, signal: AbortSignal): Promise<string> } = {}) {
   type CompletedTurn = { root: string; taskId: string; subagentName?: string };
   type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
   const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'agent.task-pi-started': TaskPiStarted; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'canvas.changed': CanvasesChanged; 'jira.updated': JiraSyncUpdate }>();
@@ -269,6 +270,20 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     return { href: livePiLink(ref), label: `Open Pi for ${taskId}` };
   }
 
+  async function capturePiCanvas(token: string, file: unknown, signal: AbortSignal) {
+    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    const { scope, source } = await identifyPiCaller(token);
+    if (source.context.kind !== 'task') throw new Error('Canvas screenshots are available from a Pi terminal in that task.');
+    if (!options.captureCanvas) throw new Error('Canvas screenshots are unavailable in this app instance.');
+    const taskId = source.context.id;
+    signal.throwIfAborted();
+    const snapshot = await canvas.read(scope.root, taskId, file, canvasScope(scope.root));
+    if (!snapshot) throw new Error('The Canvas document does not exist in this task.');
+    const image = await options.captureCanvas({ root: scope.root, taskId, file, snapshot }, signal);
+    if (active !== scope) throw new Error('The active workspace changed.');
+    return image;
+  }
+
   async function addInboxCase(token: string, input: unknown) {
     const { scope, source } = await identifyPiCaller(token);
     const fields = readAgentInboxFields(input);
@@ -341,7 +356,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     },
     deactivateWorkspace,
     startNotifyEndpoint: async () => notify ? startNotifyEndpoint(notify, {
-      reportAlert, addInboxCase, buildWorkspaceLink, startTaskPi,
+      reportAlert, addInboxCase, buildWorkspaceLink, startTaskPi, capturePiCanvas,
       isPiAttended: token => !!active && !!options.isWindowAttentive?.() && terminal.isPiAttended(active.root, token),
     }) : undefined,
     getInbox: (root: string) => bus.execute('inbox.get', root),

@@ -15,7 +15,8 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
   if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.()) throw new Error(unavailable);
   signal?.throwIfAborted();
 
-  return new Promise<{ attended: boolean; link?: { href: string; label: string } }>((resolve, reject) => {
+  const maxReply = Object.hasOwn(fields, 'canvasScreenshot') ? 2 * 1024 * 1024 : 4096;
+  return new Promise<{ attended: boolean; link?: { href: string; label: string }; image?: string }>((resolve, reject) => {
     const socket = createConnection(endpoint);
     const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
     const notConfirmed = `The Workspace did not confirm the ${subject} request.`;
@@ -29,14 +30,15 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
     socket.setEncoding('utf8');
     socket.on('data', (chunk: string) => {
       response += chunk;
-      if (response.length > 4096) fail(`Invalid ${subject} response.`);
+      if (response.length > maxReply) fail(`Invalid ${subject} response.`);
     });
     socket.once('end', () => {
       try {
         const reply = JSON.parse(response);
         if (reply?.ok === true) {
           const { href, label } = reply.link ?? {};
-          resolve({ attended: reply.attended === true, link: typeof href === 'string' && typeof label === 'string' ? { href, label } : undefined });
+          resolve({ attended: reply.attended === true, link: typeof href === 'string' && typeof label === 'string' ? { href, label } : undefined,
+            image: typeof reply.image === 'string' && Object.hasOwn(fields, 'canvasScreenshot') ? reply.image : undefined });
         }
         else fail(typeof reply?.error === 'string' ? reply.error : notConfirmed);
       } catch { fail(notConfirmed); }
