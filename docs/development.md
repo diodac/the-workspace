@@ -61,6 +61,21 @@ The fixture clears debugger settings even in the test runner before loading Play
 
 Run `bash tools/run-with-node.sh node_modules/.bin/tsx --test src/client/workspace/browser-links.test.ts` for modifier and recipient selection tests. In a disposable build, `bash tools/run-with-node.sh node --test src/electron/browser-links.test.cjs` exercises the Markdown chooser and the General xterm link with a hidden window and mock IPC. It does not activate the app or test a native guest context menu. The opt-in `Workspace Browser opens and shares beside a live General Pi` smoke covers the real General Pi channel.
 
+To reproduce Pi Browser placement with React StrictMode effect replay, build in a **disposable copy**. Electron Vite's normal build bundles production React; explicitly rebuild just the renderer with Vite and development React:
+
+```sh
+bash tools/run-with-node.sh npm run build
+NODE_ENV=development bash tools/run-with-node.sh node --input-type=module -e '
+  import { resolve } from "node:path";
+  import { build } from "vite";
+  import config from "./electron.vite.config.mts";
+  await build({ ...config.renderer, configFile: false, mode: "development", base: "./",
+    build: { ...config.renderer.build, outDir: resolve("out/renderer"), emptyOutDir: true } });'
+WORKSPACE_TEST_STRICT_BROWSER_PLACEMENT=1 bash tools/run-with-node.sh node --test src/electron/browser-placement.test.cjs
+```
+
+The fixture asserts that React actually replays effects, launches hidden with a temporary profile, and uses mock terminal and Browser IPC. It does not navigate a Browser guest or need Herdr or Pi.
+
 #### Modified clicks inside Browser pages
 
 The main Browser guest can use a dedicated sandboxed, context-isolated preload in Electron 45.4.1. It exposes no API to the page. Capture listeners installed at document start require Chromium-trusted mouse events and the same hit-tested HTTP(S) anchor and resolved address on down and click; download links are excluded. The host enables only the registered source WebContents, then checks main-frame IPC, a single matching native down/up pair, coordinates, focus, placement, and the same settled document. It never uses popup disposition or timing to infer the URL. The trusted Workspace screen selects the Pi candidates, and the new card uses the existing origin-checked sharing flow. Popup children and iframe links do not get this shortcut.

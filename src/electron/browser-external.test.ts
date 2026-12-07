@@ -123,8 +123,9 @@ function fixture(t: TestContext, general = false) {
   return {
     browser, scope, owner, windowState, shell, history, placement, attachment, attachPi, contents, menuChoices,
     handleOpen: (handler: typeof onOpen) => { onOpen = handler; },
-    async action(action: BrowserToolAction, key = attachment): Promise<{ text?: string; error?: string }> {
-      const socket = createConnection(endpoints.get(key)!.path, () => socket.write(`${JSON.stringify(action)}\n`));
+    async action(action: BrowserToolAction | { action: 'session-done' }, key = attachment, sessionToken?: string): Promise<{ text?: string; error?: string }> {
+      const message = sessionToken ? { sessionToken, request: action } : action;
+      const socket = createConnection(endpoints.get(key)!.path, () => socket.write(`${JSON.stringify(message)}\n`));
       socket.setTimeout(3000, () => socket.destroy(new Error('Browser test request timed out')));
       socket.setEncoding('utf8');
       let reply = '';
@@ -346,6 +347,46 @@ test('a normal main-frame link revokes synchronously, cancels a wait and proceed
   contents.load(second);
   finishProbe({ value: false });
   assert.equal(f.state()?.url, second);
+});
+
+test('Pi initial open requires usable geometry; closing the card still cancels placement', async t => {
+  const f = fixture(t);
+  await f.attachPi();
+  const requested = new Promise<BrowserOpenRequest>(resolve => f.handleOpen(resolve));
+  const open = f.action({ action: 'open', url: second });
+  const card = await requested;
+  assert.ok('attachments' in card && card.deadline > Date.now());
+  assert.deepEqual(card.attachments, [f.attachment]);
+  await f.browser.command(f.owner, card, { action: 'mount' });
+  const [view] = f.contents;
+  await f.browser.command(f.owner, card, { action: 'place', bounds: null });
+  await f.browser.command(f.owner, card, { action: 'place', bounds: { x: 600, y: 0, width: 10, height: 10 } });
+  assert.equal(view.getURL(), 'about:blank', 'Clipped or blocked geometry must not acknowledge placement');
+  await f.browser.command(f.owner, card, { action: 'unmount' });
+  assert.match((await open).error!, /Show this task and keep the Pi terminal attached/);
+  assert.equal(view.getURL(), 'about:blank');
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+});
+
+test('queued Pi placement confirmation is scoped and expires immediately when its session ends', async t => {
+  const f = fixture(t);
+  await f.attachPi();
+  const token = randomUUID();
+  const requested = new Promise<BrowserOpenRequest>(resolve => f.handleOpen(resolve));
+  const open = f.action({ action: 'open', url: second }, f.attachment, token);
+  const card = await requested;
+  const confirm = (scope = card, attachment = f.attachment) => f.browser.confirmPlacement(f.owner, f.scope.root, scope, attachment);
+  assert.equal(confirm(), true);
+  assert.equal(confirm({ ...card, id: randomUUID() }), false);
+  assert.equal(confirm({ ...card, taskId: 'other-task', workspaceTabId: undefined }), false);
+  assert.equal(confirm(card, randomUUID()), false);
+  assert.throws(() => f.browser.confirmPlacement(f.owner, '/other-workspace', card, f.attachment), /Invalid browser scope/);
+  const otherOwner: BrowserWindow = Object.create(f.owner);
+  assert.equal(f.browser.confirmPlacement(otherOwner, f.scope.root, card, f.attachment), false);
+  await f.action({ action: 'session-done' }, f.attachment, token);
+  assert.match((await open).error!, /Show this task and keep the Pi terminal attached/);
+  assert.ok('attachments' in card && Date.now() < card.deadline);
+  assert.equal(confirm(), false, 'A cancelled request cannot be adopted even if the Pi attachment is still live');
 });
 
 test('Pi initial open prevents a cross-origin redirect and never reports a usable card ID', async t => {

@@ -557,7 +557,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       bridge: Object.keys(window.workspace).sort(),
     })), { nodeRequire: 'undefined', bridge: [
       'addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand',
-      'canvasCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'createCanvas',
+      'canvasCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'confirmBrowserPlacement', 'createCanvas',
       'deleteInboxItem', 'detachTerminal', 'editCanvasItem', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus',
       'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus',
       'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listCanvases', 'listFiles',

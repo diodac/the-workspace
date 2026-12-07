@@ -562,6 +562,10 @@ app.whenReady().then(async () => {
     const owner = requireApplicationWindow(event);
     return browser.command(owner, ...readBrowserRequest(activeRoot, scope, command));
   });
+  ipcMain.handle(channels.confirmBrowserPlacement, (event, scope: unknown, attachment: unknown) => {
+    const owner = requireApplicationWindow(event);
+    return rendererReady && browser.confirmPlacement(owner, activeRoot, scope, attachment);
+  });
   ipcMain.handle(channels.browserPopupCommand, (event, scope: unknown, command: unknown) => {
     const owner = requireApplicationWindow(event);
     if (!rendererReady) throw new Error('Workspace is not ready.');

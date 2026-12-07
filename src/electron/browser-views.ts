@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { EventEmitter } from 'node:events';
 import type { BrowserWindow, Rectangle, Session, WebContentsView } from 'electron';
-import { browserAddress, browserFindTextLimit, browserPopupBarHeight, browserUrl, isLocalBrowserUrl, isManualBrowserId, sameBrowserContext, type BrowserContext, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserFindEvent, type BrowserOpenRequest, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
+import { browserAddress, browserFindTextLimit, browserPopupBarHeight, browserUrl, isLocalBrowserUrl, isManualBrowserId, sameBrowserContext, type BrowserContext, type BrowserBounds, type BrowserCardAction, type BrowserCommand, type BrowserFindEvent, type BrowserOpenRequest, type BrowserPlacementRequest, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
 import { automateBrowser, clearBrowserPointer, type BrowserAutomationState } from './browser-automation';
 import { createBrowserChannels, type BrowserPiEndpoint } from './browser-bridge';
@@ -82,7 +82,11 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
   approveOrigin(owner: BrowserWindow, origin: string, signal: AbortSignal): Promise<boolean>;
 }) {
   const views = new Map<string, BrowserEntry>();
-  const pending = new Map<string, (view?: BrowserView) => void>();
+  const pending = new Map<string, { owner: BrowserWindow; request: BrowserPlacementRequest; finish(view?: BrowserView): void }>();
+  function pendingPlacement(owner: BrowserWindow, scope: BrowserScope) {
+    const entry = pending.get(scope.id);
+    if (entry?.owner === owner && sameBrowserContext(entry.request, scope)) return entry;
+  }
   const opening = new Map<string, { root: string; attachment: string; controller: AbortController }>();
   const clearing = new Set<string>();
   const closingViews = new Map<string, Set<Promise<void>>>();
@@ -206,7 +210,7 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
         opening.set(channel, { root, attachment, controller });
         const signal = AbortSignal.any([work.signal, controller.signal]);
         try {
-          const view = await waitForPlacement(owner, { ...context, id: randomUUID(), attachments: [...attachments] }, signal);
+          const view = await waitForPlacement(owner, context, [...attachments], signal);
           const approval = AbortSignal.any([signal, view.initialApproval]);
           approval.throwIfAborted();
           const approved = isLocalBrowserUrl(url) || await approveOrigin(owner, url.origin, approval);
@@ -232,8 +236,10 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
     if (sharedCards(live.endpoint.path, owner, scope).length > 1) live.state.explicitCardId = true;
   }
 
-  function waitForPlacement(owner: BrowserWindow, request: BrowserOpenRequest, signal: AbortSignal) {
-    const wait = AbortSignal.any([signal, AbortSignal.timeout(4500)]);
+  function waitForPlacement(owner: BrowserWindow, context: BrowserContext, attachments: string[], signal: AbortSignal) {
+    const timeout = 4500;
+    const request: BrowserPlacementRequest = { ...context, id: randomUUID(), attachments, deadline: Date.now() + timeout };
+    const wait = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
     wait.throwIfAborted();
     return new Promise<BrowserView>((resolve, reject) => {
       function finish(view?: BrowserView) {
@@ -243,7 +249,7 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
         else reject(new Error('Show this task and keep the Pi terminal attached to open a Browser beside it.'));
       }
       const abort = () => finish();
-      pending.set(request.id, finish);
+      pending.set(request.id, { owner, request, finish });
       wait.addEventListener('abort', abort, { once: true });
       try { requestOpen(owner, request); } catch { finish(); }
     });
@@ -256,6 +262,12 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
       const identity = { ...endpoint, ...context, owner };
       channels.attach(identity, attachment, { ...context, owner, attachment });
       return Boolean(channels.state(identity, attachment));
+    },
+    confirmPlacement(owner: BrowserWindow, root: string | undefined, request: unknown, attachment: unknown) {
+      const scope = readBrowserScope(root, request);
+      const entry = pendingPlacement(owner, scope);
+      return Boolean(entry && entry.request.deadline > Date.now() && isTerminalKey(attachment)
+        && entry.request.attachments.includes(attachment) && liveChannel(owner, scope, attachment));
     },
     async command(owner: BrowserWindow, scope: BrowserScope, command: BrowserCommand) {
       const entry = views.get(scope.id);
@@ -270,7 +282,7 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
       }
       if (!entry) return;
       if (command.action === 'unmount') {
-        pending.get(scope.id)?.();
+        pendingPlacement(owner, scope)?.finish();
         views.delete(scope.id);
         closeView(scope.root, entry.view);
         return;
@@ -310,7 +322,7 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
       if (command.action === 'choose-link-pi') return entry.view.chooseLinkPi(command.token, command.attachment);
       if (command.action === 'place' && !entry.view.popupLayout) entry.placement = command;
       await entry.view.command(command);
-      if (command.action === 'place' && entry.view.isPlaced()) pending.get(scope.id)?.(entry.view);
+      if (command.action === 'place' && entry.view.isPlaced()) pendingPlacement(owner, scope)?.finish(entry.view);
     },
     async popupCommand(owner: BrowserWindow, root: string | undefined, request: unknown, input: unknown) {
       const scope = readBrowserScope(root, request);
@@ -389,7 +401,7 @@ export function createBrowserViews({ View, profile, manualProfiles, nativePopups
     dispose: channels.closeAll,
     resetViews() {
       channels.detachAll();
-      for (const finish of pending.values()) finish();
+      for (const { finish } of pending.values()) finish();
       for (const { scope, view } of views.values()) closeView(scope.root, view);
       views.clear();
     },

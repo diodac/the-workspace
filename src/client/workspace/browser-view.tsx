@@ -67,6 +67,8 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   const popupOpen = popup?.kind === 'open' ? popup : undefined;
   const popupPage = popupOpen?.page;
   const popupAvailable = typeof window.workspace.browserPopupCommand === 'function';
+  const [mountedScope, setMountedScope] = useState<BrowserScope>();
+  const ready = mountedScope === scope;
   const popupRecovery = popup?.kind === 'idle' ? popup.notice : undefined;
   const manual = manualId || Boolean(state?.manualOnly || popup);
   const layoutToken = state?.privateLayout?.token;
@@ -97,7 +99,8 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   const find = useBrowserFind({ scope, section, visible, ready: canFind, suggestionsId: listId, closeSuggestions });
 
   useLayoutEffect(() => {
-    let mounted = true;
+    let active = true;
+    let mounting = false;
     let lastUrl = '';
     let lastTitle = '';
     let wasLoading = false;
@@ -127,12 +130,21 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
         if (document.activeElement !== addressField.current) discardStaleDraft();
       }
     });
-    void window.workspace.browserCommand(scope, popupAvailable ? { action: 'mount', popupPresentation: true } : { action: 'mount' }).catch((error: unknown) => {
-      if (mounted) setError(displayError(error));
+    // A portal is attached by its parent layout effect; StrictMode can also
+    // rehearse this effect. Neither the detached portal nor a rehearsal
+    // unmount should participate in a pending Pi placement handshake.
+    queueMicrotask(() => {
+      if (!active) return;
+      mounting = true;
+      void window.workspace.browserCommand(scope, popupAvailable ? { action: 'mount', popupPresentation: true } : { action: 'mount' }).then(
+        () => { if (active) setMountedScope(scope); },
+        (error: unknown) => { if (active) setError(displayError(error)); },
+      );
     });
     return () => {
-      mounted = false;
+      active = false;
       unsubscribe();
+      if (!mounting) return;
       reportTabInfo();
       void window.workspace.browserCommand(scope, { action: 'unmount' }).catch(() => {});
     };
@@ -141,7 +153,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
     renderedLayout.current = layoutToken;
     return () => { renderedLayout.current = undefined; };
   }, [scope, layoutToken]);
-  const surface = useNativeSurface(visible, (bounds) => {
+  const surface = useNativeSurface(visible && ready, (bounds) => {
     if (renderedLayout.current !== layoutToken) return; // Cleanup of a retired layout effect.
     if (!layoutToken || !popupAvailable) {
       if (!layoutToken) void window.workspace.browserCommand(scope, { action: 'place', bounds }).catch(() => {});
@@ -172,10 +184,9 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   }, [listId, activeOption]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !ready) return;
     let active = true;
-    // StrictMode mounts, cleans up and remounts effects. Consume the one-shot
-    // link or restored address only for the view that will remain mounted.
+    // Consume a one-shot link or restored address only when the native view exists.
     queueMicrotask(() => {
       if (!active) return;
       const intent = takeLink?.(id);
@@ -187,7 +198,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
       });
     });
     return () => { active = false; };
-  }, [scope, visible, id, takeLink]);
+  }, [scope, visible, ready, id, takeLink]);
 
   const run = useCallback(async (command: BrowserCommand, isCurrent?: () => boolean) => {
     const generation = addressGeneration.current;

@@ -18,7 +18,7 @@ test('modified Markdown and xterm links create scoped Browser cards in the hidde
   const task = { id: 'links', title: 'Link fixture', path: path.join(root, 'tasks/links'), tags: [], archived: false, error: null };
   const markdownUrl = 'https://example.test/from-markdown?q=1';
   const terminalUrl = 'https://example.test/from-terminal';
-  const ids = { lead: randomUUID(), alternate: randomUUID(), token: randomUUID() };
+  const ids = { lead: randomUUID(), alternate: randomUUID(), token: randomUUID(), leadModule: randomUUID(), alternateModule: randomUUID() };
   let desktop;
   t.after(async () => {
     try { await desktop?.close(); }
@@ -48,7 +48,8 @@ test('modified Markdown and xterm links create scoped Browser cards in the hidde
     const pending = new Set();
     const mock = (channel, handler) => { ipcMain.removeHandler(channel); ipcMain.handle(channel, handler); };
     mock('terminal:attach', (_event, _root, context, target) => {
-      const attachment = context.kind === 'workspace' ? target.key : calls.terminals.length ? ids.alternate : ids.lead;
+      // StrictMode can attach the same module more than once; keep its mock identity tied to the module, not the call order.
+      const attachment = context.kind === 'workspace' ? target.key : target.key === ids.leadModule ? ids.lead : ids.alternate;
       calls.terminals.push({ context, attachment });
       pending.add(attachment);
       return { attachment, browserAvailable: true };
@@ -71,13 +72,13 @@ test('modified Markdown and xterm links create scoped Browser cards in the hidde
   }, { ids, terminalUrl });
   const taskButton = page.getByRole('button', { name: /^Link fixture/ });
   await taskButton.waitFor();
-  await page.evaluate(({ root, task }) => {
-    const modules = [{ id: crypto.randomUUID(), value: 'briefing' }, { id: crypto.randomUUID(), value: 'pi', title: 'Lead fixture' },
-      { id: crypto.randomUUID(), value: 'pi', title: 'Alternate fixture' }];
+  await page.evaluate(({ root, task, ids }) => {
+    const modules = [{ id: crypto.randomUUID(), value: 'briefing' }, { id: ids.leadModule, value: 'pi', title: 'Lead fixture' },
+      { id: ids.alternateModule, value: 'pi', title: 'Alternate fixture' }];
     localStorage.setItem(`workspace-task-layout:v1:${JSON.stringify([root, task.id, false])}`, JSON.stringify({
       tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: modules[0].id },
     }));
-  }, { root, task });
+  }, { root, task, ids });
   await taskButton.click();
   const link = page.getByRole('link', { name: 'Open fixture link' });
   await link.click();
