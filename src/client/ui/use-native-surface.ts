@@ -1,7 +1,7 @@
 import { useEffectEvent, useLayoutEffect, useRef } from 'react';
 
 type Bounds = Pick<DOMRectReadOnly, 'x' | 'y' | 'width' | 'height'>;
-type Place = (bounds: Bounds | null) => Promise<boolean | void> | void;
+type Place = (bounds: Bounds | null, coveringPopover?: Element) => Promise<boolean | void> | void;
 export const nativeSurfaceRetryMs = [150, 300, 600] as const;
 
 function isCovered(document: Document, rect: DOMRect) {
@@ -49,36 +49,43 @@ export function watchNativeSurface(element: HTMLElement, dragging: () => boolean
   const window = document.defaultView!;
   let pending: number;
   let active = true;
-  type Sample = { bounds: Bounds | null; viewport: string; retryKey: number; count: number; nextAt: number; done: boolean };
+  type Sample = { bounds: Bounds | null; coveringPopover?: Element; viewport: string; retryKey: number; count: number; nextAt: number; done: boolean };
   let last: Sample | undefined;
 
-  function deliver(bounds: Bounds | null): Promise<boolean | void> {
-    try { return Promise.resolve(place(bounds)).catch(() => undefined); }
+  function deliver(bounds: Bounds | null, coveringPopover?: Element): Promise<boolean | void> {
+    try { return Promise.resolve(place(bounds, coveringPopover)).catch(() => undefined); }
     catch { return Promise.resolve(); }
   }
   function update() {
     if (!active) return;
     let next: Bounds | null = null;
+    let coveringPopover: Element | undefined;
     // Overlay/position checks are renderer samples, not synchronous native
-    // ordering guarantees. The host separately fences every private revision.
-    if (!document.hidden && !dragging() && !document.querySelector('dialog[open], [data-slot="dialog-overlay"], [data-radix-popper-content-wrapper]')) {
-      const rect = element.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0 && rect.x >= 0 && rect.y >= 0 && !isCovered(document, rect)) {
-        next = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    // ordering guarantees. The host separately fences every Browser revision.
+    if (!document.hidden && !dragging()) {
+      const overlays = document.querySelectorAll('dialog[open], [data-slot="dialog-overlay"], [data-radix-popper-content-wrapper]');
+      const popover = overlays.length === 1 && overlays[0].hasAttribute('data-radix-popper-content-wrapper') ? overlays[0] : undefined;
+      if (!overlays.length || popover) {
+        const rect = element.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && rect.x >= 0 && rect.y >= 0 && !isCovered(document, rect)) {
+          if (popover) coveringPopover = popover;
+          else next = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        }
       }
     }
     const previous = last?.bounds;
     const viewport = confirmed ? `${window.innerWidth}:${window.innerHeight}:${window.devicePixelRatio}` : '';
     const retryKey = confirmed?.retryKey() ?? 0;
     if ((!last && confirmed) || (last?.viewport ?? '') !== viewport || (last?.retryKey ?? 0) !== retryKey
-      || previous?.x !== next?.x || previous?.y !== next?.y || previous?.width !== next?.width || previous?.height !== next?.height) {
-      last = { bounds: next, viewport, retryKey, count: 0, nextAt: 0, done: false };
+      || previous?.x !== next?.x || previous?.y !== next?.y || previous?.width !== next?.width || previous?.height !== next?.height
+      || last?.coveringPopover !== coveringPopover) {
+      last = { bounds: next, coveringPopover, viewport, retryKey, count: 0, nextAt: 0, done: false };
     }
     const sample = last;
     if (!sample || sample.done) return;
     if (!confirmed || !next) {
       sample.done = true;
-      void deliver(next);
+      void deliver(next, coveringPopover);
       return;
     }
     const now = window.performance.now();

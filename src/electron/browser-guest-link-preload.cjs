@@ -38,11 +38,14 @@ if (process.isMainFrame) {
     if (!event.isTrusted) return;
     const pressed = down;
     clear();
-    if (!pressed || event.detail < 1 || modifier(event) !== pressed.key || pressed.pointer !== event.pointerId || pressed.page !== location.href) return;
-    const target = link(event);
-    if (!target || target.anchor !== pressed.anchor || target.url !== pressed.url) return;
+    if (!pressed || event.detail < 1 || modifier(event) !== pressed.key || pressed.pointer !== event.pointerId) return;
+    // Consume a matched shortcut even if the page address or link changed
+    // mid-click. A stale gesture must not open a native popup or send IPC.
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (pressed.page !== location.href) return;
+    const target = link(event);
+    if (!target || target.anchor !== pressed.anchor || target.url !== pressed.url) return;
     ipcRenderer.send('workspace:browser-guest-link', { page: pressed.page, url: pressed.url, key: pressed.key,
       downX: pressed.x, downY: pressed.y, x: event.clientX, y: event.clientY });
   }, true);

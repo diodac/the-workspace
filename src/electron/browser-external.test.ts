@@ -134,7 +134,9 @@ function fixture(t: TestContext, general = false) {
     },
     async share() {
       await attachPi();
-      await browser.command(owner, scope, { action: 'share', attachment });
+      const token = states.get(scope.id)?.sharePage;
+      assert.ok(token);
+      await browser.command(owner, scope, { action: 'share', attachment, token });
     },
     async mount(card: BrowserScope = scope) {
       await browser.command(owner, card, { action: 'mount' });
@@ -533,8 +535,8 @@ test('modified-link chooser binds its candidates and document and never auto-pic
   await assert.rejects(choose(other), /no longer available/);
   await assert.rejects(choose(randomUUID()), /no longer available/);
   assert.equal(f.state()?.sharedAttachment, undefined);
-  // Chooser's overlay temporarily hides the native surface.
-  await f.browser.command(f.owner, f.scope, { action: 'place', bounds: null });
+  // The chooser's own overlay temporarily hides the same verified document.
+  await f.browser.command(f.owner, f.scope, { action: 'place', bounds: null, sharePicker: true });
   await choose(f.attachment);
   assert.equal(f.state()?.sharedAttachment, f.attachment);
   await assert.rejects(choose(f.attachment), /no longer available/);

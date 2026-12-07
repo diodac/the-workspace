@@ -8,7 +8,7 @@ const { test } = require('node:test');
 // Trusted Chromium input is injected into the real guest while the application
 // stays hidden. Only visibility/focus predicates are simulated; never call a
 // native show/activate/focus method from this fixture.
-test('isolated guest link capture distinguishes Chromium input from synthetic and retargeted clicks', { timeout: 30_000 }, async t => {
+test('trusted modified guest clicks open only verified links, not popups after a link swap or URL rewrite', { timeout: 30_000 }, async t => {
   delete process.env.PWDEBUG;
   delete process.env.npm_config_pwdebug;
   delete process.env.npm_package_config_pwdebug;
@@ -26,8 +26,13 @@ test('isolated guest link capture distinguishes Chromium input from synthetic an
     res.setHeader('content-type', 'text/html');
     if (req.url === '/source') res.end(`<title>Source fixture</title><style>a { display:block; padding: 18px; width:160px }</style>
       <a id="real" href="/destination"><span>Actual link</span></a><a id="swap" href="/original">Changed link</a>
+      <a id="swap-page" href="/original-after-rewrite">Changed page and link</a>
       <a id="download" href="/download" download>Download</a><script>
       document.querySelector('#swap').addEventListener('pointerdown', event => { event.currentTarget.href = '/changed'; });
+      document.querySelector('#swap-page').addEventListener('pointerup', event => {
+        event.currentTarget.href = '/changed-after-rewrite';
+        history.replaceState(null, '', '?rewritten=1');
+      });
       </script>`);
     else res.end(`<title>Destination fixture</title><p>${req.url}</p>`);
   });
@@ -88,15 +93,29 @@ test('isolated guest link capture distinguishes Chromium input from synthetic an
   }, { root, task, moduleId, source });
   await taskButton.click();
   await page.getByRole('tab', { name: 'Source fixture' }).waitFor();
-  await desktop.evaluate(({ webContents }, source) => {
-    const guest = webContents.getAllWebContents().find(contents => contents.getURL() === source);
+  const waitForSource = url => desktop.evaluate(async ({ BrowserWindow }, url) => {
+    const [win] = BrowserWindow.getAllWindows();
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      assertGuestFixtureHidden();
+      const view = win.contentView.children.find(view => view.webContents?.getURL() === url
+        && view.getVisible() && !view.webContents.isLoadingMainFrame());
+      if (view) return view.webContents.id;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    throw new Error('Wait for the native source placement before delivering Chromium input');
+  }, url);
+  const guestId = await waitForSource(source);
+  await desktop.evaluate(({ webContents }, guestId) => {
+    const guest = webContents.fromId(guestId);
     guest.isFocused = () => globalThis.guestFocus !== false;
     globalThis.guestMouseSamples = [];
+    globalThis.guestLinkReports = [];
     guest.on('before-mouse-event', (_event, input) => guestMouseSamples.push([input.type, input.x, input.y]));
-    guest.on('ipc-message', (_event, channel) => guestMouseSamples.push(channel));
-  }, source);
-  const script = code => desktop.evaluate(({ webContents }, { source, code }) => webContents.getAllWebContents()
-    .find(contents => contents.getURL() === source).executeJavaScript(code), { source, code });
+    guest.ipc.on('workspace:browser-guest-link', (_event, report) => guestLinkReports.push(report.url));
+  }, guestId);
+  const script = code => desktop.evaluate(({ webContents }, { guestId, code }) =>
+    webContents.fromId(guestId).executeJavaScript(code), { guestId, code });
   const requests = () => desktop.evaluate(() => guestLinkRequests);
   assert.deepEqual(await script('[typeof window.workspace, typeof window.require, typeof window.ipcRenderer]'), ['undefined', 'undefined', 'undefined']);
   await script(`(() => {
@@ -111,9 +130,9 @@ test('isolated guest link capture distinguishes Chromium input from synthetic an
     for (const type of ['pointerdown', 'pointerup', 'click']) link.dispatchEvent(new PointerEvent(type, init));
     window.open('/destination', '_blank');
   })()`);
-  const nativeClick = id => desktop.evaluate(async ({ webContents }, { source, id }) => {
+  const nativeClick = id => desktop.evaluate(async ({ webContents }, { guestId, id }) => {
     assertGuestFixtureHidden();
-    const guest = webContents.getAllWebContents().find(contents => contents.getURL() === source);
+    const guest = webContents.fromId(guestId);
     const point = await guest.executeJavaScript(`(() => { const r = document.querySelector(${JSON.stringify(id)}).getBoundingClientRect(); return { x: Math.round(r.x + 12), y: Math.round(r.y + 12) }; })()`);
     guest.debugger.attach('1.3');
     try {
@@ -122,8 +141,22 @@ test('isolated guest link capture distinguishes Chromium input from synthetic an
       await guest.debugger.sendCommand('Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', buttons: 0 });
     } finally { guest.debugger.detach(); }
     assertGuestFixtureHidden();
-  }, { source, id });
+  }, { guestId, id });
   await nativeClick('#swap');
+  assert.equal(await script('document.querySelector("#swap").getAttribute("href")'), '/changed', 'The trusted press actually swapped the link');
+  assert.equal(await page.getByRole('button', { name: 'Close popup', exact: true }).count(), 0, 'Swapped destination must not present a popup');
+  // Isolate address invalidation from the separate blur cancellation that a
+  // pointer focus transfer from the first anchor would otherwise trigger.
+  await script('document.activeElement.blur()');
+  await nativeClick('#swap-page');
+  const rewritten = `${source}?rewritten=1`;
+  assert.deepEqual(await script('[location.href, document.querySelector("#swap-page").getAttribute("href")]'),
+    [rewritten, '/changed-after-rewrite'], 'The trusted release rewrote both the source URL and destination');
+  assert.deepEqual(await script('fixtureDomClicks.filter(sample => sample.at(-1) === "swap-page").map(sample => sample[0])'),
+    ['pointerdown', 'pointerup'], 'The stale shortcut is consumed before the page receives its click');
+  assert.deepEqual(await desktop.evaluate(() => guestLinkReports), [], 'Swapped or stale shortcuts send no guest IPC');
+  assert.equal(await page.getByRole('button', { name: 'Close popup', exact: true }).count(), 0, 'Rewritten source must not open a popup');
+  assert.equal(await waitForSource(rewritten), guestId, 'The same source is placed again after the URL rewrite');
   await nativeClick('#download');
   await desktop.evaluate(() => { globalThis.guestFocus = false; });
   await nativeClick('#real');
@@ -141,6 +174,10 @@ test('isolated guest link capture distinguishes Chromium input from synthetic an
   assert.notEqual(request.id, moduleId);
   assert.deepEqual(request.link, { url: target, sourceId: moduleId, share: true });
   assert.ok(visits.includes('/destination'));
+  assert.ok(!visits.includes('/changed'), 'Swapped link must not issue a request, even as a transient native popup');
+  for (const route of ['/original', '/changed-after-rewrite', '/original-after-rewrite', '/source?rewritten=1']) {
+    assert.ok(!visits.includes(route), `The rejected click and same-document rewrite must not request ${route}`);
+  }
   const destination = page.getByRole('tabpanel', { name: 'Destination fixture' });
   assert.equal(await destination.getByRole('button', { name: 'Share with Pi', exact: true }).isEnabled(), false, 'no eligible Pi leaves the card usable but unshared');
 });

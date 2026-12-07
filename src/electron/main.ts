@@ -25,7 +25,7 @@ import { installApplicationMenu, updateApplicationMenu } from './application-men
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 import browserGuestLinkPreload from './browser-guest-link-preload.cjs?asset';
 import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
-import { browserManualProfiles, browserProfile } from './browser-profile';
+import { browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 import { createCanvasViews } from './canvas-views';
 import { createCanvasCapture } from './canvas-capture';
@@ -49,11 +49,10 @@ const browser = createBrowserViews({
   // Recheck the guest input, isolated-world and frame ordering on upgrade.
   guestLinkPreload: process.versions.electron === '45.4.1' ? browserGuestLinkPreload : undefined,
   // Re-audit the native child creation and navigation order before bumping this version.
-  manualProfiles: browserManualProfiles,
   nativePopups: process.versions.electron === '45.4.1',
   openExternal: (url) => shell.openExternal(url),
   offerLink: (owner, openUnshared) => Menu.buildFromTemplate([
-    { label: 'Open link in Browser for Pi (unshared)', click: openUnshared },
+    { label: 'Open link in Browser (unshared)', click: openUnshared },
   ]).popup({ window: owner }),
   history: browserHistory,
   historyChanged(root) {

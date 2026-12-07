@@ -20,8 +20,7 @@ function fixture({ blank = false } = {}) {
   function host(next: Partial<BrowserState>) {
     const revision = page.addressRevision;
     page = { ...page, ...next };
-    if (next.addressReset) { draft = undefined; dispatch({ kind: 'reset' }); }
-    else if (page.addressRevision !== revision) dispatch({ kind: 'commit', url: page.url });
+    if (page.addressRevision !== revision) dispatch({ kind: 'commit', url: page.url });
   }
   if (!blank) host({ url: first, addressRevision: 1, externalPage: 'old-token' });
   return {
@@ -37,16 +36,10 @@ function fixture({ blank = false } = {}) {
   };
 }
 
-test('manual address reset discards drafts and pending URLs without reviving them on a late reply', async () => {
+test('a blank replacement after clearing data keeps the committed address but drops its page token', () => {
   const f = fixture();
-  f.edit(second);
-  const go = f.go();
-  f.edit(third);
-  f.host({ url: '', addressRevision: 0, addressReset: true, externalPage: undefined });
-  assert.deepEqual(f.controls(), { address: '', externalPage: undefined });
-  f.requests[0].reply(false);
-  await go;
-  assert.deepEqual(f.controls(), { address: '', externalPage: undefined });
+  f.host({ url: '', addressRevision: 0, externalPage: undefined });
+  assert.deepEqual(f.controls(), { address: first, externalPage: undefined });
 });
 
 test('Go then Stop before commit restores the verified address with a fresh host token', async () => {

@@ -82,7 +82,7 @@ async function checkBrowserDiagnostics({ desktop, page, right, origin, external,
   }
   async function addCard(url, title) {
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser for Pi', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
     await navigate(url, title);
   }
   async function ok(args) {

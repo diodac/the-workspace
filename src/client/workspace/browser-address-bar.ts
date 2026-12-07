@@ -4,7 +4,7 @@ type Submission = { url: string };
 type AddressBar = { committed: string; entry?: { kind: 'pending' | 'pending-edited' | 'retry'; submission: Submission } };
 type AddressEvent = { kind: 'commit'; url: string }
   | { kind: 'submit' | 'settle' | 'fail'; submission: Submission }
-  | { kind: 'edit' | 'replace' | 'reset' };
+  | { kind: 'edit' | 'replace' };
 type Replacement = 'back' | 'forward' | 'reload';
 type NavigationCommand = { action: 'navigate'; url: string } | { action: 'cancel' | Replacement };
 
@@ -14,9 +14,8 @@ export function initialBrowserAddress(url?: string): AddressBar {
 
 export function browserAddressBar(state: AddressBar, event: AddressEvent): AddressBar {
   switch (event.kind) {
-    // Pi-compatible cards retain their saved address after clearing Browser data.
+    // Cards retain their saved address after clearing Browser data.
     case 'commit': return { committed: event.url || state.committed };
-    case 'reset': return initialBrowserAddress();
     case 'submit': return { committed: state.committed, entry: { kind: 'pending', submission: event.submission } };
     case 'edit':
       if (state.entry?.kind === 'pending') return { ...state, entry: { ...state.entry, kind: 'pending-edited' } };

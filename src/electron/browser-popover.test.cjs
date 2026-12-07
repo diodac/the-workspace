@@ -164,6 +164,7 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
         await waitForNativeSurface(native, true, bounds);
         await trigger.press('Enter');
         await picker.waitFor();
+        assert.equal(await trigger.getAttribute('aria-controls'), await picker.getAttribute('id'));
         assert.equal(await choices.count(), 2);
         await choices.first().and(page.locator(':focus')).waitFor();
         await waitForNativeSurface(native, false);
@@ -193,6 +194,15 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
         assert.equal(requests, 1, 'Dismissing the picker does not reload the page');
       }
     }
+    await trigger.click();
+    await picker.waitFor();
+    await waitForNativeSurface(native, false);
+    await choices.last().click();
+    const stop = right.getByRole('button', { name: 'Stop sharing', exact: true });
+    await stop.waitFor();
+    await waitForNativeSurface(native, true, await surfaceBounds(surface));
+    await stop.click();
+    await trigger.and(page.locator(':enabled')).waitFor();
   } finally {
     try { await desktop?.close(); }
     finally {

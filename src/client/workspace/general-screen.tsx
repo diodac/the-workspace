@@ -1,10 +1,9 @@
 import { useLayoutEffect, useState } from 'react';
 import { Globe } from 'lucide-react';
-import { isManualBrowserId, manualBrowserId } from '../../shared/browser';
 import { BrowserLinkNavigation } from '../browser-link-navigation';
 import { useBrowserLinks } from './browser-links';
 import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browser-view';
-import { readBrowserUrls } from './browser-layout';
+import { readBrowserUrls, restoreBrowserLayout } from './browser-layout';
 import { isTerminalKey } from '../../shared/desktop-api';
 import type { SessionActivity } from '../../shared/desktop-api';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
@@ -34,14 +33,13 @@ const choices = [
   { value: 'shell', label: 'Open Shell' },
   { value: 'files', label: 'Browse files' },
   { value: 'browser', label: 'Open Browser' },
-  { value: 'browser-for-pi', label: 'Open Browser for Pi' },
 ] as const;
 
 type StartModule = typeof choices[number]['value'];
 type GeneralModule = StartModule | 'pi-response' | 'image-preview' | 'canvas-preview' | McpAppsModule | PiHistoryModule | TerminalLink;
 type GeneralLayout = PreviewLayout<GeneralModule> & { browserUrls: Record<string, string> };
-const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | TerminalLink>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas', browser: 'Browser', 'browser-for-pi': 'Browser' };
-const isStartModule = (value: unknown): value is StartModule => value !== 'browser-for-pi' && choices.some((choice) => choice.value === value);
+const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | TerminalLink>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas', browser: 'Browser' };
+const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
 const piModules = (tree: ZoneTree<GeneralModule>): ZoneModule<GeneralModule>[] => tree.kind === 'split'
   ? [...piModules(tree.first), ...piModules(tree.second)] : tree.modules.filter(({ value }) => value === 'pi');
 
@@ -59,7 +57,7 @@ function restoreLayout(key: string, startWithPi: boolean): GeneralLayout {
     if (raw && raw.length <= 256 * 1024) {
       const { tree: saved, maximizedZone, filePreviews, browserUrls } = JSON.parse(raw);
       const tree = decodeZoneTree<GeneralModule>(saved, isTerminalKey, (value): value is GeneralModule => isStartModule(value) || isPreviewModule(value) || isPiHistoryModule(value), 'inbox', decodePiHistoryState);
-      if (tree) return { tree, browserUrls: readBrowserUrls(tree, browserUrls), filePreviews: readFilePreviews(tree, filePreviews),
+      if (tree) return { ...restoreBrowserLayout(tree, browserUrls), filePreviews: readFilePreviews(tree, filePreviews),
         maximizedZone: findZone(tree, ({ id }) => id === maximizedZone)?.id };
     }
   } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
@@ -114,8 +112,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
   function add(zoneId: string, value: GeneralModule) {
     const id = crypto.randomUUID();
     if (value === 'pi' || value === 'shell') setFocusModule(id);
-    setTree((tree) => addModule(tree, zoneId, { id: value === 'browser' ? manualBrowserId(id) : id,
-      value: value === 'browser-for-pi' ? 'browser' : value }));
+    setTree((tree) => addModule(tree, zoneId, { id, value }));
   }
 
   function focusSource(moduleId: string) {
@@ -161,11 +158,10 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
             return next;
           })}
           onNavigate={(url) => setLayout(current => {
-            if (isManualBrowserId(moduleId) || current.browserUrls[moduleId] === url
+            if (current.browserUrls[moduleId] === url
               || !findZone(current.tree, zone => zone.modules.some(entry => entry.id === moduleId))) return current;
             return { ...current, browserUrls: { ...current.browserUrls, [moduleId]: url } };
           })} />;
-        if (module === 'browser-for-pi') return null;
         if (module === 'pi-response') return response ? <div key={response.href} className="min-h-0 flex-1 overflow-auto">
           <MarkdownPreview label="Pi response" text={response.markdown} copyMarkdown toolbarEnd={previews.menu(moduleId, module)} />
         </div> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;

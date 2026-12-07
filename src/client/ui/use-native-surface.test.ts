@@ -12,10 +12,13 @@ function fixture() {
   let reads = 0;
   let observed: (() => void) | undefined;
   let dialog = false;
+  let popover = false;
+  const modal = { hasAttribute: () => false } as unknown as Element;
+  const picker = { hasAttribute: (name: string) => name === 'data-radix-popper-content-wrapper' } as unknown as Element;
   const document = Object.assign(new EventTarget(), {
     hidden: false,
-    querySelector: () => dialog ? {} : null,
-    querySelectorAll: () => [],
+    querySelectorAll: (selector: string) => selector === '[data-native-surface-overlay]' ? []
+      : [...(dialog ? [modal] : []), ...(popover ? [picker] : [])],
     defaultView: {
       innerWidth: 800, innerHeight: 600, devicePixelRatio: 1,
       performance: { now: () => now },
@@ -32,12 +35,14 @@ function fixture() {
   let current: ReturnType<typeof watchNativeSurface> | undefined;
   const drag = trackNativeSurfaceDrag(document as unknown as Document, () => current?.update());
   const sent: (typeof rect | null)[] = [];
+  const covers: (Element | undefined)[] = [];
   const failures: boolean[] = [];
   let retryKey = 0;
   function watch(revision?: string, reply: (bounds: typeof rect | null) => Promise<boolean | void> | void = async () => true) {
     stop();
-    current = watchNativeSurface(element as unknown as HTMLElement, drag.active, bounds => {
+    current = watchNativeSurface(element as unknown as HTMLElement, drag.active, (bounds, cover) => {
       sent.push(bounds);
+      covers.push(cover);
       return reply(bounds);
     }, revision ? { retryKey: () => retryKey, failed: value => failures.push(value) } : undefined);
   }
@@ -47,8 +52,9 @@ function fixture() {
     for (const [id, callback] of [...frames]) if (frames.delete(id)) callback();
     await flushReplies();
   }
-  return { document, watch, stop, frame, reads: () => reads, sent, failures, retry: () => retryKey++,
-    observe: () => observed?.(), dialog: (open: boolean) => { dialog = open; }, dispose: () => { stop(); drag.dispose(); } };
+  return { document, watch, stop, frame, reads: () => reads, sent, covers, picker, failures, retry: () => retryKey++,
+    observe: () => observed?.(), dialog: (open: boolean) => { dialog = open; }, popover: (open: boolean) => { popover = open; },
+    dispose: () => { stop(); drag.dispose(); } };
 }
 
 test('drag suppression survives a revision and visibility effect replacement until drop or cancel', async t => {
@@ -144,6 +150,30 @@ test('a hidden or covered card never retries positively and old responses cannot
   await f.frame(10_000);
   assert.equal(f.sent.length, hidden);
   assert.deepEqual(f.failures, []);
+});
+
+test('an overlay-only cover is distinguished from a drag, another overlay, or a tab hide', async t => {
+  const f = fixture();
+  t.after(f.dispose);
+  f.watch('source');
+  await f.frame();
+  f.popover(true);
+  await f.frame();
+  assert.equal(f.covers.at(-1), f.picker);
+  f.document.dispatchEvent(new Event('dragstart'));
+  assert.equal(f.covers.at(-1), undefined);
+  f.document.dispatchEvent(new Event('dragend'));
+  await f.frame();
+  assert.equal(f.covers.at(-1), f.picker);
+  f.dialog(true);
+  await f.frame();
+  assert.equal(f.covers.at(-1), undefined);
+  f.dialog(false);
+  await f.frame();
+  assert.equal(f.covers.at(-1), f.picker);
+  f.stop();
+  assert.deepEqual(f.sent, [rect, null, null, null, null, null, null]);
+  assert.equal(f.covers.at(-1), undefined);
 });
 
 test('ordinary native surfaces continue to send only changed bounds', async t => {

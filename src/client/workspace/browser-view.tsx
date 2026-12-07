@@ -3,7 +3,7 @@ import { Input } from '@/ui/shadcn/input';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { ArrowLeft, ArrowRight, ChevronDown, ExternalLink, RotateCw, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { browserPopupBarHeight, isManualBrowserId, type BrowserCommand, type BrowserLinkIntent, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../../shared/browser';
+import { browserPopupBarHeight, type BrowserCommand, type BrowserLinkIntent, type BrowserPopupCommand, type BrowserScope, type BrowserState } from '../../shared/browser';
 import { ModuleReference } from '../layout/module-reference';
 import { useNativeSurface } from '../ui/use-native-surface';
 import { browserAddressBar, browserAddressControls, createBrowserAddressNavigation, initialBrowserAddress } from './browser-address-bar';
@@ -16,11 +16,10 @@ export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
 
 const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
 const openExternallyLabel = 'Open in default browser';
-const manualCard = 'This card stays out of Pi’s reach. Choose Open Browser for Pi to open a separate card.';
 const shareDescription = 'Share this card without stopping access to other cards. Use Stop sharing on this card to revoke access.';
 
-function BrowserSharePicker({ terminals, disabled, onShare, initiallyOpen = false }: {
-  terminals: readonly BrowserPiChoice[]; disabled: boolean; onShare(attachment: string): void; initiallyOpen?: boolean;
+function BrowserSharePicker({ terminals, disabled, onShare, overlayKey, initiallyOpen = false }: {
+  terminals: readonly BrowserPiChoice[]; disabled: boolean; onShare(attachment: string): void; overlayKey: string; initiallyOpen?: boolean;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
   return <Popover open={open} onOpenChange={setOpen}>
@@ -29,10 +28,10 @@ function BrowserSharePicker({ terminals, disabled, onShare, initiallyOpen = fals
         Share with Pi <ChevronDown className="size-3" aria-hidden="true" />
       </Button>
     </PopoverTrigger>
-    <PopoverContent unstyled aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
+    <PopoverContent unstyled data-browser-share-picker={overlayKey} aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
       className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
       {terminals.map(({ moduleId, attachment, label }) => <ModuleReference key={moduleId} moduleId={moduleId}>
-        {(events) => <button {...events} type="button" className="zone-module-option break-words" onClick={event => {
+        {(events) => <button {...events} type="button" disabled={disabled} className="zone-module-option break-words" onClick={event => {
           if (!event.isTrusted) return;
           onShare(attachment);
           setOpen(false);
@@ -47,12 +46,9 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   onNavigate(url: string): void; onTabInfo(info?: BrowserTabInfo): void;
 }) {
   const scope: BrowserScope = useMemo(() => taskId !== undefined ? { root, taskId, id } : { root, workspaceTabId: workspaceTabId!, id }, [root, taskId, workspaceTabId, id]);
-  const manualId = isManualBrowserId(id);
-  const restoredUrl = manualId ? undefined : initialUrl;
   const [state, setState] = useState<BrowserState>();
-  const [addressBar, dispatchAddress] = useReducer(browserAddressBar, restoredUrl, initialBrowserAddress);
+  const [addressBar, dispatchAddress] = useReducer(browserAddressBar, initialUrl, initialBrowserAddress);
   const addressRevision = useRef(0);
-  const addressGeneration = useRef(0);
   const [draft, setDraft] = useState<{ text: string; revision: number }>();
   const { address, externalPage: addressPage } = browserAddressControls(addressBar, draft?.text, state);
   const [addressFocused, setAddressFocused] = useState(false);
@@ -63,15 +59,14 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   const history = useBrowserHistory(root, historyAvailable && visible && (addressFocused || historyOpen));
   const suggestions = browserSuggestions(history.entries, address);
   const suggestionsOpen = visible && addressFocused && suggesting && !historyOpen && suggestions.length > 0;
-  const popup = state?.privatePopup;
+  const popup = state?.popup;
   const popupOpen = popup?.kind === 'open' ? popup : undefined;
   const popupPage = popupOpen?.page;
   const popupAvailable = typeof window.workspace.browserPopupCommand === 'function';
   const [mountedScope, setMountedScope] = useState<BrowserScope>();
   const ready = mountedScope === scope;
   const popupRecovery = popup?.kind === 'idle' ? popup.notice : undefined;
-  const manual = manualId || Boolean(state?.manualOnly || popup);
-  const layoutToken = state?.privateLayout?.token;
+  const layoutToken = state?.popupLayout?.token;
   const externalAvailable = typeof window.workspace.openBrowserExternally === 'function';
   const popupChrome = useRef<HTMLDivElement>(null);
   const lastLayoutSequence = useRef(0);
@@ -82,13 +77,15 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   const externalPage = visible && !suggestionsOpen && !historyOpen && !popupOpen ? addressPage : undefined;
   const activeOption = suggestionsOpen ? suggestions.findIndex(entry => entry.origin === activeOrigin) : -1;
   const listId = useId();
+  const sharePickerKey = useId();
   const optionId = (index: number) => `${listId}-${index}`;
-  const pendingUrl = useRef(restoredUrl);
+  const pendingUrl = useRef(initialUrl);
   const reportNavigation = useEffectEvent(onNavigate);
   const reportTabInfo = useEffectEvent(onTabInfo);
   const [error, setError] = useState<string>();
   const [sharing, setSharing] = useState(false);
-  const canShare = Boolean(!manual && state?.url && !state.loading && piTerminals.length && !sharing);
+  const sharePage = state?.sharePage;
+  const canShare = Boolean(visible && sharePage && !state?.popupBlocksSharing && piTerminals.length && !sharing);
   const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
   const linkChoice = state?.linkChoice;
   const linkChoices = visible && linkChoice ? piTerminals.filter(({ attachment }) => linkChoice.attachments.includes(attachment)) : [];
@@ -114,17 +111,10 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
       }
       if (next.url !== lastUrl) {
         lastUrl = next.url;
-        if (next.url && !manualId && !next.manualOnly && !next.privatePopup) reportNavigation(next.url);
+        // The popup has its own display-only address; persist only the source.
+        if (next.url) reportNavigation(next.url);
       }
-      if (next.addressReset) {
-        addressGeneration.current++;
-        addressRevision.current = next.addressRevision;
-        pendingUrl.current = undefined;
-        dispatchAddress({ kind: 'reset' });
-        setDraft(undefined);
-        setError(undefined);
-        closeSuggestions();
-      } else if (next.addressRevision !== addressRevision.current) {
+      if (next.addressRevision !== addressRevision.current) {
         addressRevision.current = next.addressRevision;
         dispatchAddress({ kind: 'commit', url: next.url });
         if (document.activeElement !== addressField.current) discardStaleDraft();
@@ -148,15 +138,17 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
       reportTabInfo();
       void window.workspace.browserCommand(scope, { action: 'unmount' }).catch(() => {});
     };
-  }, [scope, manualId, popupAvailable]);
+  }, [scope, popupAvailable]);
   useLayoutEffect(() => {
     renderedLayout.current = layoutToken;
     return () => { renderedLayout.current = undefined; };
   }, [scope, layoutToken]);
-  const surface = useNativeSurface(visible && ready, (bounds) => {
+  const surface = useNativeSurface(visible && ready, (bounds, coveringPopover) => {
     if (renderedLayout.current !== layoutToken) return; // Cleanup of a retired layout effect.
+    const picker = coveringPopover?.querySelector('[data-browser-share-picker]');
+    const sharePicker = !bounds && picker?.getAttribute('data-browser-share-picker') === sharePickerKey ? { sharePicker: true as const } : {};
     if (!layoutToken || !popupAvailable) {
-      if (!layoutToken) void window.workspace.browserCommand(scope, { action: 'place', bounds }).catch(() => {});
+      if (!layoutToken) void window.workspace.browserCommand(scope, { action: 'place', bounds, ...sharePicker }).catch(() => {});
       return;
     }
     const rect = popupChrome.current?.getBoundingClientRect();
@@ -166,7 +158,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
     const sequence = Math.max(lastLayoutSequence.current + 1, Math.floor(performance.now() * 1000));
     lastLayoutSequence.current = sequence;
     return window.workspace.browserPopupCommand?.(scope, {
-      action: 'present', token: layoutToken, sequence, bounds, chrome,
+      action: 'present', token: layoutToken, sequence, bounds, chrome, ...sharePicker,
       viewport: { width: window.innerWidth, height: window.innerHeight },
     });
   }, layoutToken, () => retryPlacement.current, failed => {
@@ -201,11 +193,10 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   }, [scope, visible, ready, id, takeLink]);
 
   const run = useCallback(async (command: BrowserCommand, isCurrent?: () => boolean) => {
-    const generation = addressGeneration.current;
     setError(undefined);
     try { await window.workspace.browserCommand(scope, command); return true; }
     catch (error) {
-      if (generation === addressGeneration.current && (!isCurrent || isCurrent())) setError(displayError(error));
+      if (!isCurrent || isCurrent()) setError(displayError(error));
       return false;
     }
   }, [scope]);
@@ -240,9 +231,10 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
     void addressNavigation.navigate(url);
   }
 
-  function share(attachment: string, token?: string) {
+  function share(attachment: string, token: string, fromLink = false) {
+    if (!canShare) return;
     setSharing(true);
-    void run(token ? { action: 'choose-link-pi', attachment, token } : { action: 'share', attachment }).finally(() => setSharing(false));
+    void run({ action: fromLink ? 'choose-link-pi' : 'share', attachment, token }).finally(() => setSharing(false));
   }
 
   const message = error ?? state?.error;
@@ -332,25 +324,24 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
         onClick={event => { if (event.isTrusted && externalPage) void openExternally(externalPage); }}>
         <ExternalLink aria-hidden="true" />
       </Button>}
-      {manual ? (!layoutToken && <span title={manualCard} className="px-1 text-xs text-muted-foreground">Not shareable with Pi</span>) : state?.sharedAttachment
+      {popupOpen ? null : state?.sharedAttachment
         ? <ModuleReference moduleId={sharingWith?.moduleId}>
           {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}
-            onClick={() => void run({ action: 'stop' })}>Stop sharing</Button>}
+            onClick={event => { if (event.isTrusted) void run({ action: 'stop' }); }}>Stop sharing</Button>}
         </ModuleReference>
-        : linkChoice && linkChoices.length ? <BrowserSharePicker key={linkChoice.token} terminals={linkChoices} initiallyOpen disabled={!canShare}
-          onShare={attachment => share(attachment, linkChoice.token)} />
-        : piTerminals.length > 1 ? <BrowserSharePicker terminals={piTerminals} disabled={!canShare} onShare={share} />
-        : <Button type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
-          title={shareDescription} aria-description={shareDescription} onClick={() => { if (piTerminals[0]) share(piTerminals[0].attachment); }}>Share with Pi</Button>}
+        : linkChoice && linkChoices.length ? <BrowserSharePicker key={linkChoice.token} overlayKey={sharePickerKey}
+          terminals={linkChoices} initiallyOpen disabled={!canShare} onShare={attachment => share(attachment, linkChoice.token, true)} />
+        : piTerminals.length > 1 ? <BrowserSharePicker key={sharePage} overlayKey={sharePickerKey} terminals={piTerminals} disabled={!canShare}
+          onShare={attachment => { if (sharePage) share(attachment, sharePage); }} />
+        : <Button key={sharePage} type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
+          title={shareDescription} aria-description={shareDescription} onClick={event => { if (event.isTrusted && sharePage && piTerminals[0]) share(piTerminals[0].attachment, sharePage); }}>Share with Pi</Button>}
     </form>
-    {!manual && state?.popupBlocked && <p role="status" className="border-b border-border px-2 py-1 text-xs text-muted-foreground">
-      This card blocks popups. Choose <strong>Open Browser</strong> to open a new card that supports them.
-    </p>}
     {popupAvailable && layoutToken && !popupOpen && <div className="grid shrink-0 border-b border-border px-2 py-1 text-xs">
       {/* Keep the retry reachable without moving a native source whose placement reply was lost. */}
-      <span role={popupRecovery ? 'status' : undefined} title={popupRecovery ? undefined : manualCard}
+      <span role={popupRecovery ? 'status' : undefined}
         className={`col-start-1 row-start-1 self-center text-muted-foreground${needsPlacementRetry ? ' invisible' : ''}`}>
-        {popupRecovery ?? 'Not shareable with Pi'}
+        {popupRecovery ?? (state?.popupBlocksSharing ? 'Sharing is unavailable until the source page returns.'
+          : state?.sharedAttachment ? 'Stop sharing to open a popup.' : null)}
       </span>
       <div className={`col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1${needsPlacementRetry ? '' : ' invisible'}`}>
         <Button type="button" size="status" variant="compact-outline" onClick={event => {

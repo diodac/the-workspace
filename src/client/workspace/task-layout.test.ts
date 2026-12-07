@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
-import { manualBrowserId } from '../../shared/browser';
+import { isLegacyManualBrowserId } from '../../shared/browser';
 import { addModule, createZone, findZone, setModuleState, splitZone } from '../layout/zone-tree';
-import { canvasDocument, restoreTaskLayout, saveTaskLayout, type TaskLayout, type TaskModule } from './task-layout';
+import { canvasDocument, restoreTaskLayout, saveTaskLayout, type TaskModule } from './task-layout';
 
 function useMemoryStorage(t: TestContext) {
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -19,26 +19,31 @@ function useMemoryStorage(t: TestContext) {
   return disk;
 }
 
-test('manual tab placement survives restart but its URL does not; a legacy Browser URL still restores', t => {
+test('legacy manual tabs keep their placement but start blank and become normal Browser tabs', t => {
   const disk = useMemoryStorage(t);
-  const manual = manualBrowserId(randomUUID());
-  const legacy = randomUUID();
-  const tree = createZone(randomUUID(), { id: legacy, value: 'browser' } as const);
-  tree.modules.push({ id: manual, value: 'browser' });
+  const manual = '41d63bda-66b1-8c76-b97d-ddafeeec35f5';
+  const ordinary = randomUUID();
+  const tree = createZone(randomUUID(), { id: ordinary, value: 'browser' } as const);
+  tree.modules.push({ id: manual, value: 'browser', title: 'Saved tab' });
   tree.activeId = manual;
   const oldUrl = 'https://legacy.example/restore?old=1';
   const privateUrl = 'https://manual.example/path?secret=1#private';
-  const layout: TaskLayout = { tree, seenSubagents: [], browserUrls: { [legacy]: oldUrl, [manual]: privateUrl }, filePreviews: {} };
-  saveTaskLayout('layout', layout);
-  const saved = disk.get('layout')!;
-  assert.ok(!saved.includes('manual.example'));
-  assert.deepEqual(JSON.parse(saved).browserUrls, { [legacy]: oldUrl });
-
   // Even a stale or externally modified stored address must not be used.
-  disk.set('layout', JSON.stringify({ ...JSON.parse(saved), browserUrls: layout.browserUrls }));
+  disk.set('layout', JSON.stringify({ tree, browserUrls: { [ordinary]: oldUrl, [manual]: privateUrl } }));
   const restored = restoreTaskLayout('layout', true);
-  assert.deepEqual(restored.tree, tree);
-  assert.deepEqual(restored.browserUrls, { [legacy]: oldUrl });
+  assert.equal(restored.tree.kind, 'zone');
+  const id = restored.tree.activeId!;
+  assert.notEqual(id, manual);
+  assert.equal(isLegacyManualBrowserId(id), false);
+  assert.deepEqual(restored.tree, { ...tree, activeId: id, modules: [tree.modules[0], { ...tree.modules[1], id }] });
+  assert.deepEqual(restored.browserUrls, { [ordinary]: oldUrl });
+  saveTaskLayout('layout', restored);
+  assert.ok(!disk.get('layout')!.includes('manual.example'));
+
+  const destination = 'https://normal.example/now-saved';
+  restored.browserUrls[id] = destination;
+  saveTaskLayout('layout', restored);
+  assert.deepEqual(restoreTaskLayout('layout', true), restored);
 });
 
 test('two side-by-side Canvas modules restore independently and reject invalid stored filenames', t => {

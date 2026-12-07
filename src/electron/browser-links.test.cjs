@@ -64,7 +64,7 @@ test('modified Markdown and xterm links create scoped Browser cards in the hidde
       if (command.action === 'follow-link') {
         calls.follows.push({ scope, command });
         win.webContents.send('browser:changed', { id: scope.id, url: command.url, addressRevision: 1, title: 'Fixture page', loading: false,
-          canGoBack: false, canGoForward: false, linkChoice: command.attachments.length > 1 ? { token: ids.token, attachments: command.attachments } : undefined });
+          canGoBack: false, canGoForward: false, sharePage: ids.token, linkChoice: command.attachments.length > 1 ? { token: ids.token, attachments: command.attachments } : undefined });
       }
       if (command.action === 'choose-link-pi') calls.choices.push({ scope, command });
     });

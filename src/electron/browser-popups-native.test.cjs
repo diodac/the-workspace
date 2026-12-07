@@ -65,7 +65,7 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
           if (e.origin === location.origin && e.source === window.childProxy) window.received = e.data;
         });
       </script>`
-      : req.url === '/regular' ? '<!doctype html><title>Regular fixture</title><a id="legacy-open" target="_blank" href="/denied-secret?token=never-show">Open link</a>' : `<!doctype html><title>Popup child</title>
+      : req.url === '/regular' ? '<!doctype html><title>Regular fixture</title><a id="legacy-open" target="_blank" href="/legacy-child">Open link</a>' : `<!doctype html><title>Popup child</title>
         <script>addEventListener('message', e => {
           if (e.origin === location.origin && e.source === opener) opener.postMessage('echo:' + e.data, e.origin);
         });
@@ -122,12 +122,13 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     const taskButton = app.getByRole('button', { name: /^Popup fixture/ });
     await taskButton.waitFor();
     const layoutKey = `workspace-task-layout:v1:${JSON.stringify([root, task.id, false])}`;
-    const legacyId = randomUUID();
-    await app.evaluate(({ layoutKey, id, first }) => {
+    const legacyId = '41d63bda-66b1-8c76-b97d-ddafeeec35f5';
+    await app.evaluate(({ layoutKey, id, first, oldUrl }) => {
       localStorage.setItem(layoutKey, JSON.stringify({
         tree: { kind: 'zone', id, modules: [{ id: first, value: 'browser' }], activeId: first },
+        browserUrls: { [first]: oldUrl },
       }));
-    }, { layoutKey, id: randomUUID(), first: legacyId });
+    }, { layoutKey, id: randomUUID(), first: legacyId, oldUrl: `${origin}/must-not-restore` });
     await taskButton.click();
     const address = app.getByRole('combobox', { name: 'Browser address' });
     const close = app.getByRole('button', { name: 'Close popup', exact: true });
@@ -144,8 +145,8 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     async function clickGuest(url, selector) {
       const { bounds } = await waitFor(async () => {
         const view = await nativeView(url);
-        return view?.visible && view;
-      }, 'Source should be visible before the user can click it');
+        return view?.visible && await presentationGate('source-ready', url) && view;
+      }, 'Source should be settled as well as visible before the user can click it');
       const [x, y] = await guestScript(url, `(() => {
         const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
         return [r.x + r.width / 2, r.y + r.height / 2];
@@ -197,12 +198,13 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
       if (operation === 'hold') { gate.hold = 'all'; gate.held = undefined; }
       else if (operation === 'hold-popup') { gate.hold = 'popup'; gate.held = undefined; }
       else if (operation === 'held') return Boolean(gate.held);
+      else if (operation === 'source-ready') return [...gate.published.values()].some(state => state.url === url && state.externalPage && state.sharePage);
       else if (operation === 'held-committed') {
         const held = gate.held;
         if (!held?.command.chrome) return false;
         const state = gate.published.get(held.scope.id);
-        return state?.privateLayout?.token === held.command.token && state.privatePopup?.kind === 'open'
-          && state.privatePopup.page?.url === url;
+        return state?.popupLayout?.token === held.command.token && state.popup?.kind === 'open'
+          && state.popup.page?.url === url;
       }
       else if (operation === 'reject-source-once') { gate.hold = false; gate.rejectSource = true; gate.refusedSource = undefined; }
       else if (operation === 'source-retry') return [gate.refusedSource, gate.lastSource];
@@ -251,31 +253,34 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
       return url;
     }
     await presentationGate('install');
+    assert.equal(await address.inputValue(), '', 'The legacy manual card starts blank');
+    const migratedId = await app.evaluate(key => JSON.parse(localStorage.getItem(key)).tree.activeId, layoutKey);
+    assert.notEqual(migratedId, legacyId);
     await navigate('/regular');
     const regular = app.getByRole('tab', { name: 'Regular fixture', exact: true });
     await regular.waitFor();
     const regularUrl = `${origin}/regular`;
     const browserHistory = () => app.evaluate(root => window.workspace.browserHistory(root), root);
-    const originalHistory = await waitFor(async () => {
-      const entries = await browserHistory();
-      return entries.length && entries;
-    }, 'The old card still records an address entered by the user');
-    assert.equal(typeof (await nativeView(regularUrl)).storagePath, 'string', 'Legacy Browser keeps its existing persistent partition');
-    const blockedHint = app.getByRole('status').filter({ hasText: 'This card blocks popups. Choose Open Browser' });
-    assert.equal(await blockedHint.count(), 0);
+    const firstVisit = await waitFor(async () => (await browserHistory())[0], 'The migrated card records typed addresses');
+    const storagePath = (await nativeView(regularUrl)).storagePath;
+    assert.equal(typeof storagePath, 'string', 'The migrated tab uses the persistent workspace profile');
+    assert.equal(await app.getByRole('button', { name: 'Share with Pi', exact: true }).count(), 1, 'The migrated tab has the normal sharing control');
     await clickGuest(regularUrl, '#legacy-open');
-    await blockedHint.waitFor();
-    assert.equal(await blockedHint.innerText(), 'This card blocks popups. Choose Open Browser to open a new card that supports them.');
-    assert.equal(await popupAddress.count(), 0);
-    assert.equal(await app.getByRole('button', { name: 'Share with Pi', exact: true }).count(), 1, 'The old card retains the Pi sharing control');
-    assert.equal(await guestScript(regularUrl, 'window.open("/denied") === null', true), true);
+    await waitFor(async () => (await popupAddress.count()) && (await popupAddress.inputValue()) === `${origin}/legacy-child`, 'Legacy tab can open a popup');
+    await close.click();
+    await close.waitFor({ state: 'hidden' });
     await app.getByRole('button', { name: 'Add module', exact: true }).click();
-    await app.getByRole('button', { name: 'Open Browser', exact: true }).click();
-    await app.getByText('Not shareable with Pi', { exact: true }).waitFor();
+    const picker = app.getByRole('dialog', { name: 'Add module' });
+    assert.deepEqual(await picker.getByRole('button', { name: /Open Browser/ }).allTextContents(), ['Open Browser']);
+    await picker.getByRole('button', { name: 'Open Browser', exact: true }).click();
     await navigate('/source');
-    assert.equal((await waitFor(() => requests.find(request => request.path === '/source'), 'Isolated source must load')).cookie, undefined);
+    assert.equal((await waitFor(() => requests.find(request => request.path === '/source'), 'New source must load')).cookie, 'ordinary=1');
     await waitFor(async () => (await nativeView(source))?.visible, 'Initial source placement');
-    assert.equal((await nativeView(source)).storagePath, null, 'The manual profile is in-memory');
+    assert.equal((await nativeView(source)).storagePath, storagePath, 'Normal cards use the same persistent profile');
+    const sourceHistory = await waitFor(async () => {
+      const entries = await browserHistory();
+      return entries[0]?.visitedAt > firstVisit.visitedAt && entries;
+    }, 'The new card records typed addresses');
     assert.equal(await guestScript(source, 'new Promise(resolve => setTimeout(() => resolve(window.open("/denied-timer") === null), 0))'), true);
     assert.equal(await guestScript(source, 'document.querySelector("#open").click(); window.childProxy === null', true), true);
     assert.equal(await popupAddress.count(), 0);
@@ -287,10 +292,12 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     await guestScript(source, 'childProxy.postMessage("working", location.origin); true');
     await waitFor(() => guestScript(source, 'window.received === "echo:working"'), 'WindowProxy postMessage must round-trip with the expected event.source');
     const firstView = await nativeView(child);
-    assert.equal(firstView.storagePath, null);
+    assert.equal(firstView.storagePath, storagePath);
+    assert.equal(await app.getByRole('button', { name: 'Share with Pi', exact: true }).count(), 0, 'Popup chrome cannot share the hidden source');
     const savedDuringPopup = await app.evaluate(key => JSON.parse(localStorage.getItem(key)), layoutKey);
-    assert.deepEqual(savedDuringPopup.browserUrls, { [legacyId]: regularUrl }, 'Neither manual URL belongs in the persisted layout');
-    assert.deepEqual(await browserHistory(), originalHistory, 'Opening the manual source and popup does not update history');
+    assert.deepEqual(savedDuringPopup.browserUrls, { [migratedId]: regularUrl, [savedDuringPopup.tree.activeId]: source },
+      'Only source addresses belong in the persisted layout');
+    assert.deepEqual(await browserHistory(), sourceHistory, 'Opening a popup does not update history');
     const rect = firstView.bounds;
     await clickAt(appWindow, rect.x + 25, rect.y + 25);
     await waitFor(() => guestScript(child, 'window.guestHits === 1'), 'Native content should receive the OS click below chrome');
@@ -360,9 +367,10 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     assert.deepEqual(await surface.boundingBox(), recoveryGeometry);
     assert.deepEqual(await nativeView(source), appliedSource);
     await open('/posted', '#submit');
-    assert.deepEqual(requests.filter(({ path }) => path === '/post' || path === '/posted'), [
-      { path: '/post', method: 'POST', body: 'fixture=post+value', cookie: 'popup=1' },
-      { path: '/posted', method: 'POST', body: 'fixture=post+value', cookie: 'popup=1' },
+    assert.deepEqual(requests.filter(({ path }) => path === '/post' || path === '/posted')
+      .map(({ cookie, ...request }) => ({ ...request, cookies: cookie?.split('; ').sort() })), [
+      { path: '/post', method: 'POST', body: 'fixture=post+value', cookies: ['ordinary=1', 'popup=1'] },
+      { path: '/posted', method: 'POST', body: 'fixture=post+value', cookies: ['ordinary=1', 'popup=1'] },
     ]);
     const postView = await nativeView(`${origin}/posted`);
     await regular.click();
@@ -371,7 +379,7 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     await waitFor(() => appWindow.evaluate((win, source) => win.contentView.children.some(view => view.webContents?.getURL() === source && !view.getVisible())
       && !win.contentView.children.some(view => view.webContents?.getURL().endsWith('/posted')), source), 'Hiding the source must remove the child');
     assert.equal(requests.some(({ path }) => path.startsWith('/denied') || path === '/nested'), false);
-    assert.deepEqual(await guestScript(`${origin}/regular`, 'document.cookie'), 'ordinary=1');
+    assert.deepEqual(await guestScript(regularUrl, 'document.cookie.split("; ").sort()'), ['ordinary=1', 'popup=1']);
     await app.getByRole('tab', { name: 'Popup Source', exact: true }).click();
     await presentationGate('hold-popup');
     await clickGuest(source, '#open');
@@ -405,8 +413,8 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     await Promise.all([gone(clearSourceId), gone(clearChildId)]);
     assert.equal(await nativeView(`${origin}/child`), undefined);
     await waitFor(() => appWindow.evaluate(win => win.contentView.children.filter(view => view.webContents?.getURL() === '').length >= 2), 'Replacement cards must exist');
-    await waitFor(async () => (await address.inputValue()) === '', 'Clear browsing data clears the manual address instead of offering a stale load');
-    assert.equal(requests.filter(({ path }) => path === '/source').length, 1, 'Clear does not re-open the old manual address');
+    assert.equal(await address.inputValue(), source, 'Clear browsing data keeps the source address without reloading it');
+    assert.equal(requests.filter(({ path }) => path === '/source').length, 1, 'Clear does not re-open the source address');
     assert.deepEqual(await browserHistory(), []);
     await presentationGate('replay');
     assert.equal(await nativeView(`${origin}/child`), undefined);
@@ -420,13 +428,11 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     const restarted = await desktop.firstWindow();
     restarted.setDefaultTimeout(7000);
     const restartedAddress = restarted.getByRole('combobox', { name: 'Browser address' });
-    await restarted.getByText('Not shareable with Pi', { exact: true }).waitFor();
-    assert.equal(await restartedAddress.inputValue(), '');
-    assert.equal(requests.filter(({ path }) => path === '/source').length, 2, 'The manual destination does not restore');
-    await restartedAddress.fill(source);
-    await restartedAddress.press('Enter');
-    const afterRestart = await waitFor(() => requests.filter(request => request.path === '/source').at(2), 'User can reopen the site after restart');
-    assert.equal(afterRestart.cookie, undefined, 'Even cookies with Max-Age from the manual profile do not survive restart');
+    await restarted.getByRole('tab', { name: 'Popup Source', exact: true }).waitFor();
+    assert.equal(await restartedAddress.inputValue(), source);
+    const afterRestart = await waitFor(() => requests.filter(request => request.path === '/source').at(2), 'Normal source address restores');
+    assert.equal(afterRestart.cookie, 'popup=1', 'Normal workspace sign-in data survives restart');
+    assert.equal(requests.some(({ path }) => path === '/must-not-restore'), false, 'The former private address never loads');
     await restarted.getByRole('tab', { name: /^(Browser|Regular fixture)$/ }).first().click();
     await restarted.getByRole('tab', { name: 'Regular fixture', exact: true }).waitFor();
     assert.equal(await restartedAddress.inputValue(), regularUrl);

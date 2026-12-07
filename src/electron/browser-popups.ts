@@ -4,15 +4,16 @@ import { browserUrl, type BrowserPopupControl, type BrowserPopupState } from '..
 
 // IPC scheduling headroom, not a user-facing permission. Electron 45.4.1
 // cannot attest that a request was caused by this input; the first request can
-// win the slot. The separate, never-shareable profile is the Pi boundary.
+// win the slot. Admission never runs alongside a Pi grant or action.
 export const browserPopupInputMs = 750;
 const initialLoadMs = 30_000;
 export const browserPopupPresentationMs = 4_000;
 const presentationFailure = 'The popup was closed because the Browser could not display it. Check the source page and try again.';
+const adoptionFailure = 'The popup could not be verified. Close and reopen this Browser card to try again.';
 const deny = { action: 'deny' } as const;
-const notAvailable = 'The private popup is no longer available. Check the source page and try again.';
+const notAvailable = 'The popup is no longer available. Check the source page and try again.';
 
-export const privateBrowserPreferences = {
+export const browserSurfacePreferences = {
   sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInWorker: false,
   nodeIntegrationInSubFrames: false, webviewTag: false, enableWebSQL: false, webSecurity: true,
   allowRunningInsecureContent: false, javascript: true, zoomFactor: 1, devTools: false,
@@ -20,7 +21,7 @@ export const privateBrowserPreferences = {
   disableHtmlFullscreenWindowResize: true, focusOnNavigation: false,
 } satisfies WebPreferences;
 
-export function lockPrivateBrowserSurface(contents: WebContents) {
+export function lockBrowserSurface(contents: WebContents) {
   // window.moveTo/resizeTo are not allowed to resize the app window or its views.
   contents.on('content-bounds-updated', event => event.preventDefault());
   // Electron's default Bluetooth chooser can select a device without a host UI.
@@ -47,6 +48,7 @@ function committedPage(contents: WebContents) {
 
 type Child = {
   token: string;
+  adoptionTimer?: ReturnType<typeof setTimeout>;
   loadTimer?: ReturnType<typeof setTimeout>;
   presentation?: { until: number; timer: ReturnType<typeof setTimeout> };
   contents?: WebContents;
@@ -66,6 +68,10 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   let bounds: Rectangle | undefined;
   let notice: string | undefined;
   const closing = new Set<Promise<void>>();
+  // Electron has accepted the request but may not yet have handed us its
+  // native child. Closing/timeout retires the presentation, not this fence.
+  let creating: Child | undefined;
+  const blocksSharing = () => Boolean(child || creating || closing.size);
 
   function clearInput() {
     input = undefined;
@@ -73,7 +79,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   }
 
   function canRoute() {
-    return bounds && !child && !closing.size && eligible();
+    return bounds && !blocksSharing() && eligible();
   }
 
   function rememberInput() {
@@ -103,6 +109,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     }
   });
   source.on('blur', clearInput);
+  source.once('destroyed', () => clearTimeout(creating?.adoptionTimer));
 
   function retire(contents: WebContents) {
     if (contents.isDestroyed()) return;
@@ -129,6 +136,17 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     changed();
   }
 
+  function failAdoption(target: Child) {
+    if (creating !== target) return;
+    clearTimeout(target.adoptionTimer);
+    // Do not release `creating`: a native child could still arrive later.
+    if (child === target) finish(target, adoptionFailure);
+    else {
+      notice = adoptionFailure;
+      changed();
+    }
+  }
+
   function clearPresentation(target: Child) {
     clearTimeout(target.presentation?.timer);
     target.presentation = undefined;
@@ -147,7 +165,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     // guest to keep Blink's opener/referrer/method/cookie semantics intact.
     guest.setWindowOpenHandler(() => deny);
     guest.on('login', event => event.preventDefault());
-    lockPrivateBrowserSurface(guest);
+    lockBrowserSurface(guest);
     const guard = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
       if (child === target && browserUrl(details.url)) return;
       details.preventDefault();
@@ -165,10 +183,12 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     try {
       // v45.4.1 replaces preferences when adopting an existing WebContents.
       // Repeat the exact policy for the child's later renderer processes.
-      target.view = new View({ webContents: guest, webPreferences: { ...privateBrowserPreferences, session } });
+      target.view = new View({ webContents: guest, webPreferences: { ...browserSurfacePreferences, session } });
       target.view.setVisible(false);
       owner.contentView.addChildView(target.view);
-    } catch { finish(target, 'Could not attach the private popup.'); return; }
+    } catch { finish(target, 'Could not attach the popup.'); return; }
+    target.loadTimer = setTimeout(() => finish(target, 'The popup did not open a verifiable page in time.'), initialLoadMs);
+    target.loadTimer.unref();
     guest.on('did-start-navigation', ({ isMainFrame }) => {
       if (child !== target || !isMainFrame || !target.page) return;
       // Do not display a new document underneath the previous address.
@@ -235,20 +255,29 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     }
     notice = undefined;
     const target: Child = { token: randomUUID() };
-    target.loadTimer = setTimeout(() => finish(target, 'The popup did not open a verifiable page in time.'), initialLoadMs);
-    target.loadTimer.unref();
-    child = target;
+    target.adoptionTimer = setTimeout(() => failAdoption(target), initialLoadMs);
+    target.adoptionTimer.unref();
+    child = creating = target;
     changed();
     return {
       action: 'allow', outlivesOpener: false,
-      overrideBrowserWindowOptions: { webPreferences: { ...privateBrowserPreferences, session } },
+      overrideBrowserWindowOptions: { webPreferences: { ...browserSurfacePreferences, session } },
       createWindow(options) {
         // Electron 45.4.1 supplies a native child and requires that exact
         // WebContents back. It does not emit did-create-window on this path.
         // electron.d.ts omits the injected webContents on this callback type.
         const { webContents } = options as typeof options & { webContents?: WebContents };
-        if (!webContents) throw new Error('Electron did not supply the native popup contents.');
+        if (!webContents) {
+          failAdoption(target);
+          throw new Error('Electron did not supply the native popup contents.');
+        }
         attach(target, webContents, document);
+        if (creating === target) {
+          clearTimeout(target.adoptionTimer);
+          creating = undefined;
+          if (notice === adoptionFailure) notice = undefined;
+        }
+        changed();
         return webContents;
       },
     };
@@ -257,6 +286,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
 
   return {
     active: () => Boolean(child),
+    blocksSharing,
     state(): BrowserPopupState {
       if (child) return { kind: 'open', token: child.token,
         page: child.page && { token: child.page.token, url: child.page.url } };

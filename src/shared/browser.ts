@@ -11,22 +11,19 @@ export const sameBrowserContext = (a: BrowserContext, b: BrowserContext) =>
 export type BrowserVisit = { origin: string; visitedAt: number };
 export type BrowserState = {
   id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean;
-  externalPage?: string; sharedAttachment?: string; error?: string;
+  externalPage?: string; sharePage?: string; sharedAttachment?: string; error?: string;
   linkChoice?: { token: string; attachments: string[] };
-  manualOnly?: true; addressReset?: true; popupBlocked?: true;
-  privatePopup?: BrowserPopupState; privateLayout?: { token: string };
+  popup?: BrowserPopupState; popupLayout?: { token: string }; popupBlocksSharing?: true;
 };
 export const browserPopupBarHeight = 72;
-// Use a custom (v8) UUID so existing Browser/layout IPC still accepts the ID.
-// Previously all Browser IDs were v4; don't reinterpret their saved URLs.
-export const manualBrowserId = (uuid: string) => `${uuid.slice(0, 14)}8${uuid.slice(15)}`;
-export const isManualBrowserId = (id: string) => id[14] === '8';
+// Legacy in-memory Browser tabs used a v8 UUID. Never restore their addresses.
+export const isLegacyManualBrowserId = (id: string) => id[14] === '8';
 export type BrowserPopupState =
   | { kind: 'idle'; notice?: string }
   | { kind: 'open'; token: string; page?: { token: string; url: string } };
 export type BrowserPopupControl = { action: 'close'; token: string };
 export type BrowserPopupCommand = BrowserPopupControl
-  | { action: 'present'; token: string; sequence: number; bounds: BrowserBounds | null; chrome: BrowserBounds | null; viewport: { width: number; height: number } };
+  | { action: 'present'; token: string; sequence: number; bounds: BrowserBounds | null; sharePicker?: true; chrome: BrowserBounds | null; viewport: { width: number; height: number } };
 export const browserFindTextLimit = 256;
 export type BrowserFindCommand = { session: string } & (
   | { action: 'find-open'; fromGuest: boolean }
@@ -42,9 +39,9 @@ export type BrowserFindEvent = { id: string } & (
 export type BrowserCommand = BrowserFindCommand
   | { action: 'mount'; popupPresentation?: true }
   | { action: 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
-  | { action: 'place'; bounds: BrowserBounds | null }
+  | { action: 'place'; bounds: BrowserBounds | null; sharePicker?: true }
   | { action: 'navigate' | 'restore'; url: string }
-  | { action: 'share'; attachment: string }
+  | { action: 'share'; attachment: string; token: string }
   | ({ action: 'follow-link' } & BrowserLinkIntent)
   | { action: 'choose-link-pi'; token: string; attachment: string };
 
