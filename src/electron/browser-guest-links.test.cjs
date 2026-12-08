@@ -8,7 +8,7 @@ const { test } = require('node:test');
 // Trusted Chromium input is injected into the real guest while the application
 // stays hidden. Only visibility/focus predicates are simulated; never call a
 // native show/activate/focus method from this fixture.
-test('a guest supports delayed sign-in popups and only opens verified modified-click destinations', { timeout: 30_000 }, async t => {
+test('Browser guest preserves popup sign-in and verifies modified-click destinations', { timeout: 30_000 }, async t => {
   delete process.env.PWDEBUG;
   delete process.env.npm_config_pwdebug;
   delete process.env.npm_package_config_pwdebug;
@@ -34,6 +34,10 @@ test('a guest supports delayed sign-in popups and only opens verified modified-c
         history.replaceState(null, '', '?rewritten=1');
       });
       </script>`);
+    else if (req.url === '/fixture-idp') res.end('<title>Sign-in provider fixture</title>');
+    else if (req.url === '/fixture-idp/continue') {
+      res.writeHead(302, { location: `http://127.0.0.1:${req.socket.localPort}/fixture-callback#result=fixture` }).end();
+    } else if (req.url === '/fixture-callback') res.end('<title>Sign-in callback fixture</title>');
     else res.end(`<title>Destination fixture</title><p>${req.url}</p>`);
   });
   let desktop;
@@ -248,4 +252,31 @@ test('a guest supports delayed sign-in popups and only opens verified modified-c
   }
   const destination = page.getByRole('tabpanel', { name: 'Destination fixture' });
   assert.equal(await destination.getByRole('button', { name: 'Share with Pi', exact: true }).isEnabled(), false, 'no eligible Pi leaves the card usable but unshared');
+
+  await page.getByRole('tab', { name: 'Source fixture', exact: true }).click();
+  assert.equal(await waitForSource(rewritten), guestId);
+  const provider = `http://localhost:${server.address().port}/fixture-idp`;
+  assert.equal(await script(`(() => {
+    const popup = window.open('about:blank', 'fixture-sign-in');
+    if (!popup) return false;
+    popup.location.assign(${JSON.stringify(provider)});
+    // Like MSAL v4, the opener polls through the native WindowProxy. The
+    // callback does not send a message or have access to the opener's state.
+    const poll = setInterval(() => {
+      let url;
+      try { url = new URL(popup.location.href); } catch { return; }
+      if (url.pathname !== '/fixture-callback') return;
+      clearInterval(poll);
+      popup.close();
+      window.fixtureSsoResult = url.hash === '#result=fixture';
+      if (window.fixtureSsoResult) location.assign('/fixture-signed-in');
+    }, 30);
+    return true;
+  })()`), true);
+  const providerId = await waitForSource(provider);
+  await desktop.evaluate(({ webContents }, providerId) =>
+    webContents.fromId(providerId).executeJavaScript('location.assign("/fixture-idp/continue"); true'), providerId);
+  const authenticated = `${origin}/fixture-signed-in`;
+  assert.equal(await waitForSource(authenticated), guestId, 'The same source receives the callback and completes sign-in');
+  assert.ok(visits.includes('/fixture-signed-in'));
 });
