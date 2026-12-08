@@ -19,6 +19,19 @@ export function createBrowserSessions() {
   // from a stuck renderer, rather than accumulating continuations on a promise.
   let draining: AbortController | undefined;
 
+  function drain(former: Session, reason: Error) {
+    former.controller.abort(reason);
+    if (!former.work.size) return;
+    const barrier = new AbortController();
+    draining = barrier;
+    // All dispatches from this session are synchronous to register before the
+    // next request can retire it. No new work can start while draining.
+    void Promise.allSettled(former.work).then(() => {
+      if (draining === barrier) draining = undefined;
+      barrier.abort();
+    });
+  }
+
   function retire(token: Token) {
     // Never evict a tombstone while the channel lives. At the cap we stop
     // admitting new epochs rather than treating an old token as fresh.
@@ -26,16 +39,16 @@ export function createBrowserSessions() {
     if (!current || current.token !== token) return;
     const former = current;
     current = undefined;
-    former.controller.abort(new Error('The Pi browser session ended.'));
-    if (!former.work.size) return;
-    const barrier = new AbortController();
-    draining = barrier;
-    // All dispatches from this session are synchronous to register before the
-    // next request can retire it. No new work can start while draining.
-    void Promise.allSettled(former.work).then(() => {
-      draining = undefined;
-      barrier.abort();
-    });
+    drain(former, new Error('The Pi browser session ended.'));
+  }
+
+  function suspend() {
+    if (!current) return;
+    const former = current;
+    // Returning to the workspace may resume the same conversation, but its
+    // new calls must wait even if their token is unchanged.
+    current = { token: former.token, controller: new AbortController(), work: new Set() };
+    drain(former, new Error('The Workspace Browser scope was suspended.'));
   }
 
   async function run<T>(token: Token, socket: AbortSignal, execute: (work: BrowserSessionWork) => Promise<T>): Promise<T> {
@@ -71,6 +84,7 @@ export function createBrowserSessions() {
 
   return {
     end: retire,
+    suspend,
     run,
     async finishTurn(token: Token, signal: AbortSignal, execute: (work: BrowserSessionWork) => Promise<void>) {
       if (current && current.token === token) await run(token, signal, execute);

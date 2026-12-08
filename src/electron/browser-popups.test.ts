@@ -97,7 +97,7 @@ function fixture(t: TestContext) {
   const browser = createBrowserViews({
     View: FakeView as unknown as typeof WebContentsView, profile: root => root === scope.root ? regular : {} as Session,
     nativePopups: true,
-    openExternal: async () => assert.fail('Must not open an external window'), resolvePi,
+    openExternal: async () => assert.fail('Must not open an external window'), resolvePi, validatePi: async () => true,
     history: history as unknown as Parameters<typeof createBrowserViews>[0]['history'], historyChanged() {},
     watchPiEnd: () => () => {}, publish: (_owner, state) => states.set(state.id, state), publishFind() {},
     offerLink: (_owner, click) => linkMenu.push(click), requestOpen: (_owner, request) => linkRequests.push(request), approveOrigin,
@@ -414,9 +414,9 @@ test('user navigation replaces pending Pi approval before a popup can open', asy
   const result = pi.action({ action: 'open', url: 'https://approval.test/initial' });
   for (let i = 0; i < 100 && !f.linkRequests.length; i++) await delay(5);
   const [request] = f.linkRequests;
-  assert.ok(request && 'attachments' in request);
-  const { contents } = await f.mount(request);
-  assert.equal(await f.present(request), true, 'Popup-capable blank layout participates in existing Pi placement');
+  assert.ok(request && 'deadline' in request);
+  await f.browser.command(f.owner, request, { action: 'mount', popupPresentation: true, openRequest: true });
+  const { contents } = f.latestView();
   const signal = await pending;
   assert.equal(signal.aborted, false);
   await f.navigate(sourceUrl, request);

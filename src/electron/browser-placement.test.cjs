@@ -6,7 +6,7 @@ const { test } = require('node:test');
 
 // Trusted renderer + real IPC, but no real Pi, Browser navigation, or OS focus.
 // Running with a development React renderer also exercises StrictMode effect replay.
-test('Pi Browser placement survives StrictMode and an open before attachment is recorded', { timeout: 25_000 }, async t => {
+test('background Browser mounting survives StrictMode without attaching a terminal or activating the task', { timeout: 25_000 }, async t => {
   const { _electron } = require('playwright');
   const scratch = await realpath(await mkdtemp('/tmp/ws-placement-'));
   const root = path.join(scratch, 'workspace');
@@ -35,116 +35,77 @@ test('Pi Browser placement survives StrictMode and an open before attachment is 
     args: [path.resolve(__dirname, '../..'), `--user-data-dir=${profile}`, '--workspace-hidden-test-window', '--disable-background-networking'], env });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(4500);
-  const ids = { lead: randomUUID(), child: randomUUID(), parent: randomUUID(), parentKey: 'b'.repeat(64),
-    leadAttachment: randomUUID(), childAttachment: randomUUID(), parentAttachment: randomUUID(),
-    leadCard: randomUUID(), childCard: randomUUID(), parentCard: randomUUID(), legacyCard: randomUUID(), hiddenCard: randomUUID(), expiredCard: randomUUID(), cancelledCard: randomUUID() };
+  const ids = { lead: randomUUID(), attachment: randomUUID(), hidden: randomUUID(), expired: randomUUID(), cancelled: randomUUID(), unknownGeneral: randomUUID(), general: randomUUID() };
   const probe = await desktop.evaluateHandle(({ app, BrowserWindow, ipcMain }, { ids, root, taskId }) => {
     const [win] = BrowserWindow.getAllWindows();
     if (win.isVisible() || win.isFocused() || (process.platform === 'darwin' && app.isActive())) throw new Error('Fixture must stay hidden and inactive');
     const calls = [];
-    const childReplies = [];
-    const liveRequests = new Map();
     const confirmations = [];
     const mock = (channel, handler) => { ipcMain.removeHandler(channel); ipcMain.handle(channel, handler); };
-    const request = (attachment, id, deadline = Date.now() + 4500) => {
-      liveRequests.set(id, attachment);
-      win.webContents.send('browser:open-request', { root, taskId, id, attachments: [attachment], ...(deadline === null ? {} : { deadline }) });
-    };
-    mock('browser:confirm-placement', (_event, scope, attachment) => {
-      confirmations.push({ scope, attachment });
-      return scope.root === root && scope.taskId === taskId && liveRequests.get(scope.id) === attachment;
+    const request = (id, context = { taskId }, deadline = Date.now() + 4500) =>
+      win.webContents.send('browser:open-request', { root, ...context, id, moduleId: ids.lead, deadline });
+    mock('browser:confirm-placement', (_event, scope) => {
+      confirmations.push(scope.id);
+      return scope.root === root && scope.taskId === taskId;
     });
     mock('terminal:attach', (_event, _root, _context, target) => {
       calls.push({ target });
-      if (target.kind === 'subagent') return new Promise(resolve => childReplies.push(resolve));
-      return { attachment: target.kind === 'pi-session' ? ids.parentAttachment : ids.leadAttachment, browserAvailable: true };
+      return { attachment: ids.attachment, browserAvailable: true };
     });
     mock('terminal:read', () => new Promise(() => {}));
     mock('pi:view-state', () => ({ apps: [], sessionId: null, historySessionId: null }));
     for (const key of ['visibility', 'resize', 'colors', 'detach', 'write']) mock(`terminal:${key}`, () => {});
-    mock('browser:command', (_event, { id }, command) => { calls.push({ id, ...command }); });
-    return { calls, request, confirmations, cancel: id => liveRequests.delete(id), childReplies, attachChild: () => {
-      for (const resolve of childReplies.splice(0)) resolve({ attachment: ids.childAttachment, browserAvailable: true });
-    } };
+    mock('browser:command', (_event, { id }, command) => {
+      calls.push({ id, ...command });
+      if (id === ids.cancelled && command.action === 'mount') throw new Error('Simulate cancellation after the confirmation');
+    });
+    return { calls, request, confirmations };
   }, { ids, root, taskId: task.id });
-  const taskButton = page.getByRole('button', { name: /^Placement fixture/ });
-  await taskButton.waitFor();
+  await page.getByRole('button', { name: /^Placement fixture/ }).waitFor();
   await page.evaluate(({ root, task, ids }) => {
     window.fixtureBrowserRequests = new Set();
+    window.fixtureBackgroundFocus = document.activeElement;
     window.workspace.onBrowserOpenRequest(request => window.fixtureBrowserRequests.add(request.id));
-    const modules = [{ id: ids.lead, value: 'pi' }, { id: ids.child, value: `subagent:${ids.child}` },
-      { id: ids.parent, value: `parent:${ids.parentKey}` }];
+    const modules = [{ id: ids.lead, value: 'pi' }];
     localStorage.setItem(`workspace-task-layout:v1:${JSON.stringify([root, task.id, false])}`, JSON.stringify({
-      tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: ids.lead }, seenSubagents: [ids.child],
+      tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: ids.lead },
     }));
   }, { root, task, ids });
-  await taskButton.click();
-  await page.getByRole('button', { name: 'End session' }).first().waitFor();
-  if (process.env.WORKSPACE_TEST_STRICT_BROWSER_PLACEMENT === '1') {
-    assert.equal(await probe.evaluate(({ calls }, key) => calls.filter(({ target }) => target?.key === key).length, ids.lead), 2,
-      'Expected React development StrictMode effect replay; see docs/development.md');
-  }
-  async function send(attachment, id, deadline) {
-    await probe.evaluate((probe, args) => probe.request(...args), [attachment, id, deadline]);
+  async function send(id, context, deadline) {
+    await probe.evaluate((fixture, args) => fixture.request(...args), [id, context, deadline]);
     await page.waitForFunction(id => window.fixtureBrowserRequests.has(id), id);
   }
-  const commands = id => probe.evaluate((probe, id) => probe.calls.filter(call => call.id === id), id);
   const card = id => page.locator(`[data-workspace-module-id="${id}"]`);
-  async function placed(id) {
-    await card(id).waitFor({ state: 'visible' });
-    const timeout = Date.now() + 3000;
-    let calls;
-    do {
-      calls = await commands(id);
-      if (calls.some(call => call.action === 'place' && call.bounds)) break;
-      if (Date.now() >= timeout) {
-        const geometry = await card(id).evaluate(node => ({ hidden: document.hidden, rect: node.getBoundingClientRect().toJSON(),
-          overlays: document.querySelectorAll('dialog[open], [data-slot="dialog-overlay"], [data-radix-popper-content-wrapper], [data-native-surface-overlay]').length }));
-        assert.fail(`Missing positive Browser placement: ${JSON.stringify({ calls, geometry })}`);
-      }
-      await new Promise(resolve => setTimeout(resolve, 20));
-    } while (true);
-    assert.deepEqual(calls.filter(call => call.action === 'mount' || call.action === 'unmount').map(call => call.action), ['mount']);
-    assert.equal(calls[0].action, 'mount');
-  }
+  const calls = () => probe.evaluate(fixture => fixture.calls);
+  await send(ids.expired, { taskId: task.id }, Date.now() - 1);
+  await send(ids.unknownGeneral, { workspaceTabId: ids.general });
+  await send(ids.cancelled);
+  await send(ids.hidden);
+  await card(ids.hidden).waitFor({ state: 'attached' });
+  const deadline = Date.now() + 3000;
+  let received;
+  do {
+    received = await calls();
+    if (received.some(call => call.id === ids.hidden && call.action === 'mount')) break;
+    assert.ok(Date.now() < deadline, 'Pi-requested hidden view must be mounted');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  } while (true);
+  await card(ids.cancelled).waitFor({ state: 'detached' });
+  assert.equal(await card(ids.hidden).isVisible(), false);
+  assert.deepEqual(received.filter(call => call.id === ids.hidden && call.action === 'mount'), [{
+    id: ids.hidden, action: 'mount', popupPresentation: true, openRequest: true,
+  }]);
+  assert.ok(!received.some(call => call.target || call.bounds), 'No terminal attachment or positive placement in the background');
+  assert.deepEqual(await probe.evaluate(({ confirmations }) => confirmations), [ids.cancelled, ids.hidden]);
+  assert.equal(await page.getByRole('tab', { name: 'The Workspace', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await page.evaluate(() => document.activeElement === window.fixtureBackgroundFocus), true);
 
-  await send(ids.leadAttachment, ids.leadCard);
-  await placed(ids.leadCard);
-  await send(ids.parentAttachment, ids.parentCard);
-  await placed(ids.parentCard);
-  await send(ids.leadAttachment, ids.legacyCard, null); // New renderer, Electron main not reloaded yet.
-  await placed(ids.legacyCard);
-
-  await page.evaluate(() => {
-    const overlay = document.createElement('div');
-    overlay.id = 'fixture-browser-overlay';
-    overlay.dataset.nativeSurfaceOverlay = '';
-    overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none';
-    document.body.append(overlay);
-  });
-  // Cancel one queued request before the renderer receives the attachment reply.
-  await send(ids.childAttachment, ids.cancelledCard);
-  await probe.evaluate((probe, id) => probe.cancel(id), ids.cancelledCard);
-  await send(ids.childAttachment, ids.childCard);
-  assert.equal(await card(ids.childCard).count(), 0);
-  assert.ok(await probe.evaluate(probe => probe.childReplies.length));
-  await probe.evaluate(probe => probe.attachChild());
-  await card(ids.childCard).waitFor({ state: 'visible' });
-  assert.ok(!(await commands(ids.childCard)).some(call => call.action === 'place' && call.bounds));
-  await page.evaluate(() => document.getElementById('fixture-browser-overlay').remove());
-  await placed(ids.childCard);
-  assert.deepEqual(await probe.evaluate(({ confirmations }) => confirmations), [ids.cancelledCard, ids.childCard].map(id => ({
-    scope: { root, taskId: task.id, id }, attachment: ids.childAttachment,
-  })), 'Only queued requests use the liveness IPC, with exact scope and attachment');
-  assert.equal(await card(ids.cancelledCard).count(), 0);
-  assert.deepEqual(await commands(ids.cancelledCard), []);
-
-  await send(ids.leadAttachment, ids.expiredCard, Date.now() - 1);
-  await page.getByRole('tab', { name: 'The Workspace', exact: true }).click();
-  await card(ids.childCard).waitFor({ state: 'hidden' });
-  await send(ids.leadAttachment, ids.hiddenCard);
   await page.getByRole('tab', { name: /^Placement fixture/ }).click();
-  await card(ids.childCard).waitFor({ state: 'visible' });
-  assert.equal(await card(ids.hiddenCard).count(), 0);
-  assert.equal(await card(ids.expiredCard).count(), 0);
+  await card(ids.hidden).waitFor({ state: 'visible' });
+  await page.getByRole('button', { name: 'End session' }).waitFor();
+  const finished = await calls();
+  const terminalAttaches = finished.filter(({ target }) => target?.key === ids.lead);
+  assert.equal(terminalAttaches.length, process.env.WORKSPACE_TEST_STRICT_BROWSER_PLACEMENT === '1' ? 2 : 1,
+    'Terminal attaches only on a real visit (twice in development StrictMode)');
+  assert.equal(finished.filter(call => call.id === ids.hidden && call.action === 'mount').length, 1, 'Showing the card does not remount it');
 });

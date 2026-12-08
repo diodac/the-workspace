@@ -99,7 +99,7 @@ const api: DesktopApi = {
   },
   readTask: (root, id) => ipcRenderer.invoke(channels.readTask, root, id),
   browserCommand: (scope, command) => ipcRenderer.invoke(channels.browserCommand, scope, command),
-  confirmBrowserPlacement: (scope, attachment) => ipcRenderer.invoke(channels.confirmBrowserPlacement, scope, attachment),
+  confirmBrowserPlacement: (scope) => ipcRenderer.invoke(channels.confirmBrowserPlacement, scope),
   canvasCommand: (root, id, command) => ipcRenderer.invoke(channels.canvasCommand, root, id, command),
   browserPopupCommand: (scope, command) => ipcRenderer.invoke(channels.browserPopupCommand, scope, command),
   openBrowserExternally: (scope, page) => {

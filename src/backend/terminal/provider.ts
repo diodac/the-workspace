@@ -36,6 +36,6 @@ export interface TerminalControl {
 }
 export interface TerminalProvider {
   connect(): Promise<TerminalControl>;
-  watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean, available?: boolean) => void, setPid: (pid: number | undefined) => void): () => void;
+  watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean, available?: boolean) => void, setPid: (pid: number | undefined) => void, coreMismatch?: () => void): () => void;
   watchList(labels: TerminalLabels, changed: () => void): () => void;
 }

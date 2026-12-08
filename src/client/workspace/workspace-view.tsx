@@ -2,6 +2,7 @@ import { LayoutDashboard, Plus } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { OpenedWorkspace, WorkspaceCatalog } from '../../shared/desktop-api';
+import type { BrowserPlacementRequest } from '../../shared/browser';
 import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
 import { parseWorkspaceNavigationLink } from '../../shared/workspace-links';
 import { useSeenActivity } from './seen-activity';
@@ -41,6 +42,10 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   });
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([selected]));
   const [startedPi, setStartedPi] = useState<ReadonlyMap<string, string[]>>(() => new Map());
+  const [browserScreens, setBrowserScreens] = useState<ReadonlyMap<string, BrowserPlacementRequest[]>>(() => new Map());
+  const closedScreenEpoch = useRef(new Map<string, number>());
+  const currentOpened = useRef(opened);
+  useLayoutEffect(() => { currentOpened.current = opened; }, [opened]);
   const screens = [dashboardTab, ...opened].map((tab) => ({ tab, key: tab.kind === 'dashboard' ? tab.id : screenTabKey(tab) }));
   const selectedKey = selected === dashboardId ? null : selected;
   const lastWrite = useRef({ opened, selectedKey });
@@ -81,6 +86,40 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   function openTask(id: string) { openTab({ kind: 'task', id }); }
 
   const root = catalog?.root;
+  useLayoutEffect(() => {
+    if (!root || typeof window.workspace.confirmBrowserPlacement !== 'function') return;
+    let mounted = true;
+    const unsubscribe = window.workspace.onBrowserOpenRequest(request => {
+      if ('link' in request || request.root !== root || request.deadline <= Date.now()) return;
+      const tab: OpenTab | undefined = request.taskId !== undefined ? { kind: 'task', id: request.taskId }
+        : currentOpened.current.find(entry => entry.kind === 'general' && entry.id === request.workspaceTabId);
+      if (!tab) return; // A closed General tab has no saved screen to target.
+      const key = screenTabKey(tab);
+      const epoch = closedScreenEpoch.current.get(key);
+      const valid = () => mounted && request.deadline > Date.now() && closedScreenEpoch.current.get(key) === epoch;
+      void (async () => {
+        if (tab.kind === 'task') {
+          const task = currentTasks.current.get(tab.id) ?? (await refreshCatalog())?.tasks.find(task => task.id === tab.id);
+          if (!task || task.archived || task.error || !valid()) return;
+        }
+        if (!await window.workspace.confirmBrowserPlacement(request) || !valid()) return;
+        openTab(tab, true);
+        setBrowserScreens(current => {
+          const pending = current.get(key) ?? [];
+          if (pending.some(({ id }) => id === request.id)) return current;
+          return new Map(current).set(key, [...pending.filter(({ deadline }) => deadline > Date.now()), request]);
+        });
+      })().catch(() => { /* An expired request or stale scope cannot open a card. */ });
+    });
+    return () => { mounted = false; unsubscribe(); };
+  }, [openTab, refreshCatalog, root]);
+
+  function browserRequestHandled(key: string, id: string) {
+    setBrowserScreens(current => {
+      const pending = current.get(key);
+      return pending?.some(request => request.id === id) ? new Map(current).set(key, pending.filter(request => request.id !== id)) : current;
+    });
+  }
   useLayoutEffect(() => window.workspace.onTaskPiStarted(({ root: eventRoot, taskId, terminalKey }) => {
     if (eventRoot !== root) return;
     openTab({ kind: 'task', id: taskId }, true);
@@ -185,6 +224,13 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
       next.delete(tab.id);
       return next;
     });
+    closedScreenEpoch.current.set(key, (closedScreenEpoch.current.get(key) ?? 0) + 1);
+    setBrowserScreens(current => {
+      if (!current.has(key)) return current;
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
     if (selected === key) selectTab(dashboardId);
     setOpened((current) => current.filter((tab) => screenTabKey(tab) !== key));
     setVisited((current) => new Set([...current].filter((tab) => tab !== key)));
@@ -223,6 +269,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
           const active = selected === key;
           const task = tab.kind === 'task' ? tasks.get(tab.id) : undefined;
           const launches = tab.kind === 'task' ? startedPi.get(tab.id) : undefined;
+          const browserRequests = browserScreens.get(key);
           return <TabsContent unstyled key={key} value={key} forceMount className="flex min-h-0 flex-1 flex-col gap-2 p-2 data-[state=inactive]:hidden">
             {tab.kind === 'dashboard' ? <>
               {settings.fileError && <p role="status" className="px-2 text-xs text-muted-foreground">Could not load workspace settings: {settings.fileError}</p>}
@@ -244,10 +291,12 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
                 }} />
                 <JiraToolbar links={task.jiraLinks ?? []} />
               </div>}
-              {(visited.has(key) || launches) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
-                visited={visited.has(key)} startedPi={launches} agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
+              {(visited.has(key) || launches || browserRequests) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
+                visited={visited.has(key)} startedPi={launches} agents={activity.get(key)} browserRequests={browserRequests}
+                onBrowserRequestHandled={id => browserRequestHandled(key, id)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
                 : tab.kind === 'general' ? <GeneralScreen root={catalog.root} id={tab.id} active={active} piNavigation={piFor('workspace', tab.id)}
-                  agents={activity.get(key)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
+                  visited={visited.has(key)} agents={activity.get(key)} browserRequests={browserRequests}
+                  onBrowserRequestHandled={id => browserRequestHandled(key, id)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
                   : <p role="status" className="p-4 text-sm text-muted-foreground">This task no longer exists in the workspace.</p>)}
             </>}
           </TabsContent>;

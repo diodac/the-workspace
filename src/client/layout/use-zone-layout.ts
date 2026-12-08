@@ -40,8 +40,8 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
       onRenameModule: (moduleId: string, title?: string) => setTree((current) => renameModule(current, moduleId, title)),
       onMoveModule: (sourceId: string, moduleId: string, destinationId: string) => setTree((current) => moveModule(current, sourceId, moduleId, destinationId)),
     },
-    showPreview: (sourceModuleId: string | undefined, value: Module, { automatic = false, beside = false, newInstanceId, state }: {
-      automatic?: boolean; beside?: boolean; newInstanceId?: string; state?: ModuleState;
+    showPreview: (sourceModuleId: string | undefined, value: Module, { automatic = false, beside = false, newInstanceId, state, fallbackToFirst = false }: {
+      automatic?: boolean; beside?: boolean; newInstanceId?: string; state?: ModuleState; fallbackToFirst?: boolean;
     } = {}) => {
       const previewId = newInstanceId ?? crypto.randomUUID();
       const focusedZone = automatic ? document.activeElement?.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
@@ -61,7 +61,7 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
               : { ...current, maximizedZone: undefined, tree: activateModule(tree, zone.id, preview.id) };
           }
         }
-        const source = findZone(tree, isSource);
+        const source = findZone(tree, isSource) ?? (fallbackToFirst ? findZone(tree, () => true) : undefined);
         if (!source) return current;
         const rightZone = tree.kind === 'split' && tree.direction === 'side-by-side' && tree.first === source && tree.second.kind === 'zone'
           ? tree.second : undefined;

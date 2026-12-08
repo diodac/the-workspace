@@ -3,7 +3,12 @@ import { webUrl } from './web-url';
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserContext = { root: string } & ({ taskId: string; workspaceTabId?: never } | { workspaceTabId: string; taskId?: never });
 export type BrowserScope = BrowserContext & { id: string };
-export type BrowserPlacementRequest = BrowserScope & { attachments: string[]; deadline: number };
+export type BrowserTaskDirectory = { path: string; dev: string; ino: string };
+export const sameBrowserTaskDirectory = (a: BrowserTaskDirectory | undefined, b: BrowserTaskDirectory | undefined) =>
+  a?.path === b?.path && a?.dev === b?.dev && a?.ino === b?.ino;
+export type BrowserPiEndpoint = { path: string; coreId: string; address: string; moduleId?: string; taskDirectory?: BrowserTaskDirectory };
+export type BrowserLaunchEnd = 'terminal-exit' | 'core-mismatch';
+export type BrowserPlacementRequest = BrowserScope & { moduleId?: string; deadline: number };
 export type BrowserOpenRequest = BrowserPlacementRequest | (BrowserScope & { link: { url: string; sourceId: string; share?: true } });
 export type BrowserLinkIntent = { url: string; attachments: string[] };
 export const sameBrowserContext = (a: BrowserContext, b: BrowserContext) =>
@@ -11,7 +16,7 @@ export const sameBrowserContext = (a: BrowserContext, b: BrowserContext) =>
 export type BrowserVisit = { origin: string; visitedAt: number };
 export type BrowserState = {
   id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean;
-  externalPage?: string; sharePage?: string; sharedAttachment?: string; error?: string;
+  externalPage?: string; sharePage?: string; shared?: true; sharedAttachment?: string; error?: string;
   linkChoice?: { token: string; attachments: string[] };
   popup?: BrowserPopupState; popupLayout?: { token: string }; popupBlocksSharing?: true;
 };
@@ -37,7 +42,7 @@ export type BrowserFindEvent = { id: string } & (
   | { kind: 'result'; session: string; token: string; matches: number; active: number }
 );
 export type BrowserCommand = BrowserFindCommand
-  | { action: 'mount'; popupPresentation?: true }
+  | { action: 'mount'; popupPresentation?: true; openRequest?: true }
   | { action: 'unmount' | 'back' | 'forward' | 'reload' | 'cancel' | 'stop' }
   | { action: 'place'; bounds: BrowserBounds | null; sharePicker?: true }
   | { action: 'navigate' | 'restore'; url: string }

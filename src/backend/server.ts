@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { BrowserTaskDirectory } from '../shared/browser';
 import type { BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiTarget, TaskPiStarted, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
 import { isTaskId, livePiLink, taskLink, type PiNavigationLink, type PiResponseRef, type WorkspaceLinkResult } from '../shared/workspace-links';
 import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status';
@@ -81,7 +82,8 @@ type Commands = {
 };
 
 export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider; isWindowAttentive?: () => boolean;
-  captureCanvas?(input: { root: string; taskId: string; file: CanvasFileName; snapshot: CanvasSnapshot }, signal: AbortSignal): Promise<string> } = {}) {
+  captureCanvas?(input: { root: string; taskId: string; file: CanvasFileName; snapshot: CanvasSnapshot }, signal: AbortSignal): Promise<string>;
+  onBrowserTaskScope?(root: string, taskId: string, directory: BrowserTaskDirectory | undefined): void } = {}) {
   type CompletedTurn = { root: string; taskId: string; subagentName?: string };
   type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
   const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'agent.task-pi-started': TaskPiStarted; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'canvas.changed': CanvasesChanged; 'jira.updated': JiraSyncUpdate }>();
@@ -131,7 +133,10 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   bus.register('backend.status', () => ({ state: 'ready' }));
   bus.register('workspace.update-tag', ({ root, id, action, tag }) => withTagWrite(root, id, () => workspace.updateTags(root, id, { [action]: [tag] })));
   bus.register('workspace.read-task', async ({ root, id }) => {
-    const { directory: _directory, ...detail } = await workspace.readTask(root, id);
+    const reconcile = terminal.beginBrowserTaskRefresh(root, [id]);
+    const task = await workspace.readTask(root, id);
+    await reconcile?.([task]);
+    const { directory: _directory, ...detail } = task;
     return detail;
   });
   const notify = options.profile && process.platform !== 'win32' && hasPiFeature(options.piExtensions, 'notify')
@@ -143,9 +148,11 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     void bus.publish('agent.turn-completed', { root, taskId, subagentName }).catch((error: unknown) => console.error('Could not deliver completed turn:', error));
   }, (root) => {
     void bus.publish('agent.subagents-changed', root).catch((error: unknown) => console.error('Could not deliver subagent activity:', error));
-  }, options.terminalProfileId, notify, inboxDirectory, options.profile ? { profile: options.profile } : undefined);
+  }, options.terminalProfileId, notify, inboxDirectory, options.profile ? { profile: options.profile } : undefined, options.onBrowserTaskScope);
   bus.register('workspace.list-tasks', async (root) => {
+    const reconcile = terminal.beginBrowserTaskRefresh(root);
     const catalog = await workspace.listTasks(root);
+    if (catalog.root === root) await reconcile?.(catalog.tasks, 'refresh');
     return { root: catalog.root, tasks: catalog.tasks.map(({ directory: _directory, ...task }) => task) };
   });
   function requireInbox(root: string) {
@@ -339,8 +346,30 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       const scope: NonNullable<typeof active> = { root, inbox, inboxPi: createPiInboxSource(), navigationSources: new Map(), alerts: createPiAlerts(root) };
       active = scope;
       if (inboxDirectory) scope.inboxConversations = createInboxConversations(inboxDirectory(root), facts => inbox.reconcile('pi-conversations', facts));
+      let browserCatalogRefresh = false;
+      let browserCatalogDirty = false;
+      async function refreshBrowserCatalog() {
+        browserCatalogDirty = true;
+        if (browserCatalogRefresh) return;
+        browserCatalogRefresh = true;
+        try {
+          while (active === scope && browserCatalogDirty) {
+            browserCatalogDirty = false;
+            const reconcile = terminal.beginBrowserTaskRefresh(root);
+            if (!reconcile) continue;
+            try {
+              const catalog = await workspace.listTasks(root);
+              if (active === scope && catalog.root === root) await reconcile(catalog.tasks, 'refresh');
+            } catch { /* An unavailable catalog is not proof of task removal. */ }
+          }
+        } finally { browserCatalogRefresh = false; }
+      }
       scope.stopTasks = watchActiveTasks(root, (taskIds) => {
-        if (active === scope) void bus.publish('workspace.tasks-changed', { root, taskIds }).catch((error: unknown) => console.error('Could not deliver task changes:', error));
+        if (active !== scope) return;
+        // Observe task authority even without a renderer displaying it. At
+        // most one read can be in flight, plus a coalesced follow-up.
+        void refreshBrowserCatalog();
+        void bus.publish('workspace.tasks-changed', { root, taskIds }).catch((error: unknown) => console.error('Could not deliver task changes:', error));
       }, (error) => console.error('Task observation failed; retrying:', error), (files) => {
         if (active === scope) void bus.publish('canvas.changed', { root, files }).catch((error: unknown) => console.error('Could not deliver canvas changes:', error));
       });
@@ -434,6 +463,8 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     terminal: {
       livePiReference: terminal.livePiReference,
       browserChannelForAttachment: terminal.browserChannelForAttachment,
+      browserLaunches: terminal.browserLaunches,
+      isBrowserLaunchLive: terminal.isBrowserLaunchLive,
       watchBrowserTerminalEnd: terminal.watchBrowserTerminalEnd,
       read: terminal.read,
       write: terminal.write,

@@ -41,9 +41,10 @@ function BrowserSharePicker({ terminals, disabled, onShare, overlayKey, initiall
   </Popover>;
 }
 
-export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTerminals, initialUrl, takeLink, onNavigate, onTabInfo }: BrowserScope & {
+export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTerminals, initialUrl, takeLink, onNavigate, onTabInfo, requested, onRequestResult }: BrowserScope & {
   visible: boolean; piTerminals: readonly BrowserPiChoice[]; initialUrl?: string; takeLink?(id: string): BrowserLinkIntent | undefined;
   onNavigate(url: string): void; onTabInfo(info?: BrowserTabInfo): void;
+  requested?: boolean; onRequestResult?(mounted: boolean): void;
 }) {
   const scope: BrowserScope = useMemo(() => taskId !== undefined ? { root, taskId, id } : { root, workspaceTabId: workspaceTabId!, id }, [root, taskId, workspaceTabId, id]);
   const [state, setState] = useState<BrowserState>();
@@ -64,6 +65,8 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   const popupPage = popupOpen?.page;
   const popupAvailable = typeof window.workspace.browserPopupCommand === 'function';
   const [mountedScope, setMountedScope] = useState<BrowserScope>();
+  const mountingRequest = useRef(requested);
+  const requestResult = useEffectEvent((mounted: boolean) => onRequestResult?.(mounted));
   const ready = mountedScope === scope;
   const popupRecovery = popup?.kind === 'idle' ? popup.notice : undefined;
   const layoutToken = state?.popupLayout?.token;
@@ -86,6 +89,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   const [sharing, setSharing] = useState(false);
   const sharePage = state?.sharePage;
   const canShare = Boolean(visible && sharePage && !state?.popupBlocksSharing && piTerminals.length && !sharing);
+  const shared = state?.shared || Boolean(state?.sharedAttachment);
   const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
   const linkChoice = state?.linkChoice;
   const linkChoices = visible && linkChoice ? piTerminals.filter(({ attachment }) => linkChoice.attachments.includes(attachment)) : [];
@@ -126,10 +130,18 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
     queueMicrotask(() => {
       if (!active) return;
       mounting = true;
-      void window.workspace.browserCommand(scope, popupAvailable ? { action: 'mount', popupPresentation: true } : { action: 'mount' }).then(
-        () => { if (active) setMountedScope(scope); },
-        (error: unknown) => { if (active) setError(displayError(error)); },
-      );
+      const openRequest = mountingRequest.current;
+      void window.workspace.browserCommand(scope, { action: 'mount', ...(popupAvailable && { popupPresentation: true }),
+        ...(openRequest && { openRequest: true }) }).then(() => {
+        if (!active) return;
+        mountingRequest.current = false;
+        setMountedScope(scope);
+        if (openRequest) requestResult(true);
+      }, (error: unknown) => {
+        if (!active) return;
+        if (openRequest) requestResult(false);
+        else setError(displayError(error));
+      });
     });
     return () => {
       active = false;
@@ -324,7 +336,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
         onClick={event => { if (event.isTrusted && externalPage) void openExternally(externalPage); }}>
         <ExternalLink aria-hidden="true" />
       </Button>}
-      {popupOpen ? null : state?.sharedAttachment
+      {popupOpen ? null : shared
         ? <ModuleReference moduleId={sharingWith?.moduleId}>
           {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}
             onClick={event => { if (event.isTrusted) void run({ action: 'stop' }); }}>Stop sharing</Button>}
@@ -341,7 +353,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
       <span role={popupRecovery ? 'status' : undefined}
         className={`col-start-1 row-start-1 self-center text-muted-foreground${needsPlacementRetry ? ' invisible' : ''}`}>
         {popupRecovery ?? (state?.popupBlocksSharing ? 'Sharing is unavailable until the source page returns.'
-          : state?.sharedAttachment ? 'Stop sharing to open a popup.' : null)}
+          : shared ? 'Stop sharing to open a popup.' : null)}
       </span>
       <div className={`col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1${needsPlacementRetry ? '' : ' invisible'}`}>
         <Button type="button" size="status" variant="compact-outline" onClick={event => {

@@ -9,7 +9,7 @@ import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promi
 import { test, type TestContext } from 'node:test';
 import type { BrowserWindow, Session, WebContents, WebContentsView } from 'electron';
 import { installBrowserGuestLinks } from './browser-guest-links';
-import { readBrowserToolAction, sameBrowserContext, type BrowserOpenRequest, type BrowserScope, type BrowserState, type BrowserToolAction } from '../shared/browser';
+import { readBrowserToolAction, sameBrowserContext, type BrowserOpenRequest, type BrowserPiEndpoint, type BrowserScope, type BrowserState, type BrowserToolAction } from '../shared/browser';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 
 const first = 'https://example.test/path?from=workspace#section';
@@ -88,10 +88,13 @@ function fixture(t: TestContext, general = false) {
   const session = { clearData: async () => {}, cookies: { flushStore: async () => {} } };
   const shell = { openExternal: t.mock.fn(async (_url: string) => {}) };
   const history = { clear: t.mock.fn(async (_root: string) => {}), record: t.mock.fn(async (_root: string, _url: string) => false) };
-  const endpoints = new Map<string, { path: string; coreId: string; address: string }>();
+  const endpoints = new Map<string, BrowserPiEndpoint>();
   const attachment = randomUUID();
   const menuChoices: (() => void)[] = [];
   let onOpen: ((request: BrowserOpenRequest) => void) | undefined;
+  const ended = new Map<string, () => void>();
+  const approveOrigin = t.mock.fn(async (_owner: BrowserWindow, _origin: string, _signal: AbortSignal) => false);
+  const validatePi = t.mock.fn(async (identity: Parameters<Parameters<typeof createBrowserViews>[0]['validatePi']>[0]) => sameBrowserContext(identity, scope) && ended.has(identity.path));
   const browser = createBrowserViews({
     View: class {
       webContents = new FakeContents();
@@ -103,25 +106,36 @@ function fixture(t: TestContext, general = false) {
     openExternal: url => shell.openExternal(url),
     history: history as unknown as Parameters<typeof createBrowserViews>[0]['history'], historyChanged() {},
     resolvePi: (request, key) => sameBrowserContext(request, scope) ? endpoints.get(key) : undefined,
+    validatePi,
     offerLink: (_owner, click) => menuChoices.push(click),
-    watchPiEnd: () => () => {}, publish: (_owner, state) => states.set(state.id, state),
-    publishFind() {}, requestOpen: (_owner, request) => onOpen?.(request), approveOrigin: async () => false,
+    watchPiEnd: (identity, callback) => { ended.set(identity.path, callback); return () => ended.delete(identity.path); },
+    publish: (_owner, state) => states.set(state.id, state), publishFind() {}, requestOpen: (_owner, request) => onOpen?.(request), approveOrigin,
   });
   t.after(() => { browser.resetViews(); browser.dispose(); });
-  async function attachPi(key = attachment) {
+  async function attachPi(key = attachment, attached = true) {
     const directory = await mkdtemp(join(tmpdir(), 'wb-'));
     const path = join(directory, 'browser.sock');
-    endpoints.set(key, { path, coreId: randomUUID(), address: randomUUID() });
-    assert.equal(browser.attachPi(owner, scope, key), true);
+    const endpoint = { path, coreId: randomUUID(), address: randomUUID(), ...(scope.taskId && { taskDirectory: { path: `/workspace/tasks/${scope.taskId}`, dev: '1', ino: '2' } }) };
+    endpoints.set(key, endpoint);
+    if (attached) assert.equal(browser.attachPi(owner, scope, key), true);
+    else browser.registerPi(owner, scope, endpoint);
     t.after(() => rm(directory, { recursive: true, force: true }));
+    await waitForSocket(key);
+  }
+  async function waitForSocket(key: string) {
     for (let attempt = 0; attempt < 100; attempt++) {
-      if (await lstat(path).then(file => file.isSocket(), () => false)) return;
+      if (await lstat(endpoints.get(key)!.path).then(file => file.isSocket(), () => false)) return;
       await delay(5);
     }
     throw new Error('Browser test socket did not start');
   }
   return {
-    browser, scope, owner, windowState, shell, history, placement, attachment, attachPi, contents, menuChoices,
+    browser, scope, owner, windowState, shell, history, placement, attachment, attachPi, contents, menuChoices, approveOrigin, validatePi, waitForSocket,
+    endPi: () => ended.get(endpoints.get(attachment)!.path)!(),
+    reattachPi(key: string) {
+      endpoints.set(key, endpoints.get(attachment)!);
+      assert.equal(browser.attachPi(owner, scope, key), true);
+    },
     handleOpen: (handler: typeof onOpen) => { onOpen = handler; },
     async action(action: BrowserToolAction | { action: 'session-done' }, key = attachment, sessionToken?: string): Promise<{ text?: string; error?: string }> {
       const message = sessionToken ? { sessionToken, request: action } : action;
@@ -351,23 +365,179 @@ test('a normal main-frame link revokes synchronously, cancels a wait and proceed
   assert.equal(f.state()?.url, second);
 });
 
-test('Pi initial open requires usable geometry; closing the card still cancels placement', async t => {
-  const f = fixture(t);
-  await f.attachPi();
+test('a discovered General Pi opens its first Browser without an attachment or visible geometry', async t => {
+  const f = fixture(t, true);
+  f.windowState.focused = f.windowState.visible = false;
+  await f.attachPi(f.attachment, false);
   const requested = new Promise<BrowserOpenRequest>(resolve => f.handleOpen(resolve));
   const open = f.action({ action: 'open', url: second });
   const card = await requested;
-  assert.ok('attachments' in card && card.deadline > Date.now());
-  assert.deepEqual(card.attachments, [f.attachment]);
-  await f.browser.command(f.owner, card, { action: 'mount' });
+  assert.ok('deadline' in card && card.deadline > Date.now());
+  assert.equal(card.workspaceTabId, f.scope.workspaceTabId);
+  await f.browser.command(f.owner, card, { action: 'mount', openRequest: true });
   const [view] = f.contents;
-  await f.browser.command(f.owner, card, { action: 'place', bounds: null });
-  await f.browser.command(f.owner, card, { action: 'place', bounds: { x: 600, y: 0, width: 10, height: 10 } });
-  assert.equal(view.getURL(), 'about:blank', 'Clipped or blocked geometry must not acknowledge placement');
+  assert.match((await open).text!, /Browser cardId:/);
+  assert.equal(view.getURL(), second);
+  assert.equal(f.state(card)?.shared, true);
+  assert.equal(f.state(card)?.sharedAttachment, undefined);
+  assert.equal(f.approveOrigin.mock.callCount(), 0);
+  const [{ cardId, url }] = JSON.parse((await f.action({ action: 'list' })).text!).cards;
+  assert.equal(url, second);
+  assert.match((await f.action({ action: 'open', url: 'https://other.example/second' })).error!, /only open URLs on the shared origin/);
   await f.browser.command(f.owner, card, { action: 'unmount' });
-  assert.match((await open).error!, /Show this task and keep the Pi terminal attached/);
-  assert.equal(view.getURL(), 'about:blank');
+  assert.match((await f.action({ action: 'snapshot', cardId })).error!, /not shared/);
   assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+});
+
+test('hide and detach keep a live grant, not the attachment ability to share; launch exit revokes it', async t => {
+  const f = fixture(t);
+  const view = await f.mount();
+  view.load(first);
+  await f.share();
+  const list = async () => JSON.parse((await f.action({ action: 'list' })).text!).cards;
+  const [before] = await list();
+  await f.browser.command(f.owner, f.scope, { action: 'place', bounds: null });
+  f.browser.detachPi(f.attachment);
+  assert.equal(f.state()?.shared, true);
+  assert.equal(f.state()?.sharedAttachment, undefined);
+  assert.deepEqual(await list(), [before]);
+  const execute = t.mock.method(view, 'executeJavaScriptInIsolatedWorld', async () => ({ value: true }));
+  assert.match((await f.action({ action: 'wait', cardId: before.cardId, until: { kind: 'text-present', text: 'fixture' }, timeoutMs: 200 })).text!, /matched/);
+  assert.equal(execute.mock.callCount(), 1);
+  const next = { ...f.scope, id: randomUUID() };
+  (await f.mount(next)).load(first);
+  await assert.rejects(f.browser.command(f.owner, next, { action: 'share', attachment: f.attachment, token: f.state(next)!.sharePage! }), /channel is unavailable/);
+  const fresh = randomUUID();
+  f.reattachPi(fresh);
+  assert.equal(f.state()?.sharedAttachment, fresh);
+  assert.deepEqual(await list(), [before]);
+  f.browser.detachPi(fresh);
+  f.endPi();
+  assert.equal(f.state()?.shared, undefined);
+  await assert.rejects(f.action({ action: 'list' }), { code: 'ENOENT' });
+});
+
+test('a background external open cannot load before approval; closing the mounted card cancels approval', async t => {
+  const f = fixture(t);
+  await f.attachPi(f.attachment, false);
+  const requested = new Promise<BrowserOpenRequest>(resolve => f.handleOpen(resolve));
+  let requestedApproval!: (signal: AbortSignal) => void;
+  const approval = new Promise<AbortSignal>(resolve => { requestedApproval = resolve; });
+  f.approveOrigin.mock.mockImplementation(async (_owner, _origin, signal) => {
+    requestedApproval(signal);
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    return true; // A late approval must no longer grant or load anything.
+  });
+  const open = f.action({ action: 'open', url: first });
+  const card = await requested;
+  await f.browser.command(f.owner, card, { action: 'mount', openRequest: true });
+  const signal = await approval;
+  assert.equal(f.contents[0].getURL(), 'about:blank');
+  await f.browser.command(f.owner, card, { action: 'unmount' });
+  assert.equal(signal.aborted, true);
+  assert.match((await open).error!, /no longer available/);
+  assert.equal(f.contents[0].getURL(), 'about:blank');
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+});
+
+test('task invalidation revokes existing grants and fences a late approval recheck before the network', async t => {
+  const f = fixture(t);
+  const source = await f.mount();
+  source.load(second);
+  await f.share();
+  const secondPi = randomUUID();
+  await f.attachPi(secondPi, false);
+  f.approveOrigin.mock.mockImplementation(async () => true);
+  let validating!: () => void;
+  let finish!: (value: boolean) => void;
+  const entered = new Promise<void>(resolve => { validating = resolve; });
+  // Hold the validation performed after approval. Even a previously positive
+  // provider result cannot reopen the task or authorize a load on return.
+  const requested = new Promise<BrowserOpenRequest>(resolve => f.handleOpen(resolve));
+  const open = f.action({ action: 'open', url: first }, secondPi);
+  const outcome = assert.rejects(open, SyntaxError); // Task invalidation closes the old listener.
+  const card = await requested;
+  f.validatePi.mock.mockImplementationOnce(async () => {
+    validating();
+    return new Promise<boolean>(resolve => { finish = resolve; });
+  });
+  await f.browser.command(f.owner, card, { action: 'mount', openRequest: true });
+  await entered;
+  assert.equal(f.approveOrigin.mock.callCount(), 1);
+  const signal = f.approveOrigin.mock.calls[0].arguments[2];
+  assert.equal(f.state()?.shared, true);
+  try {
+    f.browser.invalidateTaskScope(f.scope.root, f.scope.taskId!, undefined);
+    assert.equal(signal.aborted, true);
+    assert.equal(f.state()?.shared, undefined);
+    assert.equal(f.state(card)?.shared, undefined);
+    await outcome;
+  } finally { finish(true); }
+  await nextTurn();
+  assert.equal(f.contents.at(-1)?.getURL(), 'about:blank');
+  assert.equal(f.state(card)?.shared, undefined);
+});
+
+test('unarchiving a task does not restore a grant, and replacement at its old path revokes a new grant', async t => {
+  const f = fixture(t);
+  (await f.mount()).load(first);
+  await f.share();
+  const [original] = JSON.parse((await f.action({ action: 'list' })).text!).cards;
+  f.browser.invalidateTaskScope(f.scope.root, f.scope.taskId!, undefined);
+  assert.equal(f.state()?.shared, undefined);
+  await assert.rejects(f.action({ action: 'list' }), { code: 'ENOENT' });
+
+  const fresh = randomUUID();
+  f.reattachPi(fresh); // The same scope has become eligible again.
+  await f.waitForSocket(fresh);
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' }, fresh)).text!), { cards: [] });
+  assert.match((await f.action({ action: 'snapshot', cardId: original.cardId }, fresh)).error!, /not shared/);
+  await f.browser.command(f.owner, f.scope, { action: 'share', attachment: fresh, token: f.state()!.sharePage! });
+  f.browser.invalidateTaskScope(f.scope.root, f.scope.taskId!, { path: `/workspace/tasks/${f.scope.taskId}`, dev: '1', ino: '3' });
+  assert.equal(f.state()?.shared, undefined);
+  await assert.rejects(f.action({ action: 'list' }, fresh), { code: 'ENOENT' });
+});
+
+test('reset preserves tombstones, in-flight drain and explicit card IDs for the same live launch', async t => {
+  const f = fixture(t);
+  const view = await f.mount();
+  view.load(first);
+  await f.share();
+  const another = { ...f.scope, id: randomUUID() };
+  (await f.mount(another)).load(first);
+  await f.browser.command(f.owner, another, { action: 'share', attachment: f.attachment, token: f.state(another)!.sharePage! });
+  const retired = randomUUID(), current = randomUUID();
+  const cards = JSON.parse((await f.action({ action: 'list' }, f.attachment, retired)).text!).cards;
+  assert.equal(cards.length, 2);
+  await f.action({ action: 'session-done' }, f.attachment, retired);
+  let entered!: () => void;
+  let finish!: (value: { value: boolean }) => void;
+  const probing = new Promise<void>(resolve => { entered = resolve; });
+  t.mock.method(view, 'executeJavaScriptInIsolatedWorld', async (_world?: number, _scripts?: unknown) => ({ value: false })).mock.mockImplementationOnce(async () => {
+    entered();
+    return new Promise<{ value: boolean }>(resolve => { finish = resolve; });
+  });
+  const old = f.action({ action: 'wait', cardId: cards[0].cardId, until: { kind: 'text-present', text: 'fixture' }, timeoutMs: 2000 }, f.attachment, current);
+  const oldSocket = assert.rejects(old, SyntaxError);
+  await probing;
+  try {
+    f.browser.resetViews();
+    await oldSocket;
+    await assert.rejects(f.action({ action: 'list' }), { code: 'ENOENT' });
+    const fresh = randomUUID();
+    f.reattachPi(fresh);
+    await f.waitForSocket(fresh);
+    assert.match((await f.action({ action: 'list' }, fresh, retired)).error!, /session ended/);
+    let replied = false;
+    const waiting = f.action({ action: 'list' }, fresh, current).then(reply => { replied = true; return reply; });
+    await delay(25);
+    assert.equal(replied, false, 'Even the same token waits for its pre-reset submitted work');
+    finish({ value: false });
+    assert.deepEqual(JSON.parse((await waiting).text!), { cards: [] }, 'Grants themselves are never resumed');
+    (await f.mount()).load(first);
+    await f.browser.command(f.owner, f.scope, { action: 'share', attachment: fresh, token: f.state()!.sharePage! });
+    assert.match((await f.action({ action: 'snapshot' }, fresh, current)).error!, /Specify cardId/);
+  } finally { finish({ value: false }); }
 });
 
 test('queued Pi placement confirmation is scoped and expires immediately when its session ends', async t => {
@@ -377,18 +547,19 @@ test('queued Pi placement confirmation is scoped and expires immediately when it
   const requested = new Promise<BrowserOpenRequest>(resolve => f.handleOpen(resolve));
   const open = f.action({ action: 'open', url: second }, f.attachment, token);
   const card = await requested;
-  const confirm = (scope = card, attachment = f.attachment) => f.browser.confirmPlacement(f.owner, f.scope.root, scope, attachment);
+  const confirm = (scope = card) => f.browser.confirmPlacement(f.owner, f.scope.root, scope);
   assert.equal(confirm(), true);
   assert.equal(confirm({ ...card, id: randomUUID() }), false);
   assert.equal(confirm({ ...card, taskId: 'other-task', workspaceTabId: undefined }), false);
-  assert.equal(confirm(card, randomUUID()), false);
-  assert.throws(() => f.browser.confirmPlacement(f.owner, '/other-workspace', card, f.attachment), /Invalid browser scope/);
+  assert.throws(() => f.browser.confirmPlacement(f.owner, '/other-workspace', card), /Invalid browser scope/);
   const otherOwner: BrowserWindow = Object.create(f.owner);
-  assert.equal(f.browser.confirmPlacement(otherOwner, f.scope.root, card, f.attachment), false);
+  assert.equal(f.browser.confirmPlacement(otherOwner, f.scope.root, card), false);
   await f.action({ action: 'session-done' }, f.attachment, token);
-  assert.match((await open).error!, /Show this task and keep the Pi terminal attached/);
-  assert.ok('attachments' in card && Date.now() < card.deadline);
-  assert.equal(confirm(), false, 'A cancelled request cannot be adopted even if the Pi attachment is still live');
+  assert.match((await open).error!, /no longer available/);
+  assert.ok('deadline' in card && Date.now() < card.deadline);
+  assert.equal(confirm(), false, 'A cancelled request cannot be adopted even if the Pi is live');
+  await assert.rejects(f.browser.command(f.owner, card, { action: 'mount', openRequest: true }), /no longer available/);
+  assert.equal(f.contents.length, 0);
 });
 
 test('Pi initial open prevents a cross-origin redirect and never reports a usable card ID', async t => {
@@ -397,7 +568,7 @@ test('Pi initial open prevents a cross-origin redirect and never reports a usabl
   let card: BrowserOpenRequest | undefined;
   f.handleOpen(request => {
     card = request;
-    void f.browser.command(f.owner, request, { action: 'mount' });
+    void f.browser.command(f.owner, request, { action: 'mount', openRequest: true });
     const contents = f.contents.at(-1)!;
     t.mock.method(contents, 'loadURL', async (url: string) => {
       contents.beginLoad(url);
@@ -479,6 +650,7 @@ test('modified links share only a settled document in their General Pi scope and
   await f.browser.command(f.owner, card, { action: 'follow-link', url: first, attachments: [f.attachment] });
   assert.equal(f.state(card)?.sharedAttachment, undefined);
   contents.stopLoading();
+  await nextTurn(); // The settled shortcut still has to validate the live launch.
   assert.equal(f.state(card)?.sharedAttachment, f.attachment);
   const { cards } = JSON.parse((await f.action({ action: 'list' })).text!);
   assert.deepEqual(cards.map(({ url }: { url: string }) => url), [first, target]);
@@ -551,6 +723,108 @@ test('modified-link chooser binds its candidates and document and never auto-pic
   newContents.commit(`${first}-changed`, true);
   await assert.rejects(f.browser.command(f.owner, next, { action: 'choose-link-pi', attachment: f.attachment, token }), /no longer available/);
   assert.equal(contents.getURL(), first);
+});
+
+test('toolbar share revalidates the live launch, view, attachment and ticket after an asynchronous lookup', async t => {
+  for (const change of ['not-live', 'detach', 'replace-page', 'replace-view'] as const) {
+    await t.test(change, async t => {
+      const f = fixture(t);
+      const view = await f.mount();
+      view.load(first);
+      await f.attachPi();
+      const ticket = f.state()!.sharePage!;
+      let entered!: () => void;
+      let release!: (value: boolean) => void;
+      const started = new Promise<void>(resolve => { entered = resolve; });
+      f.validatePi.mock.mockImplementationOnce(async () => {
+        entered();
+        return new Promise<boolean>(resolve => { release = resolve; });
+      });
+      const result = assert.rejects(f.browser.command(f.owner, f.scope, { action: 'share', attachment: f.attachment, token: ticket }), /no longer available/);
+      await started;
+      try {
+        if (change === 'detach') f.browser.detachPi(f.attachment);
+        if (change === 'replace-page') view.load(first); // Same URL, different document and ticket.
+        if (change === 'replace-view') await f.browser.clearData(f.scope.root); // Same module ID, different native view.
+      } finally { release(change !== 'not-live'); }
+      await result;
+      assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+    });
+  }
+});
+
+test('a single-recipient shortcut never grants on a changed source after live validation returns', async t => {
+  const f = fixture(t);
+  const view = await f.mount();
+  await f.attachPi();
+  let entered!: () => void;
+  let release!: (value: boolean) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  f.validatePi.mock.mockImplementationOnce(async () => {
+    entered();
+    return new Promise<boolean>(resolve => { release = resolve; });
+  });
+  await f.browser.command(f.owner, f.scope, { action: 'follow-link', url: first, attachments: [f.attachment] });
+  await started;
+  try { view.load(`${first}-replacement`); }
+  finally { release(true); }
+  await nextTurn();
+  assert.equal(f.state()?.shared, undefined);
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+});
+
+test('chooser rechecks expiration inline after validation, including a covering Pi picker', async t => {
+  const f = fixture(t);
+  const other = randomUUID();
+  await f.attachPi();
+  await f.attachPi(other);
+  await f.mount();
+  const clock = t.mock.method(Date, 'now', () => 20_000);
+  await f.browser.command(f.owner, f.scope, { action: 'follow-link', url: first, attachments: [f.attachment, other] });
+  const choice = f.state()?.linkChoice;
+  assert.ok(choice);
+  await f.browser.command(f.owner, f.scope, { action: 'place', bounds: null, sharePicker: true });
+  let entered!: () => void;
+  let release!: (value: boolean) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  f.validatePi.mock.mockImplementationOnce(async () => {
+    entered();
+    return new Promise<boolean>(resolve => { release = resolve; });
+  });
+  const chosen = assert.rejects(f.browser.command(f.owner, f.scope, { action: 'choose-link-pi', attachment: f.attachment, token: choice.token }), /no longer available/);
+  await started;
+  clock.mock.mockImplementation(() => 50_001);
+  release(true);
+  await chosen;
+  assert.equal(f.state()?.linkChoice, undefined, 'Expiry during validation must also dismiss the published chooser');
+  assert.equal(f.state()?.shared, undefined);
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+});
+
+test('chooser expiry restores normal sharing without clearing a newer chooser or granting automatically', async t => {
+  const f = fixture(t);
+  const other = randomUUID();
+  await f.attachPi();
+  await f.attachPi(other);
+  await f.mount();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const open = () => f.browser.command(f.owner, f.scope, { action: 'follow-link', url: first, attachments: [f.attachment, other] });
+  await open();
+  const old = f.state()?.linkChoice?.token;
+  assert.ok(old);
+  t.mock.timers.tick(15_000);
+  await f.browser.clearData(f.scope.root);
+  await open();
+  const current = f.state()?.linkChoice?.token;
+  assert.ok(current && current !== old);
+  t.mock.timers.tick(15_000);
+  await assert.rejects(f.browser.command(f.owner, f.scope, { action: 'choose-link-pi', token: old, attachment: f.attachment }), /no longer available/);
+  assert.equal(f.state()?.linkChoice?.token, current);
+  t.mock.timers.tick(15_000);
+  assert.equal(f.state()?.linkChoice, undefined, 'Host republishes when the chooser expires, even without browser input');
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [] });
+  await f.browser.command(f.owner, f.scope, { action: 'share', attachment: other, token: f.state()!.sharePage! });
+  assert.equal(f.state()?.sharedAttachment, other);
 });
 
 test('guest click reports require one spatially matched input pair from the live main document', () => {

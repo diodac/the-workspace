@@ -16,6 +16,7 @@ const { browserInputRoutes, checkBrowserInputs } = require('./fixtures/browser-i
 const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
 const { actionsPage, actionFramePage, modalFramePage, checkBrowserActions } = require('./fixtures/browser-actions.cjs');
 const { checkBrowserCards } = require('./fixtures/browser-cards.cjs');
+const { checkBrowserBackground } = require('./fixtures/browser-background.cjs');
 const { checkBrowserSessionDrain } = require('./fixtures/browser-session-drain.cjs');
 const { diagnosticsSite, checkBrowserDiagnostics } = require('./fixtures/browser-diagnostics.cjs');
 
@@ -139,7 +140,7 @@ async function clickTerminalLink(page, terminal, label, expectedColumn) {
   await page.mouse.click(link.x, link.y);
 }
 
-async function createFixture(root, { nestedTask = false } = {}) {
+async function createFixture(root, { nestedTask = false, archiveBrowserTask = false } = {}) {
   const scripts = path.join(root, '.agents/skills/the-workspace/scripts');
   const tools = path.join(root, 'tools');
   await Promise.all([scripts, tools, path.join(root, '.the-workspace'), path.join(root, 'tasks/first'), path.join(root, 'tasks/second')].map((dir) => mkdir(dir, { recursive: true })));
@@ -158,7 +159,7 @@ async function createFixture(root, { nestedTask = false } = {}) {
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
     const saved = resolve('../../../../.the-workspace/fixture-tags.json');
     const tasks = [
-      { id: 'first', title: 'First task', archived: false, tags: existsSync(saved) ? JSON.parse(readFileSync(saved, 'utf8')) : ['frontend', 'needs-review'], parent: 'second', jira: 'https://example.invalid/browse/DEMO-1', error: null },
+      { id: 'first', title: 'First task', archived: ${archiveBrowserTask ? "existsSync(resolve('../../../../tasks/first/first.md'))" : 'false'}, tags: existsSync(saved) ? JSON.parse(readFileSync(saved, 'utf8')) : ['frontend', 'needs-review'], parent: 'second', jira: 'https://example.invalid/browse/DEMO-1', error: null },
       { id: 'second', title: 'Second task', archived: false, error: null },
       { id: 'retired', title: 'Retired child', parent: 'second', archived: true, error: null },
       ${nestedTask ? `{ id: 'first-child', title: 'Nested task', path: 'first/tasks/first-child', archived: false, error: null },` : ''}
@@ -3090,11 +3091,16 @@ test('Workspace Browser isolates multiple manually shared cards across grants an
 
 test('Workspace Browser opens and shares beside a live General Pi', { timeout: 45_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkGeneral: true }));
 
+for (const mode of ['task', 'general']) {
+  test(`Workspace Browser works for a detached Pi and opens its first ${mode} card in the background`,
+    { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkBackground: mode }));
+}
+
 test('Workspace Browser drains submitted work before admitting a different Pi conversation', { timeout: 55_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkSessionDrain: true }));
 
 test('Workspace Browser reports bounded loopback diagnostics through Pi', { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkDiagnostics: true }));
 
-async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false, checkGeneral = false } = {}) {
+async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false, checkGeneral = false, checkBackground } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -3162,7 +3168,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     if (fakeParent) await new Promise((resolve, reject) => fakeParent.listen(fakeParentPath, resolve).once('error', reject));
     await new Promise((resolve, reject) => site.listen(0, '127.0.0.1', resolve).once('error', reject));
     const origin = `http://127.0.0.1:${site.address().port}`;
-    await Promise.all([createFixture(root), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    await Promise.all([createFixture(root, { archiveBrowserTask: checkBackground === 'task' }), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
     await writeFile(extension, `
       import { existsSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
@@ -3218,22 +3224,53 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     coreStarted = true;
     assert.equal(core.live, 0, 'Use only the isolated Herdr fixture');
     desktop = await launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
-    await desktop.evaluate(({ app, dialog }, { root, html, external }) => {
+    await desktop.evaluate(({ app, dialog, ipcMain, BrowserWindow }, { root, html, external, checkBackground }) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
       globalThis.browserApprovals = [];
-      dialog.showMessageBox = async (_owner, { message, defaultId, cancelId }) => {
+      globalThis.backgroundFixtureExternalRequests = [];
+      if (checkBackground) {
+        globalThis.backgroundFixtureAttachments = new Set();
+        globalThis.backgroundFixtureBrowserStates = new Map();
+        // Keep the WebContents wrapper alive throughout this fixture so the
+        // send probe remains installed after the renderer has been hidden.
+        const contents = globalThis.backgroundFixtureHost = BrowserWindow.getAllWindows()[0].webContents;
+        const send = contents.send.bind(contents);
+        contents.send = (channel, ...args) => {
+          if (channel === 'browser:changed') backgroundFixtureBrowserStates.set(args[0].url, args[0]);
+          if (channel === 'workspace:tasks-changed' && globalThis.backgroundFixtureHoldTaskChanges) return;
+          return send(channel, ...args);
+        };
+        for (const channel of ['terminal:attach', 'terminal:detach']) {
+          const original = ipcMain._invokeHandlers.get(channel);
+          ipcMain.removeHandler(channel);
+          ipcMain.handle(channel, async (...args) => {
+            const result = await original(...args);
+            if (channel === 'terminal:attach') backgroundFixtureAttachments.add(result.attachment);
+            else backgroundFixtureAttachments.delete(args[1]);
+            return result;
+          });
+        }
+      }
+      dialog.showMessageBox = async (owner, { message, defaultId, cancelId }) => {
         globalThis.browserApprovals.push({ message, defaultId, cancelId });
+        if (checkBackground && browserApprovals.length === 2) {
+          return new Promise(resolve => {
+            globalThis.backgroundFixtureApproval = { message, owner: owner.id, allow: () => resolve({ response: 1 }) };
+          });
+        }
         return { response: globalThis.browserApprovals.length === 1 ? 0 : 1 };
       };
       // Verify a non-loopback HTTPS origin without issuing any external request.
-      app.on('session-created', (session) => session.protocol.handle('https', (request) => new Response(
-        new URL(request.url).origin === external ? html : '', { headers: { 'content-type': 'text/html' } },
-      )));
-    }, { root, html, external });
+      app.on('session-created', (session) => session.protocol.handle('https', (request) => {
+        const fixture = new URL(request.url).origin === external;
+        if (fixture) backgroundFixtureExternalRequests.push(request.url);
+        return new Response(fixture ? html : '', { headers: { 'content-type': 'text/html' } });
+      }));
+    }, { root, html, external, checkBackground });
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6500);
     await openWorkspaceFromMenu(desktop);
-    if (checkGeneral) {
+    if (checkGeneral || checkBackground === 'general') {
       await page.getByRole('button', { name: 'New general tab' }).click();
       await page.getByRole('textbox', { name: 'Tab name' }).fill('Browser fixture');
       await page.getByRole('button', { name: 'Create tab', exact: true }).click();
@@ -3259,7 +3296,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics && !checkGeneral) {
+    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics && !checkGeneral && !checkBackground) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -3306,6 +3343,11 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
+    if (checkBackground) {
+      await checkBrowserBackground({ desktop, page, terminal, origin, external, scratch, root, hc, until,
+        detach: tab => selectDetachMenuItem(desktop, tab), mode: checkBackground });
+      return;
+    }
     if (checkGeneral) {
       await share.and(page.locator(':enabled')).click();
       await stop.waitFor();

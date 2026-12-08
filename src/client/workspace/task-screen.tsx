@@ -11,7 +11,8 @@ import { ImageViewer } from '../ui/image-viewer';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { CanvasPreview, useCanvasPreview } from './canvas-preview';
 import { BrowserLinkNavigation } from '../browser-link-navigation';
-import { useBrowserLinks } from './browser-links';
+import { useAgentBrowserRequests, useBrowserLinks } from './browser-links';
+import type { BrowserPlacementRequest } from '../../shared/browser';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
 import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
 import { ZoneLayout } from '../layout/zone-layout';
@@ -91,8 +92,9 @@ function ReviewableMarkdown({ label, source, text, copyMarkdown, toolbarEnd }: {
   </ReviewSurface>;
 }
 
-export function TaskScreen({ root, task, active, visited, startedPi, agents, onCompletionsSeen, piScrollSensitivity, piNavigation }: {
+export function TaskScreen({ root, task, active, visited, startedPi, agents, onCompletionsSeen, piScrollSensitivity, piNavigation, browserRequests, onBrowserRequestHandled }: {
   root: string; task: TaskSummary; active: boolean; visited: boolean; startedPi?: string[]; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
+  browserRequests?: readonly BrowserPlacementRequest[]; onBrowserRequestHandled?(id: string): void;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
 }) {
   const canRun = !task.archived && !task.error;
@@ -173,6 +175,9 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
   }), [tree, piAttachments, task.id, children]);
   const browserLinks = useBrowserLinks({ root, taskId: task.id }, canRun && active, browserTerminals,
     (source, id) => showPreview(source, 'browser', { newInstanceId: id }));
+  useAgentBrowserRequests(canRun ? browserRequests : undefined, request => showPreview(request.moduleId, 'browser', {
+    automatic: !active, fallbackToFirst: true, newInstanceId: request.id,
+  }), onBrowserRequestHandled);
   const [terminalFocus, setTerminalFocus] = useState<{ moduleId: string; source: 'draft' | 'activation' }>();
   const [dismissedPiSource, dismissPiSource] = useState<PiSourceNavigation>();
   useScreenPiFocus(active, tree, maximizedZone, isPiModule, (moduleId) => {
@@ -283,7 +288,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
   }) : undefined;
 
   // Save background launches in the layout without attaching views before the first visit.
-  if (!visited) return null;
+  if (!visited && !browserRequests) return null;
   return (
     <BrowserLinkNavigation.Provider value={browserLinks.follow}>
     <ReviewProvider recipients={recipients}><div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -342,6 +347,10 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
           : module === 'files' ? <FileBrowser root={root} taskId={task.id} selected={filePreviews[moduleId]}
             onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />
           : module === 'browser' ? <BrowserView root={root} taskId={task.id} id={moduleId}
+            requested={browserRequests?.some(({ id }) => id === moduleId)} onRequestResult={(mounted) => {
+              if (!mounted) close(moduleId);
+              onBrowserRequestHandled?.(moduleId);
+            }}
             visible={canRun && active && selected && (!maximizedZone || maximizedZone === zoneId)}
             piTerminals={browserTerminals} takeLink={browserLinks.take} initialUrl={browserUrls[moduleId]} onTabInfo={(info) => setBrowserTabs((current) => {
               const previous = current.get(moduleId);
@@ -373,7 +382,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
               }
             } : undefined)
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
-            : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
+            : !visited ? null : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
               visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
             : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
           visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}

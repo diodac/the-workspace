@@ -131,7 +131,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   markPiAlertsRead(root: string): Promise<void>;
   openPiAlert(root: string, id: string): Promise<PiAlertNavigation>;
   browserCommand(scope: BrowserScope, command: BrowserCommand): Promise<void>;
-  confirmBrowserPlacement(scope: BrowserScope, attachment: string): Promise<boolean>;
+  confirmBrowserPlacement(scope: BrowserScope): Promise<boolean>;
   canvasCommand(root: string, id: string, command: CanvasCommand): Promise<void>;
   // A positive placement is complete only on a literal true response.
   browserPopupCommand?(scope: BrowserScope, command: BrowserPopupCommand): Promise<boolean | void>;

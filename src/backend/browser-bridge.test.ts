@@ -7,9 +7,12 @@ import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
+import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises';
 import { createBrowserChannels, listenForBrowserActions } from '../electron/browser-bridge';
 import { createBrowserSessions } from '../electron/browser-sessions';
+import type { BrowserLaunchEnd } from '../shared/browser';
+import { watchAgent } from './terminal/activity';
+import { HerdrConnection } from './terminal/herdr';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const directory = await mkdtemp(join(tmpdir(), 'browser-bridge-'));
@@ -46,7 +49,7 @@ async function whenListening(path: string, action: object = { action: 'snapshot'
 
 const scope = (path: string) => ({ path, owner: {}, root: '/workspace', taskId: 'test', coreId: 'core-a', address: 't1' });
 
-test('Browser reattaches the same live Pi without forgetting its pending drain or retired token', { timeout: 5000 }, async (t) => {
+test('Browser preserves the live socket and conversation drain without a terminal attachment', { timeout: 5000 }, async (t) => {
   const { pi, browser } = await fixture(t);
   const identity = scope(pi);
   const a = randomUUID(), b = randomUUID();
@@ -56,8 +59,8 @@ test('Browser reattaches the same live Pi without forgetting its pending drain o
   const work = new Promise<void>((resolve) => { release = resolve; });
   const sawList = new Promise<void>((resolve) => { received = resolve; });
   let drained = false, listed = false, watches = 0;
-  const channels = createBrowserChannels<string, ReturnType<typeof createBrowserSessions>>(createBrowserSessions,
-    async (_identity, clients, sessions, action, socket, token) => {
+  const channels = createBrowserChannels(createBrowserSessions,
+    async (_identity, sessions, action, socket, token) => {
       if (action.action === 'session-done') { sessions.end(token); return { text: 'OK' }; }
       if (token === b) received();
       return sessions.run(token, socket, async ({ signal }) => {
@@ -69,32 +72,32 @@ test('Browser reattaches the same live Pi without forgetting its pending drain o
           signal.throwIfAborted();
         }
         if (token === b) listed = true;
-        return { text: JSON.stringify({ clients, drained }) };
+        return { text: JSON.stringify({ drained }) };
       });
     }, () => { watches++; return () => { watches--; }; }, () => {});
   t.after(() => { release(); channels.closeAll(); });
   const request = (sessionToken: string, action: string) => ({ sessionToken, request: { action } });
-  channels.attach(identity, 'first', 'old attachment');
+  assert.equal(channels.register(identity, 'first'), identity);
   await whenListening(browser, request(a, 'list'));
-  const old = assert.rejects(exchange(browser, request(a, 'snapshot')), SyntaxError);
+  const old = exchange(browser, request(a, 'snapshot'));
+  void old.catch(() => {});
   await started;
   assert.deepEqual(await exchange(browser, request(a, 'session-done')), { text: 'OK' });
   channels.detach('first');
-  assert.equal(oldSocket.aborted, true, 'closing the listener cancels the old socket immediately');
-  await old;
-  await assert.rejects(exchange(browser, request(b, 'list')), connectionRefused);
-  assert.equal(channels.state(identity, 'first'), undefined);
+  assert.equal(oldSocket.aborted, false, 'detaching a view does not close the live Pi socket');
+  assert.equal(channels.access(identity, 'first'), undefined, 'detached UI cannot reuse its attachment');
   assert.equal(watches, 1, 'the same live terminal is watched even with no attachments');
-
-  channels.attach({ ...identity }, 'second', 'new attachment');
-  assert.match((await whenListening(browser, request(a, 'list'))).error, /session ended/);
+  assert.match((await exchange(browser, request(a, 'list'))).error, /session ended/);
   const next = exchange(browser, request(b, 'list'));
   void next.catch(() => {});
   await sawList;
   assert.match((await exchange(browser, request(a, 'list'))).error, /session ended/);
   assert.equal(listed, false, 'the new list has arrived but cannot overtake the previous renderer work');
   release();
-  assert.deepEqual(JSON.parse((await next).text), { clients: ['new attachment'], drained: true });
+  assert.match((await old).error, /session ended/);
+  assert.deepEqual(JSON.parse((await next).text), { drained: true });
+  assert.equal(channels.register({ ...identity }, 'second'), identity, 'reattachment uses the same canonical launch');
+  assert.equal(channels.access(identity, 'second')?.identity, identity);
   assert.equal(watches, 1);
 });
 
@@ -103,27 +106,96 @@ test('Browser isolates channel identities and drops dormant state only on a conf
   const identity = scope(pi);
   const watcher = new Map<string, () => void>();
   let stateId = 0;
-  const channels = createBrowserChannels<string, number>(() => ++stateId, async (_identity, _clients, state) => ({ text: String(state) }),
+  const channels = createBrowserChannels(() => ++stateId, async (_identity, state) => ({ text: String(state) }),
     ({ path }, ended) => { watcher.set(path, ended); return () => watcher.delete(path); }, () => {});
   t.after(channels.closeAll);
-  channels.attach(identity, 'first', 'first');
-  assert.equal((await whenListening(browser)).text, '1');
-  channels.detachAll();
+  channels.register(identity);
+  assert.equal((await whenListening(browser)).text, '1', 'A discovered launch needs no terminal view');
   for (const replacement of [{ owner: {} }, { root: '/other-workspace' }, { taskId: 'other-task' }, { coreId: 'core-b' }, { address: 't2' }]) {
-    channels.attach({ ...identity, ...replacement }, 'different', 'different');
-    await assert.rejects(exchange(browser), connectionRefused);
+    assert.equal(channels.register({ ...identity, ...replacement }, 'different'), undefined);
+    assert.equal(channels.access(identity, 'different'), undefined);
+    assert.equal((await exchange(browser)).text, '1');
   }
+  channels.suspendWhere(launch => launch.root === identity.root);
+  await assert.rejects(exchange(browser), connectionRefused);
+  assert.equal(channels.register({ ...identity, root: '/other-workspace' }, 'other'), undefined, 'A paused launch cannot move to another root');
+  await assert.rejects(exchange(browser), connectionRefused);
+  assert.equal(channels.register({ ...identity }), identity);
+  assert.equal((await whenListening(browser)).text, '1');
   const ended = watcher.get(pi)!;
   ended();
   assert.equal(watcher.has(pi), false);
   const replacement = { ...identity, address: 't2' };
-  channels.attach(replacement, 'second', 'second');
+  channels.register(replacement, 'second');
   assert.equal((await whenListening(browser)).text, '2');
   ended(); // A notification for a previous identity must not close its replacement.
   assert.equal((await exchange(browser)).text, '2');
   channels.forgetOwner(identity.owner);
   assert.equal(watcher.has(pi), false);
   await assert.rejects(exchange(browser), connectionRefused);
+});
+
+test('Herdr watcher distinguishes failed reconnects from a confirmed different core', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let connection = 0, closed = 0, mismatches = 0;
+  const availability: (boolean | undefined)[] = [];
+  t.mock.method(HerdrConnection, 'connect', async () => {
+    if (++connection === 1) throw new Error('Temporary disconnect');
+    return { coreId: 'replacement', close() { closed++; } } as HerdrConnection;
+  });
+  const stop = watchAgent('old', 't1', (_status, _live, available) => availability.push(available), () => {}, () => { mismatches++; });
+  t.after(stop);
+  await nextTurn();
+  assert.deepEqual(availability, [false]);
+  assert.equal(mismatches, 0, 'A failed connection is not proof of replacement');
+  t.mock.timers.tick(1500);
+  await nextTurn();
+  assert.equal(mismatches, 1);
+  assert.deepEqual(availability, [false], 'A different authenticated core is not an ordinary disconnect');
+  assert.equal(closed, 1);
+  t.mock.timers.tick(10_000);
+  await nextTurn();
+  assert.equal(connection, 2, 'The stale core watch must stop retrying');
+});
+
+test('confirmed core mismatch aborts live work and frees both active and paused channel slots', { timeout: 5000 }, async t => {
+  const a = await fixture(t), b = await fixture(t);
+  const active = scope(a.pi);
+  const paused = { ...active, path: b.pi, root: '/other-workspace' };
+  const watchers = new Map<string, (reason?: BrowserLaunchEnd) => void>();
+  let stateId = 0;
+  let begun!: () => void;
+  const started = new Promise<void>(resolve => { begun = resolve; });
+  let running: AbortSignal | undefined;
+  const channels = createBrowserChannels(() => ++stateId, async (_identity, state, action, signal) => {
+    if (action.action === 'wait') {
+      running = signal;
+      begun();
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      signal.throwIfAborted();
+    }
+    return { text: String(state) };
+  }, ({ path }, ended) => { watchers.set(path, ended); return () => watchers.delete(path); }, () => {});
+  t.after(channels.closeAll);
+  channels.register(active);
+  channels.register(paused);
+  await whenListening(a.browser);
+  await whenListening(b.browser);
+  channels.suspendWhere(identity => identity === paused);
+  await assert.rejects(exchange(b.browser), connectionRefused);
+  const work = assert.rejects(exchange(a.browser, { action: 'wait', until: { kind: 'text-present', text: 'not yet' }, timeoutMs: 2000 }), SyntaxError);
+  await started;
+  assert.equal(running?.aborted, false);
+  const mismatch = watchers.get(b.pi)!;
+  mismatch('core-mismatch'); // Even a paused scope still watches its core identity.
+  assert.equal(running?.aborted, true);
+  await work;
+  assert.equal(watchers.size, 0);
+  await assert.rejects(exchange(a.browser), connectionRefused);
+  assert.equal(channels.register({ ...paused, coreId: 'replacement' })?.coreId, 'replacement');
+  assert.equal((await whenListening(b.browser)).text, '3', 'The paused slot is reusable without transferring its state');
+  mismatch('core-mismatch');
+  assert.equal((await exchange(b.browser)).text, '3', 'A stale callback cannot retire the new owner');
 });
 
 test('Browser recovers a socket left by an exited host', async (t) => {

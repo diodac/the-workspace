@@ -18,7 +18,7 @@ export function activityFromReport(report: Record<string, unknown>): AgentActivi
   return questionId ? { state, question, questionId } : { state, question };
 }
 
-export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean, available?: boolean) => void, setPid: (pid: number | undefined) => void): () => void {
+export function watchAgent(coreId: string, address: string, publish: (activity: AgentActivity, live: boolean, available?: boolean) => void, setPid: (pid: number | undefined) => void, coreMismatch?: () => void): () => void {
   let created: number | undefined;
   let turn: number | undefined;
   let current: AgentActivity = { state: 'unknown', question: false };
@@ -54,6 +54,7 @@ export function watchAgent(coreId: string, address: string, publish: (activity: 
       else if (type === 'finished' || type === 'removed' || type === 'lost') snapshot({ state: type === 'lost' ? 'lost' : 'finished' });
     },
     disconnected: () => { setPid(undefined); publish({ state: 'unknown', question: false }, false, false); },
+    coreMismatch,
   }, coreId);
   return stop;
 }
@@ -62,6 +63,7 @@ export function watchTerminalEvents(filter: { terminal: string } | { labels: Rec
   snapshot(terminals: Record<string, unknown>[]): void;
   event(event: { terminal: unknown; type: unknown; data: Record<string, unknown> }): void;
   disconnected?(): void;
+  coreMismatch?(): void;
 }, coreId?: string): () => void {
   let stopped = false;
   let peer: HerdrConnection | undefined;
@@ -89,8 +91,9 @@ export function watchTerminalEvents(filter: { terminal: string } | { labels: Rec
       if (stopped) { connection.close(); return; }
       peer = connection;
       if (coreId !== undefined && coreId !== connection.coreId) {
-        callbacks.disconnected?.();
         stop();
+        if (callbacks.coreMismatch) callbacks.coreMismatch();
+        else callbacks.disconnected?.();
         return;
       }
       connection.onClose = disconnected;

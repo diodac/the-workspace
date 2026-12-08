@@ -59,6 +59,7 @@ const browser = createBrowserViews({
     if (root === activeRoot && window && !window.isDestroyed()) window.webContents.send(channels.browserHistoryChanged, root);
   },
   resolvePi: (scope, attachment) => server.terminal.browserChannelForAttachment(scope, attachment),
+  validatePi: (identity, coreMismatch) => server.terminal.isBrowserLaunchLive(identity, coreMismatch),
   watchPiEnd: (endpoint, ended) => server.terminal.watchBrowserTerminalEnd(endpoint, ended),
   publish(owner, state) {
     if (window === owner && !owner.isDestroyed()) owner.webContents.send(channels.browserChanged, state);
@@ -79,6 +80,11 @@ const browser = createBrowserViews({
     return response === 1;
   },
 });
+
+function registerBrowserLaunches(owner: BrowserWindow, root: string) {
+  if (!rendererReady || window !== owner || activeRoot !== root || owner.isDestroyed() || owner.webContents.getURL() !== rendererUrl) return;
+  for (const { context, endpoint } of server.terminal.browserLaunches(root)) browser.registerPi(owner, context, endpoint);
+}
 
 function deliverSettingsRequest() {
   if (!settingsRequested || !rendererReady || !window || window.isDestroyed()) return;
@@ -294,6 +300,10 @@ app.whenReady().then(async () => {
   });
   server = createServer(undefined, { profile, terminalProfileId, readJiraCredentials: jira.readCredentials,
     jiraRequest: (input, init) => net.fetch(input, init), piExtensions, captureCanvas: createCanvasCapture(rendererUrl),
+    onBrowserTaskScope(root, taskId, directory) {
+      browser.invalidateTaskScope(root, taskId, directory);
+      if (window) registerBrowserLaunches(window, root);
+    },
     isWindowAttentive: () => rendererReady && !!window && !window.isDestroyed() && window.isVisible() && !window.isMinimized() && window.isFocused(),
   });
   const alertEndpoint = await server.startNotifyEndpoint().catch((error: unknown) => {
@@ -316,6 +326,7 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     // The renderer subscribes to menu events before requesting its initial status.
     rendererReady = true;
+    if (activeRoot && window) registerBrowserLaunches(window, activeRoot);
     deliverSettingsRequest();
     return server.getBackendStatus();
   });
@@ -562,9 +573,9 @@ app.whenReady().then(async () => {
     const owner = requireApplicationWindow(event);
     return browser.command(owner, ...readBrowserRequest(activeRoot, scope, command));
   });
-  ipcMain.handle(channels.confirmBrowserPlacement, (event, scope: unknown, attachment: unknown) => {
+  ipcMain.handle(channels.confirmBrowserPlacement, (event, scope: unknown) => {
     const owner = requireApplicationWindow(event);
-    return rendererReady && browser.confirmPlacement(owner, activeRoot, scope, attachment);
+    return rendererReady && browser.confirmPlacement(owner, activeRoot, scope);
   });
   ipcMain.handle(channels.browserPopupCommand, (event, scope: unknown, command: unknown) => {
     const owner = requireApplicationWindow(event);
@@ -601,7 +612,7 @@ app.whenReady().then(async () => {
       server.terminal.detach(id);
       throw new Error('The terminal view was closed.');
     }
-    const browserAvailable = browser.attachPi(owner, context.kind === 'task' ? { root: activeRoot, taskId: context.id }
+    const browserAvailable = rendererReady && browser.attachPi(owner, context.kind === 'task' ? { root: activeRoot, taskId: context.id }
       : { root: activeRoot, workspaceTabId: context.id }, id);
     return { attachment: id, browserAvailable };
   });
@@ -699,7 +710,7 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     const attachment = attachmentId(id);
     await server.terminal.end(attachment);
-    browser.detachPi(attachment);
+    browser.endPi(attachment);
   });
   ipcMain.handle(channels.repositoryStatus, (event, root: unknown) => {
     requireApplicationWindow(event);
@@ -832,6 +843,7 @@ app.whenReady().then(async () => {
   });
   server.onAgentActivityChanged((root) => {
     if (activeRoot === root && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      registerBrowserLaunches(window, root);
       window.webContents.send(channels.agentActivityChanged);
     }
   });

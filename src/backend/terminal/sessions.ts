@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open as openFile, realpath } from 'node:fs/promises';
+import { lstat, open as openFile, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
-import type { BrowserContext } from '../../shared/browser';
+import { sameBrowserTaskDirectory, type BrowserContext, type BrowserLaunchEnd, type BrowserPiEndpoint, type BrowserTaskDirectory } from '../../shared/browser';
 import type { AgentActivity, AgentSession, PiTarget, SessionActivity, Subagent, TerminalColors, TerminalContext, TerminalProgram, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
-import type { WorkspaceReader } from '../workspace-cli';
+import type { WorkspaceInventory, WorkspaceReader } from '../workspace-cli';
 import { workspaceSettingsPath } from '../workspace-settings';
 import type { PiProcess } from '../../shared/runtime-status';
 import type { AlertSource } from '../../shared/pi-alerts';
@@ -15,6 +15,7 @@ import { createPiSleepStore, verifyPiSleepPoint, type SleepingPi } from './pi-sl
 import type { InboxConversation } from './pi-inbox-state';
 import { trackCompletedTurn } from './completed-turn';
 import { prepareLaunch } from './agent';
+import { createBrowserTaskAuthority } from './browser-task-authority';
 import { hasPiFeature, piBrowserLabel, piChannelFromLabels, piNotifyLabel, type PiLaunchProfile } from './pi-launch';
 import type { LiveTerminal, SessionStream, TerminalControl, TerminalProvider } from './provider';
 import { isHerdrAddress, parseTerminalLink, terminalLink, type TerminalLinkRef } from '../../shared/workspace-links';
@@ -27,7 +28,11 @@ const sessionName = (key: string) => `ws-${key.slice(0, 29)}`;
 const headlessSize: TerminalSize = { cols: 100, rows: 30 };
 const headlessColors: TerminalColors = { foreground: '#fafafa', background: '#0a0a0a', cursor: '#fafafa' };
 
-type OpenSession = { address: string; notifyToken?: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number };
+type OpenSession = { address: string; notifyToken?: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number; taskDirectory?: BrowserTaskDirectory };
+const toBrowserContext = (root: string, context: TerminalContext): BrowserContext => context.kind === 'task' ? { root, taskId: context.id } : { root, workspaceTabId: context.id };
+function browserEndpoint(coreId: string, { address, piChannel, supportsBrowser, taskDirectory }: OpenSession, session: AgentSession): BrowserPiEndpoint | undefined {
+  if (supportsBrowser && piChannel) return { coreId, address, path: piChannel, taskDirectory, moduleId: session.kind === 'pi-session' ? session.terminalKey : session.id };
+}
 
 type AppSession = LiveTerminal & { name: string; labels: Record<string, unknown> & { [sessionLabel]: string } };
 
@@ -40,20 +45,97 @@ function insideTasks(tasksDir: string, cwd: string): boolean {
   return Boolean(subpath) && !isAbsolute(subpath) && subpath !== '..' && !subpath.startsWith(`..${sep}`);
 }
 
+async function verifiedBrowserTaskDirectory(root: string, directory: string): Promise<BrowserTaskDirectory | undefined> {
+  const taskRoot = join(root, 'tasks');
+  try {
+    const [tasksDir, path] = await Promise.all([realpath(taskRoot), realpath(directory)]);
+    if (!insideTasks(tasksDir, path)) return;
+    // Pin the resolved object while checking that it is still the directory
+    // named by the trusted catalog (and not a replacement or symlink).
+    const pinned = await openFile(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const expected = await pinned.stat({ bigint: true });
+      const [currentRoot, currentPath] = await Promise.all([realpath(taskRoot), realpath(directory)]);
+      if (currentRoot !== tasksDir || currentPath !== path) return;
+      const actual = await lstat(path, { bigint: true });
+      if (expected.isDirectory() && actual.isDirectory() && actual.dev === expected.dev && actual.ino === expected.ino) {
+        return { path, dev: String(actual.dev), ino: String(actual.ino) };
+      }
+    } finally { await pinned.close(); }
+  } catch { /* Missing or unverifiable directories are not Browser scopes. */ }
+}
+
 type SleepOptions = { profile: string; idleMs?: number; sweepMs?: number };
 const sleepable = ({ state, question }: AgentActivity) => !question && (state === 'idle' || state === 'done');
 
-export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiLaunchProfile | undefined, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string, subagentName?: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string, notifyEndpoint?: string, inboxDirectory?: (root: string) => string, sleepOptions?: SleepOptions) {
+export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiLaunchProfile | undefined, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string, subagentName?: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string, notifyEndpoint?: string, inboxDirectory?: (root: string) => string, sleepOptions?: SleepOptions,
+  onBrowserTaskScope?: (root: string, taskId: string, directory: BrowserTaskDirectory | undefined) => void) {
   const supportsDelegation = hasPiFeature(extensions, 'delegation');
   const idleMs = sleepOptions?.idleMs ?? 15 * 60_000;
   type ObservedSubagent = { name: string; mcpChannel?: string };
-  type ObservedAgent = { coreId: string; session: AgentSession; identityRank?: number; subagent?: ObservedSubagent; pid?: number; activity: AgentActivity; available: boolean; detachedSince: number; idleSince?: number; stop: () => void };
+  type ObservedAgent = { coreId: string; session: AgentSession; identityRank?: number; subagent?: ObservedSubagent; browser?: BrowserPiEndpoint; browserCoreRetired?: true; pid?: number; activity: AgentActivity; available: boolean; detachedSince: number; idleSince?: number; stop: () => void };
   type ObservedScreen = { context: TerminalContext; sessions: Map<string, ObservedAgent> };
   type SleepState = { store: ReturnType<typeof createPiSleepStore>; records: Map<string, SleepingPi>; ready: Promise<boolean>; timer: NodeJS.Timeout };
-  type Observation = { root: string; screens: Map<string, ObservedScreen>; stopSubagents?: () => void; discovered?: boolean; sleep?: SleepState };
+  type Observation = { root: string; screens: Map<string, ObservedScreen>; refresh(): void; stopSubagents?: () => void; discovered?: boolean; sleep?: SleepState;
+    browserScopes: Map<string, { check: number; directory: BrowserTaskDirectory | undefined }>;
+    browserCatalog?: { check: number; eligible: Set<string> }; browserRediscovery?: symbol; activityScan?: Promise<boolean> };
   let observation: Observation | undefined;
+  let browserTaskCheck = 0;
+  const taskAuthority = createBrowserTaskAuthority(watchBrowserLaunchEnd, onBrowserTaskScope);
+  const browserAuthority = (root: string, context: TerminalContext, endpoint: BrowserPiEndpoint) =>
+    context.kind !== 'task' || taskAuthority.allows(root, context.id, endpoint);
 
-  function observe(scope: Observation, context: TerminalContext, coreId: string, address: string, session: AgentSession, identityRank?: number, subagent?: ObservedSubagent) {
+  async function currentBrowserDirectory(root: string, task: WorkspaceInventory['tasks'][number] | undefined) {
+    if (!task || task.archived || task.error || !task.directory) return;
+    return verifiedBrowserTaskDirectory(root, task.directory);
+  }
+
+  function recordBrowserScope(scope: Observation, taskId: string, check: number, directory: BrowserTaskDirectory | undefined) {
+    if (observation !== scope) return false;
+    const previous = scope.browserScopes.get(taskId);
+    if (previous && check < previous.check) return sameBrowserTaskDirectory(directory, previous.directory);
+    scope.browserScopes.set(taskId, { check, directory });
+    if (!previous || !sameBrowserTaskDirectory(previous.directory, directory)) {
+      taskAuthority.noteDirectory(scope.root, taskId, directory);
+      onBrowserTaskScope?.(scope.root, taskId, directory);
+    }
+    return true;
+  }
+  const observedBrowserDirectory = (scope: Observation | undefined, context: TerminalContext) =>
+    context.kind === 'task' ? scope?.browserScopes.get(context.id) : undefined;
+
+  function beginBrowserTaskRefresh(root: string, taskIds?: readonly string[], onlyIfKnown = false) {
+    const scope = observation;
+    if (scope?.root !== root) return;
+    const knownTasks = () => [...taskAuthority.taskIds(root)].filter(id => !taskIds || taskIds.includes(id));
+    if (onlyIfKnown && !knownTasks().length) return;
+    const check = ++browserTaskCheck;
+    return async (tasks: readonly WorkspaceInventory['tasks'][number][], inventory?: 'refresh' | 'discovery') => {
+      if (observation !== scope) return;
+      if (inventory && (!scope.browserCatalog || scope.browserCatalog.check <= check)) {
+        const previous = scope.browserCatalog?.eligible;
+        const eligible = new Set<string>();
+        const seen = new Set<string>();
+        for (const task of tasks) {
+          if (seen.has(task.id)) eligible.delete(task.id);
+          else if (!task.archived && !task.error && task.directory) eligible.add(task.id);
+          seen.add(task.id);
+        }
+        if (inventory === 'refresh' && [...eligible].some(id => !previous?.has(id))) scope.browserRediscovery = Symbol();
+        scope.browserCatalog = { check, eligible };
+      }
+      // Include retained pins even when the observation has no screens yet.
+      // A Browser launch may also have registered while the catalog loaded.
+      await Promise.all(knownTasks().map(async id => {
+        const matching = tasks.filter(task => task.id === id);
+        const directory = await currentBrowserDirectory(root, matching.length === 1 ? matching[0] : undefined);
+        recordBrowserScope(scope, id, check, directory);
+      }));
+      if (inventory === 'refresh' && scope.browserRediscovery && scope.browserCatalog?.eligible.size && observation === scope) scope.refresh();
+    };
+  }
+
+  function observe(scope: Observation, context: TerminalContext, coreId: string, address: string, session: AgentSession, identityRank?: number, subagent?: ObservedSubagent, browser?: BrowserPiEndpoint, browserCheck?: number) {
     if (observation !== scope) return;
     const { root, screens } = scope;
     const screenKey = `${context.kind}:${context.id}`;
@@ -61,20 +143,31 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     if (!screen) screens.set(screenKey, screen = { context, sessions: new Map() });
     const { sessions } = screen;
     const previous = sessions.get(address);
-    if (previous?.coreId === coreId) {
+    const browserCoreRetired = previous?.coreId === coreId ? previous.browserCoreRetired : undefined;
+    const browserScope = observedBrowserDirectory(scope, context);
+    if (browserCoreRetired || (context.kind === 'task' && browser && (
+      (browserCheck !== undefined && browserScope && browserScope.check > browserCheck
+        && !sameBrowserTaskDirectory(browserScope.directory, browser.taskDirectory))
+      || !taskAuthority.bind(root, context.id, browser)))) browser = undefined;
+    if (previous?.coreId === coreId && previous.activity.state !== 'exited' && (!browser || !previous.browser || browser.path === previous.browser.path)) {
+      // A catalog rediscovery or UI reattachment cannot rebind the same
+      // observed launch to a replacement inode, even at the identical path.
       if (subagent) previous.subagent = subagent;
+      const browserChanged = browser && (!previous.browser || !sameBrowserTaskDirectory(browser.taskDirectory, previous.browser.taskDirectory));
+      if (browserChanged) previous.browser = browser;
       if (session.kind === 'pi-session' && session.terminalKey && previous.session.kind === 'pi-session' && !previous.session.terminalKey) {
         previous.session = session;
         previous.identityRank = identityRank;
         onActivity(root);
-      }
+      } else if (browserChanged) onActivity(root);
       return;
     }
-    // Do not keep exited reports across new sessions.
+    // Do not keep a replaced address or exited reports across new sessions.
+    if (previous) { previous.stop(); sessions.delete(address); }
     for (const [key, agent] of sessions) {
       if (agent.coreId !== coreId || agent.activity.state === 'exited') { agent.stop(); sessions.delete(key); }
     }
-    const entry: ObservedAgent = { coreId, session, identityRank, subagent, activity: { state: 'unknown', question: false }, available: false, detachedSince: Date.now(), stop: () => {} };
+    const entry: ObservedAgent = { coreId, session, identityRank, subagent, browser, browserCoreRetired, activity: { state: 'unknown', question: false }, available: false, detachedSince: Date.now(), stop: () => {} };
     sessions.set(address, entry);
     const completedTurn = trackCompletedTurn();
     entry.stop = provider.watchAgent(coreId, address, (activity, live, available = true) => {
@@ -124,7 +217,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
   function startObserving(root: string) {
     if (observation?.root === root) return;
     stopObserving();
-    const scope: Observation = { root, screens: new Map() };
+    const scope: Observation = { root, screens: new Map(), browserScopes: new Map(), refresh: () => void refresh() };
     observation = scope;
     let refreshing = false;
     let dirty = false;
@@ -132,11 +225,16 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       if (observation !== scope) return;
       if (refreshing) { dirty = true; return; }
       refreshing = true;
-      // An unavailable terminal provider must not prevent opening a workspace.
+      const intent = scope.browserRediscovery;
+      // Keep the intent on failure, but retry only on another refresh, not
+      // from the failing scan itself. There is at most one queued follow-up.
       try {
-        await restoreActivity(scope);
-        if (observation === scope && !scope.discovered) { scope.discovered = true; onActivity(root); }
-      } catch { /* Activity is optional. */ }
+        const complete = await restoreActivity(scope);
+        if (observation === scope) {
+          if (complete && scope.browserRediscovery === intent) scope.browserRediscovery = undefined;
+          if (!scope.discovered) { scope.discovered = true; onActivity(root); }
+        }
+      } catch { /* Activity is optional; the next authoritative refresh can retry. */ }
       finally {
         refreshing = false;
         if (dirty) { dirty = false; void refresh(); }
@@ -274,8 +372,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     return { id, name, address, parent, activity };
   }
 
-  async function findSubagents(peer: TerminalControl, root: string, taskId: string): Promise<(Subagent & { terminal: LiveTerminal })[]> {
-    const cwd = await taskDirectory(root, taskId);
+  async function findSubagents(peer: TerminalControl, root: string, taskId: string, knownCwd?: string): Promise<(Subagent & { terminal: LiveTerminal })[]> {
+    const cwd = knownCwd ?? await taskDirectory(root, taskId);
     const keys = identities(root, taskId, cwd, 'pi');
     const terminals = (await Promise.all(profiles.map(({ key }, index) => peer.list({
       ...subagentProfile(key), 'workspace-app-subagent-task': keys[index],
@@ -313,18 +411,25 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     return (await peer.list(labels)).filter(isAppSession);
   }
 
-  async function restoreActivity(scope: Observation): Promise<void> {
+  function restoreActivity(scope: Observation) {
+    if (observation !== scope) return Promise.resolve(false);
+    return scope.activityScan ??= scanActivity(scope).finally(() => { scope.activityScan = undefined; });
+  }
+
+  async function scanActivity(scope: Observation): Promise<boolean> {
     const { root } = scope;
+    const launchRevision = taskAuthority.revision();
     const peer = await provider.connect();
     const { coreId } = peer;
     let terminals: LiveTerminal[];
     try {
-      if (observation !== scope) return;
+      if (observation !== scope) return false;
       terminals = await peer.list();
     } finally { peer.close(); }
-    if (observation !== scope || !terminals.length) return;
+    if (observation !== scope) return false;
+    if (!terminals.length) return true;
     const workspaceCwd = await realpath(root);
-    if (observation !== scope) return;
+    if (observation !== scope) return false;
     const byTask = new Map<unknown, LiveTerminal[]>();
     for (const terminal of terminals) {
       const { labels } = terminal;
@@ -334,7 +439,11 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         const key = terminal.labels[sessionLabel];
         if (terminal.cwd === workspaceCwd && terminal.name === sessionName(key) && isTerminalKey(terminalKey)) {
           const rank = identities(root, { workspace: tabId }, workspaceCwd, 'pi', terminalKey).indexOf(key);
-          if (rank >= 0) observe(scope, { kind: 'workspace', id: tabId }, coreId, terminal.address, piSession(key, terminalKey), rank);
+          if (rank >= 0) {
+            const session = piSession(key, terminalKey);
+            observe(scope, { kind: 'workspace', id: tabId }, coreId, terminal.address, session, rank, undefined,
+              browserEndpoint(coreId, openPiSession(terminal, session), session));
+          }
         }
         continue;
       }
@@ -345,32 +454,51 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       if (entries) entries.push(terminal);
       else byTask.set(key, [terminal]);
     }
-    if (!byTask.size) return;
-    const { tasks } = await workspace.listTasks(root);
-    if (observation !== scope) return;
+    if (!byTask.size) return true;
+    const reconcile = beginBrowserTaskRefresh(root);
+    const check = browserTaskCheck;
+    const catalog = await workspace.listTasks(root);
+    if (observation !== scope || catalog.root !== root) return false;
+    const { tasks } = catalog;
+    await reconcile?.(tasks, 'discovery');
+    if (observation !== scope) return false;
     const candidates = tasks.flatMap(({ id, archived, error, directory }) => !archived && !error && directory ? [{ id, directory }] : []);
-    if (!candidates.length) return;
+    if (!candidates.length) return true;
     const tasksDir = await realpath(join(root, 'tasks'));
-    await Promise.all(candidates.map(async ({ id, directory }) => {
+    const scanned = await Promise.all(candidates.map(async ({ id, directory }) => {
       const cwd = await realpath(directory).catch(() => undefined);
-      if (!cwd || !insideTasks(tasksDir, cwd)) return;
+      if (!cwd) return false;
+      if (!insideTasks(tasksDir, cwd)) return;
       const keys = identities(root, id, cwd, 'pi');
-      for (const terminal of keys.flatMap(key => byTask.get(key) ?? [])) {
+      const matching = keys.flatMap(key => byTask.get(key) ?? []);
+      const needsPin = matching.some(terminal => terminal.labels[piBrowserLabel] === '1');
+      const checked = needsPin ? await verifiedBrowserTaskDirectory(root, directory) : undefined;
+      if (observation !== scope || (scope.browserCatalog && !scope.browserCatalog.eligible.has(id))) return;
+      if ((scope.browserCatalog && scope.browserCatalog.check > check) || launchRevision !== taskAuthority.revision()) return false;
+      const taskPin = checked?.path === cwd ? checked : undefined;
+      for (const terminal of matching) {
         if (isAppSession(terminal)) {
           if (matchesPiTask(terminal, cwd, keys)) {
             const label = terminal.labels[moduleLabel];
             const moduleKey = isTerminalKey(label) ? label : undefined;
             const sessionKey = terminal.labels[sessionLabel];
             const rank = moduleKey ? identities(root, id, cwd, 'pi', moduleKey).indexOf(sessionKey) : -1;
-            observe(scope, { kind: 'task', id }, coreId, terminal.address, piSession(sessionKey, rank >= 0 ? moduleKey : undefined), rank >= 0 ? rank : undefined);
+            const session = piSession(sessionKey, rank >= 0 ? moduleKey : undefined);
+            observe(scope, { kind: 'task', id }, coreId, terminal.address, session, rank >= 0 ? rank : undefined, undefined,
+              rank >= 0 || keys.includes(sessionKey) ? browserEndpoint(coreId, openPiSession(terminal, session, taskPin), session) : undefined, check);
           }
         } else {
           const child = subagentFromTerminal(terminal, cwd);
-          if (child) observe(scope, { kind: 'task', id }, coreId, child.address, { kind: 'subagent', id: child.id }, undefined,
-            { name: child.name, mcpChannel: piChannelFromLabels(terminal.labels) });
+          if (child) {
+            const session = { kind: 'subagent', id: child.id } as const;
+            observe(scope, { kind: 'task', id }, coreId, child.address, session, undefined,
+              { name: child.name, mcpChannel: piChannelFromLabels(terminal.labels) }, browserEndpoint(coreId, openPiSession(terminal, session, taskPin), session), check);
+          }
         }
       }
+      if (needsPin && !taskPin) return false;
     }));
+    return observation === scope && !scanned.includes(false);
   }
 
   async function taskDirectory(root: string, taskId: string): Promise<string> {
@@ -396,14 +524,21 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
 
   const piSession = (key: string, terminalKey?: string): AgentSession => ({ kind: 'pi-session', key, terminalKey });
 
-  function openPiSession(terminal: LiveTerminal, session: AgentSession): OpenSession {
-    const token = terminal.labels[piNotifyLabel];
-    return { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1',
-      notifyToken: isTerminalKey(token) ? token : undefined, session };
+  function matchesBrowserTask(terminal: LiveTerminal, session: AgentSession, root: string, taskId: string, cwd: string) {
+    const keys = identities(root, taskId, cwd, 'pi');
+    if (session.kind === 'pi-session') return isAppSession(terminal) && matchesPiTask(terminal, cwd, keys);
+    return profiles.some(({ key }, i) => terminal.labels['workspace-app-subagent-profile'] === key
+      && terminal.labels['workspace-app-subagent-task'] === keys[i]) && subagentFromTerminal(terminal, cwd)?.id === session.id;
   }
 
-  function openSession(terminal: AppSession, program: TerminalProgram, terminalKey?: string): OpenSession {
-    return program === 'pi' ? openPiSession(terminal, piSession(terminal.labels[sessionLabel], terminalKey)) : { address: terminal.address };
+  function openPiSession(terminal: LiveTerminal, session: AgentSession, taskDirectory?: BrowserTaskDirectory): OpenSession {
+    const token = terminal.labels[piNotifyLabel];
+    return { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1',
+      notifyToken: isTerminalKey(token) ? token : undefined, session, taskDirectory };
+  }
+
+  function openSession(terminal: AppSession, program: TerminalProgram, terminalKey?: string, taskDirectory?: BrowserTaskDirectory): OpenSession {
+    return program === 'pi' ? openPiSession(terminal, piSession(terminal.labels[sessionLabel], terminalKey), taskDirectory) : { address: terminal.address };
   }
 
   async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, colors: TerminalColors, terminalKey: string,
@@ -412,6 +547,14 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     const cwd = context.kind === 'task' ? await taskDirectory(root, context.id) : await realpath(root);
     // Keep task session keys stable; workspace sessions have their own namespace.
     const contextKey = context.kind === 'task' ? context.id : { workspace: context.id };
+    const taskPin = program === 'pi' && context.kind === 'task' ? await verifiedBrowserTaskDirectory(root, cwd) : undefined;
+    function rememberLaunch(opened: OpenSession) {
+      if (context.kind === 'task' && opened.session) {
+        const endpoint = browserEndpoint(peer.coreId, opened, opened.session);
+        if (endpoint) taskAuthority.bind(root, context.id, endpoint);
+      }
+      return opened;
+    }
     const keys = identities(root, contextKey, cwd, program, terminalKey);
     const [key] = keys;
     const labels: Record<string, string> = { [sessionLabel]: key };
@@ -430,7 +573,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         || (context.kind === 'workspace' && existing.labels[generalTabLabel] !== context.id))) {
         await peer.setLabels(existing.address, labels).then(() => { if (taskKey) onSubagentsChanged(root); }, () => {});
       }
-      return { ...openSession(existing, program, terminalKey), identityRank: keys.indexOf(existing.labels[sessionLabel]) };
+      return rememberLaunch({ ...openSession(existing, program, terminalKey, taskPin), identityRank: keys.indexOf(existing.labels[sessionLabel]) });
     }
     const scope = observation?.root === root ? observation : undefined;
     const sleep = program === 'pi' && context.kind === 'task' ? scope?.sleep : undefined;
@@ -460,12 +603,12 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       // A leading slash in the assignment must not become a Pi command.
       const args = sessionFile ? ['--session', sessionFile] : startup ? ['--', `Task assignment:\n\n${startup.prompt}`] : [];
       const address = await peer.launch({ argv: [...plan.argv, ...args], cwd, size, colors, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
-      return { address, notifyToken: plan.labels[piNotifyLabel], piChannel: plan.piChannel, supportsBrowser: plan.labels[piBrowserLabel] === '1', session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 };
+      return rememberLaunch({ address, notifyToken: plan.labels[piNotifyLabel], piChannel: plan.piChannel, supportsBrowser: plan.labels[piBrowserLabel] === '1', taskDirectory: taskPin, session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 });
     } catch (error) {
       const live = await findLive(peer, cwd, key).catch(() => undefined);
-      const concurrent = live && openSession(live, program, terminalKey);
+      const concurrent = live && openSession(live, program, terminalKey, taskPin);
       if (!concurrent || concurrent.piChannel !== plan.piChannel) await plan.discard();
-      if (concurrent) return { ...concurrent, identityRank: 0 };
+      if (concurrent) return rememberLaunch({ ...concurrent, identityRank: 0 });
       throw error;
     }
   }
@@ -507,7 +650,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         const context: TerminalContext = { kind: 'task', id: saved.taskId };
         const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, saved.terminalKey, { sessionFile: record.sessionFile });
         if (!opened.session) throw new Error('Could not resume the Pi conversation.');
-        observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank);
+        observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank, undefined, browserEndpoint(peer.coreId, opened, opened.session));
         return { context, address: opened.address, coreId: peer.coreId, session: opened.session };
       }
       const file = await openFile(record.sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
@@ -524,7 +667,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const context: TerminalContext = record.taskId ? { kind: 'task', id: record.taskId } : { kind: 'workspace', id: record.tabId ?? randomUUID() };
       const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, randomUUID(), { sessionFile: record.sessionFile });
       if (!opened.session) throw new Error('Could not resume the Pi conversation.');
-      observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank);
+      observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank, undefined, browserEndpoint(peer.coreId, opened, opened.session));
       return { context, address: opened.address, coreId: peer.coreId, session: opened.session };
     } finally { peer.close(); }
   }
@@ -541,6 +684,31 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const source = sessions.get(address);
       if (source?.coreId === coreId) return { context, session: source.session, coreId, address };
     }
+  }
+
+  function retireObservedBrowserCore(coreId: string) {
+    // Activity subscriptions may still hold the old snapshots after a
+    // separate Browser subscription confirms the provider has moved on.
+    for (const { sessions } of observation?.screens.values() ?? []) {
+      for (const entry of sessions.values()) if (entry.coreId === coreId) entry.browserCoreRetired = true;
+    }
+    taskAuthority.retireCore(coreId);
+  }
+
+  function watchBrowserLaunchEnd({ coreId, address }: BrowserPiEndpoint, ended: (reason?: BrowserLaunchEnd) => void) {
+    // Independent of visible terminals and workspace observations. An
+    // unreachable core alone is not proof of terminal exit.
+    let processId: number | undefined;
+    return provider.watchAgent(coreId, address, (activity, _live, available) => {
+      if (available !== false && activity.state === 'exited') ended('terminal-exit');
+    }, pid => {
+      if (pid === undefined) return;
+      if (processId !== undefined && processId !== pid) ended('terminal-exit');
+      processId = pid;
+    }, () => {
+      retireObservedBrowserCore(coreId);
+      ended('core-mismatch');
+    });
   }
 
   function interactiveView(id: string) {
@@ -634,7 +802,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         try {
           const terminalKey = randomUUID();
           const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, terminalKey, { prompt, checkScope });
-          if (scope && opened.session) observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank);
+          if (scope && opened.session) observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank, undefined,
+            browserEndpoint(peer.coreId, opened, opened.session));
           return { terminalKey, address: opened.address, coreId: peer.coreId };
         } finally { peer.close(); }
       });
@@ -737,15 +906,18 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
             if (!source || source.context.kind !== context.kind || source.context.id !== context.id) throw new Error('This Pi source is unavailable.');
             const live = await findAlertTerminal(peer, source);
             if (!live) throw new Error('The Pi source is no longer running.');
-            opened = openPiSession(live, source.session);
+            const cwd = context.kind === 'task' && live.labels[piBrowserLabel] === '1' ? await taskDirectory(root, context.id).catch(() => undefined) : undefined;
+            const taskPin = cwd && matchesBrowserTask(live, source.session, root, context.id, cwd) ? await verifiedBrowserTaskDirectory(root, cwd) : undefined;
+            opened = openPiSession(live, source.session, taskPin);
           } else if (target.kind === 'subagent') {
-            const child = (await findSubagents(peer, root, context.id)).find(({ id }) => id === target.id);
+            const cwd = await taskDirectory(root, context.id);
+            const child = (await findSubagents(peer, root, context.id, cwd)).find(({ id }) => id === target.id);
             if (!child) throw new Error('This subagent terminal is no longer running.');
-            opened = openPiSession(child.terminal, { kind: 'subagent', id: child.id });
+            opened = openPiSession(child.terminal, { kind: 'subagent', id: child.id }, await verifiedBrowserTaskDirectory(root, cwd));
           } else if (target.kind === 'pi-session') {
             const cwd = await taskDirectory(root, context.id);
             const lead = await findFirstLive(peer, cwd, [target.key], identities(root, context.id, cwd, 'pi'));
-            if (lead) opened = openSession(lead, 'pi');
+            if (lead) opened = openSession(lead, 'pi', undefined, await verifiedBrowserTaskDirectory(root, cwd));
             else {
               const saved = await scope?.sleep?.store.get(target.key);
               if (!saved || saved.taskId !== context.id || saved.cwd !== cwd || !identities(root, context.id, cwd, 'pi', saved.terminalKey).includes(saved.key)) {
@@ -762,7 +934,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
           const stream = await peer.attach(address, size, colors);
           const id = randomUUID();
           views.set(id, { stream, coreId: peer.coreId, root, context, ...opened });
-          if (scope && session) observe(scope, context, peer.coreId, address, session, opened.identityRank);
+          if (scope && session) observe(scope, context, peer.coreId, address, session, opened.identityRank, undefined, browserEndpoint(peer.coreId, opened, session));
           return id;
         } catch (error) {
           peer.close();
@@ -799,17 +971,76 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     },
     browserChannelForAttachment(scope: BrowserContext, id: string) {
       const active = views.get(id);
-      if (active?.supportsBrowser && active.piChannel && !active.readOnly && active.root === scope.root
+      if (active?.session && !active.readOnly && active.root === scope.root
         && active.context.id === (active.context.kind === 'task' ? scope.taskId : scope.workspaceTabId)) {
-        return { path: active.piChannel, coreId: active.coreId, address: active.address };
+        const observed = observation?.root === scope.root ? observation : undefined;
+        const screen = observed?.screens.get(`${active.context.kind}:${active.context.id}`);
+        const launch = screen?.sessions.get(active.address);
+        const browserScope = observedBrowserDirectory(observed, active.context);
+        if (launch?.browserCoreRetired || (active.context.kind === 'task' && (!active.taskDirectory
+          || !sameBrowserTaskDirectory(launch?.browser?.taskDirectory, active.taskDirectory)
+          || (browserScope && !sameBrowserTaskDirectory(browserScope.directory, active.taskDirectory))))) return;
+        const endpoint = browserEndpoint(active.coreId, active, active.session);
+        if (endpoint && browserAuthority(scope.root, active.context, endpoint)) return endpoint;
       }
     },
-    watchBrowserTerminalEnd({ coreId, address }: { coreId: string; address: string }, ended: () => void) {
-      // Independent of workspace activity observation, which stops when the
-      // workspace changes. A disconnected/unreachable core is not an exit.
-      return provider.watchAgent(coreId, address, (activity, _live, available) => {
-        if (available !== false && activity.state === 'exited') ended();
-      }, () => {});
+    beginBrowserTaskRefresh,
+    browserLaunches(root: string) {
+      const scope = observation;
+      if (scope?.root !== root) return [];
+      return [...scope.screens.values()].flatMap(({ context, sessions }) => {
+        const browserScope = observedBrowserDirectory(scope, context);
+        return [...sessions.values()].flatMap(agent => agent.browser && !agent.browserCoreRetired && agent.activity.state !== 'exited'
+          && browserAuthority(root, context, agent.browser) && (!browserScope || sameBrowserTaskDirectory(browserScope.directory, agent.browser.taskDirectory))
+          ? [{ context: toBrowserContext(root, context), endpoint: agent.browser }] : []);
+      });
+    },
+    async isBrowserLaunchLive(identity: BrowserContext & BrowserPiEndpoint, coreMismatch?: () => void) {
+      const scope = observation;
+      if (scope?.root !== identity.root) return false;
+      const screen = scope.screens.get(identity.taskId === undefined ? `workspace:${identity.workspaceTabId}` : `task:${identity.taskId}`);
+      const entry = screen?.sessions.get(identity.address);
+      const current = () => {
+        const browserScope = screen && observedBrowserDirectory(scope, screen.context);
+        return observation === scope && !!screen && screen.sessions.get(identity.address) === entry
+          && browserAuthority(identity.root, screen.context, identity) && !entry?.browserCoreRetired && entry?.activity.state !== 'exited'
+          && (!browserScope || sameBrowserTaskDirectory(browserScope.directory, identity.taskDirectory));
+      };
+      if (!entry || !screen || !current() || entry.coreId !== identity.coreId || entry.browser?.path !== identity.path
+        || !sameBrowserTaskDirectory(entry.browser.taskDirectory, identity.taskDirectory)) return false;
+      const peer = await provider.connect();
+      let live: LiveTerminal | undefined;
+      try {
+        if (peer.coreId !== identity.coreId) {
+          retireObservedBrowserCore(identity.coreId);
+          coreMismatch?.();
+          return false;
+        }
+        live = await findAlertTerminal(peer, { context: screen.context, session: entry.session, coreId: identity.coreId, address: identity.address });
+      } finally { peer.close(); }
+      if (!current() || !live || live.labels[piBrowserLabel] !== '1' || piChannelFromLabels(live.labels) !== identity.path) return false;
+      const { taskId, root } = identity;
+      if (taskId !== undefined) {
+        // A live Herdr address and correct labels do not prove the task still
+        // exists in the same canonical directory. Check after the provider read.
+        const check = ++browserTaskCheck;
+        const task = await workspace.readTask(root, taskId).catch(() => undefined);
+        if (!task || task.id !== taskId) {
+          // A failed briefing read may mean deletion or a transient error.
+          // Only a successful trusted inventory can distinguish those cases.
+          const reconcile = beginBrowserTaskRefresh(root, [taskId], true);
+          const catalog = reconcile && await workspace.listTasks(root).catch(() => undefined);
+          if (catalog?.root === root) await reconcile?.(catalog.tasks);
+          return false;
+        }
+        const directory = await currentBrowserDirectory(root, task);
+        if (!recordBrowserScope(scope, taskId, check, directory) || !directory || !sameBrowserTaskDirectory(directory, identity.taskDirectory)
+          || !matchesBrowserTask(live, entry.session, root, taskId, directory.path)) return false;
+      }
+      return current();
+    },
+    watchBrowserTerminalEnd(endpoint: BrowserPiEndpoint, ended: (reason?: BrowserLaunchEnd) => void) {
+      return taskAuthority.watch(endpoint, ended) ?? watchBrowserLaunchEnd(endpoint, ended);
     },
     piChannelForAttachment(id: string): string {
       const { piChannel } = view(id);

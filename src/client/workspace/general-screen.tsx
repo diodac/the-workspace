@@ -1,7 +1,8 @@
 import { useLayoutEffect, useState } from 'react';
 import { Globe } from 'lucide-react';
 import { BrowserLinkNavigation } from '../browser-link-navigation';
-import { useBrowserLinks } from './browser-links';
+import { useAgentBrowserRequests, useBrowserLinks } from './browser-links';
+import type { BrowserPlacementRequest } from '../../shared/browser';
 import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browser-view';
 import { readBrowserUrls, restoreBrowserLayout } from './browser-layout';
 import { isTerminalKey } from '../../shared/desktop-api';
@@ -68,8 +69,9 @@ function matchesAgent({ id, value }: ZoneModule<GeneralModule>, { session }: Pic
   return value === 'pi' && session.kind === 'pi-session' && session.terminalKey === id;
 }
 
-export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piScrollSensitivity, piNavigation }: {
-  root: string; id: string; active: boolean; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
+export function GeneralScreen({ root, id, active, visited, agents, onCompletionsSeen, piScrollSensitivity, piNavigation, browserRequests, onBrowserRequestHandled }: {
+  root: string; id: string; active: boolean; visited: boolean; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
+  browserRequests?: readonly BrowserPlacementRequest[]; onBrowserRequestHandled?(id: string): void;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
 }) {
   const key = storageKey(root, id);
@@ -93,6 +95,9 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
   });
   const browserLinks = useBrowserLinks({ root, workspaceTabId: id }, active, browserTerminals,
     (source, id) => showPreview(source, 'browser', { newInstanceId: id }));
+  useAgentBrowserRequests(browserRequests, request => showPreview(request.moduleId, 'browser', {
+    automatic: !active, fallbackToFirst: true, newInstanceId: request.id,
+  }), onBrowserRequestHandled);
   const previews = useWorkspacePreviews<GeneralModule, GeneralLayout>(key, setLayout, showPreview);
   const { canvas, openCanvas } = useCanvasPreview(showPreview);
   const { image, response } = previews;
@@ -147,6 +152,10 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
         if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]}
           onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />;
         if (module === 'browser') return <BrowserView root={root} workspaceTabId={id} id={moduleId}
+          requested={browserRequests?.some(({ id }) => id === moduleId)} onRequestResult={(mounted) => {
+            if (!mounted) close(moduleId);
+            onBrowserRequestHandled?.(moduleId);
+          }}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
           piTerminals={browserTerminals} takeLink={browserLinks.take} initialUrl={layout.browserUrls[moduleId]}
           onTabInfo={(info) => setBrowserTabs(current => {
@@ -179,6 +188,7 @@ export function GeneralScreen({ root, id, active, agents, onCompletionsSeen, piS
             focusSource={focusSource} onImage={(source) => previews.openImage(moduleId, source)} />
             : <p role="status" className="p-3 text-sm text-muted-foreground">No saved Pi conversation.</p>;
         }
+        if (!visited) return null;
         if (isTerminalLink(module)) return <TerminalObserver root={root} context={{ kind: 'workspace', id }} href={module} state={state} actionsHost={actionsHost}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
         return <TerminalView root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
