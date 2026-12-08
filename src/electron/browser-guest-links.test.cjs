@@ -130,6 +130,27 @@ test('a guest supports delayed sign-in popups and only opens verified modified-c
   const loginId = await waitForSource(login);
   assert.equal(await desktop.evaluate(({ webContents }, loginId) =>
     webContents.fromId(loginId).executeJavaScript('opener.document.title'), loginId), 'Source fixture');
+  const browserTabs = page.getByRole('tablist', { name: 'Browser tabs' });
+  const popupTab = browserTabs.getByRole('tab', { name: 'Popup' });
+  const sourceTab = browserTabs.getByRole('tab', { name: '127.0.0.1' });
+  const sourceAddress = page.getByRole('combobox', { name: 'Browser address' });
+  const popupAddress = page.getByRole('textbox', { name: 'Popup address' });
+  const visibleGuestIds = () => desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children
+    .filter(view => view.webContents && view.getVisible()).map(view => view.webContents.id));
+  assert.equal(await popupTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await popupTab.locator('svg.lucide-square-arrow-out-up-right').count(), 1);
+  assert.equal(await sourceAddress.isVisible(), false);
+  assert.equal(await popupAddress.isVisible(), true);
+  await sourceTab.click();
+  assert.equal(await waitForSource(source), guestId);
+  assert.equal(await sourceTab.getAttribute('aria-selected'), 'true');
+  assert.equal(await sourceAddress.isVisible(), true);
+  assert.equal(await popupAddress.isVisible(), false);
+  assert.deepEqual(await visibleGuestIds(), [guestId]);
+  await sourceTab.press('ArrowRight');
+  assert.equal(await waitForSource(login), loginId, 'Switching back restores the same live popup');
+  assert.equal(await popupTab.getAttribute('aria-selected'), 'true');
+  assert.deepEqual(await visibleGuestIds(), [loginId]);
   await closePopup.click();
   assert.equal(await waitForSource(source), guestId);
   await script(`(() => {

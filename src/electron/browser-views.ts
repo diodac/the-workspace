@@ -366,15 +366,20 @@ export function createBrowserViews({ View, profile, nativePopups = false, openEx
       const { action, token } = (input ?? {}) as Record<string, unknown>;
       if (!isTerminalKey(token)) throw new Error(popupUnavailable);
       if (action === 'present') {
-        const { sequence, bounds, chrome, viewport, sharePicker } = input as Record<string, unknown>;
+        const { sequence, bounds, chrome, viewport, sharePicker, popover } = input as Record<string, unknown>;
         const boundsRect = readBounds(bounds), chromeRect = readBounds(chrome);
         const viewportRect = readBounds({ ...(viewport as object), x: 0, y: 0 });
         if (typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence <= 0 || !viewportRect
           || boundsRect === undefined || chromeRect === undefined) throw new Error(popupUnavailable);
         return entry.view.popupCommand({ action, token, sequence, bounds: boundsRect, chrome: chromeRect, viewport: viewportRect,
-          ...(boundsRect === null && sharePicker === true && { sharePicker: true }) });
+          ...(boundsRect === null && sharePicker === true && { sharePicker: true }),
+          ...(boundsRect === null && popover === true && { popover: true }) });
       } else if (action === 'close') {
         entry.view.popupCommand({ action, token });
+      } else if (action === 'select') {
+        const { tab } = input as Record<string, unknown>;
+        if ((tab !== 'source' && tab !== 'popup') || !foreground(owner)) throw new Error(popupUnavailable);
+        entry.view.popupCommand({ action, token, tab });
       } else throw new Error(popupUnavailable);
     },
     suspendPopups(owner: BrowserWindow, close: boolean) {
@@ -487,7 +492,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   if (popupSurface) layout = { kind: 'source', token: randomUUID() };
   let shareDocument: string | undefined;
   let sharePickerCover = false;
-  const find = createBrowserFind(owner, contents, scope.id, () => !closed && placed && !popup?.active() && Boolean(state.url) && !state.loading
+  const find = createBrowserFind(owner, contents, scope.id, () => !closed && placed && !popup?.showing() && Boolean(state.url) && !state.loading
     && !owner.isDestroyed() && !owner.isMinimized() && !contents.isDestroyed() && !contents.isLoadingMainFrame(), publishFind);
   let loadingTimer: ReturnType<typeof setTimeout> | undefined;
   // An issued command is fenced before Electron reports its start. A late
@@ -567,7 +572,9 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       placed = false;
       placedLayout = undefined;
       view.setVisible(false);
-      popup.hide();
+      // A toolbar popover covers the source, not its background popup tab.
+      if (layout.kind !== 'source' || !command.popover) popup.hide();
+      else popup.sourcePosition(undefined);
       linkOpening = undefined;
       find.reset();
       if (grant) void clearPointer();
@@ -600,7 +607,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
         || y < Math.ceil((chrome.y + chrome.height) * zoom) || next.width < 200 * zoom) { concealCurrent(); return false; }
       if (!popup.present(layout.page, next, unchanged)) return false;
     } else {
-      if (chrome || popup.active() || layout.page !== layoutPage()) return false;
+      if (chrome || popup.showing() || layout.page !== layoutPage()) return false;
       if (!unchanged) {
         view.setVisible(false);
         view.setBounds(next);
@@ -626,9 +633,9 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   }
   function syncLayout(force = false) {
     if (!popup || !layout) return;
-    const opened = state.popup?.kind === 'open' ? state.popup : undefined;
-    const kind = opened ? 'popup' : 'source';
-    const page = opened ? opened.page?.token : layoutPage();
+    const selected = state.popup?.kind === 'open' && state.popup.selected ? state.popup : undefined;
+    const kind = selected ? 'popup' : 'source';
+    const page = selected ? selected.page?.token : layoutPage();
     const viewport = owner.isDestroyed() ? undefined : viewportKey().key;
     if (!force && kind === layout.kind && page === layout.page && viewport === layoutViewport) return;
     layoutViewport = viewport;
@@ -811,7 +818,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       sourceDocument: () => foreground(owner) && !externalNavigation && !externalInPage ? layoutPage() : undefined,
       changed: () => {
         if (closed || contents.isDestroyed()) return;
-        if (popup?.active()) {
+        if (popup?.showing()) {
           find.reset();
           discardLink();
         }
@@ -820,7 +827,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     });
   } else contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   if (followGuestLink) installBrowserGuestLinks(contents, () => {
-    if (busy || !state.externalPage || popup?.active() || !foreground(owner) || !contents.isFocused()) return;
+    if (busy || !state.externalPage || popup?.showing() || !foreground(owner) || !contents.isFocused()) return;
     const url = approvedExternalUrl();
     if (url) return { token: state.externalPage, url };
   }, followGuestLink);
@@ -829,8 +836,8 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     // A window-open disposition doesn't prove which guest link was clicked.
     const url = browserUrl(params.linkURL);
     const page = state.externalPage;
-    if (!url || !page || !contents.isFocused() || !foreground(owner) || popup?.active()) return;
-    offerLink(url.href, () => page === state.externalPage && Boolean(approvedExternalUrl()) && foreground(owner) && !popup?.active());
+    if (!url || !page || !contents.isFocused() || !foreground(owner) || popup?.showing()) return;
+    offerLink(url.href, () => page === state.externalPage && Boolean(approvedExternalUrl()) && foreground(owner) && !popup?.showing());
   });
   contents.on('login', (event) => event.preventDefault());
   contents.on('did-start-navigation', ({ isMainFrame, isSameDocument, url, initiator }) => {
@@ -1094,7 +1101,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       popup.command(command);
     },
     externalUrl(page: string) {
-      if (page !== state.externalPage || popup?.active() || !foreground(owner)) return;
+      if (page !== state.externalPage || popup?.showing() || !foreground(owner)) return;
       return approvedExternalUrl();
     },
     sharedCard(identity: BrowserChannelIdentity) {
@@ -1183,7 +1190,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     },
     async command(command: BrowserCommand) {
       if (closed) return;
-      if (popup?.active() && command.action !== 'place' && command.action !== 'stop') return;
+      if (popup?.showing() && command.action !== 'place' && command.action !== 'stop') return;
       if (command.action === 'place') {
         if (popup) return; // Popup-capable placements require a matching layout revision.
         const bounds = command.bounds;

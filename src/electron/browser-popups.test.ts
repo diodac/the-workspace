@@ -117,8 +117,8 @@ function fixture(t: TestContext) {
   const layout = (card: BrowserScope = scope, options: Partial<Extract<BrowserPopupCommand, { action: 'present' }>> = {}) => {
     const token = states.get(card.id)?.popupLayout?.token;
     assert.ok(token);
-    const child = status(card)?.kind === 'open';
-    const chrome = child ? { ...place.bounds, height: browserPopupBarHeight } : null;
+    const child = status(card);
+    const chrome = child?.kind === 'open' && child.selected ? { ...place.bounds, height: browserPopupBarHeight } : null;
     const bounds = chrome ? { ...place.bounds, y: chrome.y + chrome.height, height: place.bounds.height - chrome.height } : place.bounds;
     return { action: 'present' as const, token, sequence: ++sequence, bounds, chrome,
       viewport: { width: Math.round(windowState.width / windowState.zoom), height: Math.round(windowState.height / windowState.zoom) }, ...options };
@@ -648,6 +648,47 @@ test('native child is adopted as supplied, nested popup denied, actual address g
   assert.deepEqual(opener.calls, [], 'Old acknowledgements and legacy placement cannot restore source');
   await f.popup(recovery);
   assert.deepEqual(opener.calls, [false, recovery.bounds, true]);
+});
+
+test('selecting the source keeps the popup alive and fences both native placements', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t);
+  const source = await f.mount();
+  await f.navigate();
+  assert.equal(await f.present(), true);
+  const child = f.attach(source.contents);
+  const childView = f.latestView();
+  const opened = f.status();
+  assert.ok(opened?.kind === 'open' && opened.selected);
+  const before = f.layout();
+  const select = (tab: 'source' | 'popup', token = opened.token) => f.popup({ action: 'select', token, tab });
+
+  await select('source', randomUUID());
+  assert.equal(f.layout().token, before.token, 'A stale tab cannot select a different popup');
+  await select('source');
+  assert.equal(await f.popup(before), false, 'A stale popup placement cannot cover source chrome');
+  const sourceLayout = f.layout();
+  assert.equal(await f.popup(sourceLayout), true);
+  assert.equal(source.visible, true);
+  assert.equal(childView.visible, false);
+  child.commit(targetUrl);
+  t.mock.timers.tick(browserPopupPresentationMs + 1);
+  assert.equal(child.destroyed, false, 'A background commit needs no presentation acknowledgement');
+  assert.equal(f.layout().token, sourceLayout.token, 'A background commit does not disturb the source');
+  await f.popup(f.layout(f.scope, { bounds: null, popover: true }));
+  assert.equal(child.destroyed, false, 'A source toolbar popover does not close the background popup');
+  assert.equal(await f.present(), true);
+
+  await select('popup');
+  assert.equal(source.visible, false);
+  assert.equal(childView.visible, false, 'The popup waits for the selected tab’s geometry');
+  assert.equal(await f.popup(sourceLayout), false, 'A stale source placement cannot cover popup chrome');
+  assert.equal(await f.present(), true);
+  assert.equal(childView.visible, true);
+  await select('source');
+  assert.equal(await f.present(), true);
+  await f.navigate(`${sourceUrl}?other=1`);
+  assert.equal(child.destroyed, true, 'Navigating the original page still closes its popup');
 });
 
 test('unacknowledged committed child has a bounded lifetime even with URL churn', async t => {

@@ -45,6 +45,7 @@ function committedPage(contents: WebContents) {
 
 type Child = {
   token: string;
+  selected: boolean;
   adoptionTimer?: ReturnType<typeof setTimeout>;
   loadTimer?: ReturnType<typeof setTimeout>;
   presentation?: { until: number; timer: ReturnType<typeof setTimeout> };
@@ -171,7 +172,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       target.view?.setVisible(false);
       target.hasCommitted = true;
       target.page = { token: randomUUID(), ...actual };
-      awaitPresentation(target);
+      if (target.selected) awaitPresentation(target);
       changed();
     }
     guest.on('did-navigate', (_event, url) => commit(url));
@@ -192,7 +193,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       const url = browserUrl(params.linkURL);
       const page = target.page;
       function verify() {
-        if (!page || child !== target || target.page !== page || target.presentation || owner.isDestroyed()
+        if (!page || child !== target || !target.selected || target.page !== page || target.presentation || owner.isDestroyed()
           || !owner.isFocused() || !owner.isVisible() || owner.isMinimized() || guest.isDestroyed() || guest.isLoadingMainFrame()) return false;
         const live = committedPage(guest);
         return live?.url === page.url && live.process === page.process && live.routing === page.routing;
@@ -214,7 +215,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       return deny;
     }
     notice = undefined;
-    const target: Child = { token: randomUUID() };
+    const target: Child = { token: randomUUID(), selected: true };
     target.adoptionTimer = setTimeout(() => failAdoption(target), initialLoadMs);
     target.adoptionTimer.unref();
     child = creating = target;
@@ -246,8 +247,9 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
 
   return {
     active: () => Boolean(child),
+    showing: () => Boolean(child?.selected),
     state(): BrowserPopupState {
-      if (child) return { kind: 'open', token: child.token,
+      if (child) return { kind: 'open', token: child.token, selected: child.selected,
         page: child.page && { token: child.page.token, url: child.page.url } };
       return { kind: 'idle', notice };
     },
@@ -256,7 +258,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     },
     conceal() {
       child?.view?.setVisible(false);
-      if (child?.page) awaitPresentation(child);
+      if (child?.selected && child.page) awaitPresentation(child);
     },
     hide() {
       bounds = undefined;
@@ -265,7 +267,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     present(expected: string, next: Rectangle, unchanged: boolean) {
       const target = child;
       const page = target?.page;
-      if (!target?.view || !target.contents || page?.token !== expected) return false;
+      if (!target?.selected || !target.view || !target.contents || page?.token !== expected) return false;
       if (target.presentation && performance.now() >= target.presentation.until) {
         finish(target, presentationFailure);
         return false;
@@ -284,8 +286,15 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       if (child && (close || !child.contents)) finish(child);
     },
     async whenClosed() { await Promise.all(closing); },
-    command({ token }: BrowserPopupControl) {
-      if (child?.token === token) finish(child);
+    command(command: BrowserPopupControl) {
+      const target = child;
+      if (!target || target.token !== command.token) return;
+      if (command.action === 'close') { finish(target); return; }
+      const selected = command.tab === 'popup';
+      if (selected === target.selected) return;
+      target.selected = selected;
+      if (!selected) clearPresentation(target);
+      changed();
     },
   };
 }

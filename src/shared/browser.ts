@@ -25,10 +25,12 @@ export const browserPopupBarHeight = 72;
 export const isLegacyManualBrowserId = (id: string) => id[14] === '8';
 export type BrowserPopupState =
   | { kind: 'idle'; notice?: string }
-  | { kind: 'open'; token: string; page?: { token: string; url: string } };
-export type BrowserPopupControl = { action: 'close'; token: string };
+  | { kind: 'open'; token: string; selected: boolean; page?: { token: string; url: string } };
+export type BrowserPopupTab = 'source' | 'popup';
+export type BrowserPopupControl = { action: 'close'; token: string } | { action: 'select'; token: string; tab: BrowserPopupTab };
 export type BrowserPopupCommand = BrowserPopupControl
-  | { action: 'present'; token: string; sequence: number; bounds: BrowserBounds | null; sharePicker?: true; chrome: BrowserBounds | null; viewport: { width: number; height: number } };
+  | { action: 'present'; token: string; sequence: number; bounds: BrowserBounds | null; sharePicker?: true; popover?: true;
+      chrome: BrowserBounds | null; viewport: { width: number; height: number } };
 export const browserFindTextLimit = 256;
 export type BrowserFindCommand = { session: string } & (
   | { action: 'find-open'; fromGuest: boolean }
