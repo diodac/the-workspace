@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, Rectangle, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from 'electron';
 import { browserPopupBarHeight, readBrowserToolAction, type BrowserOpenRequest, type BrowserPopupCommand, type BrowserScope, type BrowserState, type BrowserToolAction } from '../shared/browser';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
-import { browserPopupInputMs, browserPopupPresentationMs } from './browser-popups';
+import { browserPopupPresentationMs } from './browser-popups';
 import type { BrowserPiEndpoint } from './browser-bridge';
 
 const sourceUrl = 'https://example.test/source';
@@ -43,7 +43,6 @@ class FakeContents extends EventEmitter {
   destroy() { this.destroyed = true; this.emit('destroyed'); }
   setWindowOpenHandler(handler: NonNullable<typeof this.handler>) { this.handler = handler; }
   click() { this.emit('before-mouse-event', {}, { type: 'mouseUp', button: 'left' }); }
-  key(key: string, type = 'keyDown', extra = {}) { this.emit('before-input-event', {}, { type, key, ...extra }); }
   open(url = targetUrl, disposition = 'new-window') {
     return this.handler!({ url, disposition, features: 'frame=no,nodeIntegration=yes,zoomFactor=10', get postBody() {
       throw new Error('Host must not read or replay the POST body');
@@ -261,8 +260,6 @@ test('normal card sharing, background grants and native popups remain card-scope
   await pi.share();
   const [card] = (await pi.list()).cards.filter(card => card.url === sourceUrl);
   assert.ok(card);
-  assert.deepEqual(contents.open(), denied, 'A grant does not authorize a popup without user input');
-  await f.click(contents);
   const child = f.attach(contents);
   child.commit(targetUrl);
   assert.equal(await f.present(), true);
@@ -434,17 +431,14 @@ test('a Browser tool click uses the same native popup admission as any other sou
     return { value: token ? { ref: `${token}:1` } : { x: 15, y: 25 } };
   });
   const { ref } = JSON.parse((await pi.action({ action: 'snapshot', cardId })).text!);
-  const outcomes: unknown[] = [];
-  t.mock.method(contents.debugger, 'sendCommand', async (method: string, params?: { type?: string }) => {
-    if (method === 'Input.dispatchMouseEvent') {
-      contents.emit('before-mouse-event', {}, { type: params?.type === 'mousePressed' ? 'mouseDown' : 'mouseUp', button: 'left' });
-      outcomes.push(contents.open());
-    }
+  const outcomes: ReturnType<FakeContents['open']>[] = [];
+  t.mock.method(contents.debugger, 'sendCommand', async (method: string) => {
+    if (method === 'Input.dispatchMouseEvent') outcomes.push(contents.open());
     return { nodeIds: [] };
   });
   assert.match((await pi.action({ action: 'click', cardId, ref })).text!, /Clicked/);
-  assert.deepEqual(outcomes.map(outcome => (outcome as { action: string }).action), ['deny', 'allow']);
-  const child = f.attach(contents, outcomes[1] as Parameters<typeof f.attach>[1]);
+  assert.deepEqual(outcomes.map(outcome => outcome.action), ['allow', 'deny']);
+  const child = f.attach(contents, outcomes[0]);
   child.commit(targetUrl);
   await f.present();
   const next = `${sourceUrl}/same-origin`;
@@ -495,53 +489,55 @@ test('user navigation replaces pending Pi approval before a popup can open', asy
   await assert.rejects(pi.share(request), /no longer available for sharing/);
 });
 
-test('only recent foreground input can route one request; rejects timers, invalid targets and stale input', async t => {
+test('popup admission checks the foreground source and web target without requiring input', async t => {
   const f = fixture(t);
   const { contents } = await f.mount();
   await f.navigate();
-  await f.present();
-  assert.deepEqual(contents.open(), denied, 'No native input (including DOM-generated clicks and timers)');
-  contents.key('a');
-  assert.deepEqual(contents.open(), denied);
-  contents.key('Enter', 'keyDown', { isAutoRepeat: true });
-  assert.deepEqual(contents.open(), denied);
-  contents.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left' });
-  assert.deepEqual(contents.open(), denied);
-  for (const url of ['about:blank', 'javascript:void 0', 'file:///path', 'data:text/html,test', 'https://user:pass@example.test/', `https://example.test/${'x'.repeat(2048)}`]) {
-    await f.click(contents);
+  assert.equal(await f.present(), true);
+  for (const url of ['javascript:void 0', 'file:///path', 'data:text/html,test', 'https://user:pass@example.test/']) {
     assert.deepEqual(contents.open(url), denied);
-    assert.deepEqual(contents.open(), denied);
   }
-  await f.click(contents);
   assert.deepEqual(contents.open(targetUrl, 'save-to-disk'), denied);
-  const now = t.mock.method(performance, 'now', () => 100);
-  await f.click(contents);
-  now.mock.mockImplementation(() => 100 + browserPopupInputMs);
-  assert.deepEqual(contents.open(), denied);
-  await f.click(contents);
   f.windowState.focused = false;
-  f.browser.suspendPopups(f.owner, false);
+  assert.deepEqual(contents.open(), denied);
   f.windowState.focused = true;
+  contents.focused = false;
   assert.deepEqual(contents.open(), denied);
-  await f.click(contents);
-  contents.emit('blur');
-  assert.deepEqual(contents.open(), denied);
-  await f.click(contents);
-  contents.commit(`${sourceUrl}#next`, true);
-  assert.deepEqual(contents.open(), denied);
-  await f.click(contents);
+  contents.focused = true;
   await f.popup(f.layout(f.scope, { bounds: null }));
   assert.deepEqual(contents.open(), denied);
   assert.equal(await f.present(), true);
-  contents.key('Enter');
-  const pending = contents.open();
+  const pending = contents.open(targetUrl, 'other');
   assert.deepEqual(contents.open(), denied);
   await f.navigate(`${sourceUrl}?other=1`); // Source command is blocked while a guest is pending.
   contents.start('https://different.test'); // Native main-document change invalidates the reservation.
-  const lateGuest = f.attach(contents, pending);
-  assert.equal(lateGuest.destroyed, true);
+  assert.equal(f.attach(contents, pending).destroyed, true);
   assert.equal(f.views.size, 1);
 });
+
+for (const initialUrl of ['', 'about:blank', `${targetUrl}?state=${'x'.repeat(3000)}`]) {
+  test(`login popup supports ${initialUrl.length > 100 ? 'long web URLs' : initialUrl || 'no initial URL'}`, async t => {
+    const f = fixture(t);
+    const { contents } = await f.mount();
+    await f.navigate();
+    assert.equal(await f.present(), true);
+    const child = f.attach(contents, contents.open(initialUrl, 'default'));
+    const view = f.latestView();
+    assert.equal(child.blocked('will-frame-navigate', 'about:blank'), false);
+    child.commit('about:blank');
+    assert.equal(child.destroyed, false);
+    assert.equal(view.visible, false);
+    assert.equal((f.status() as { page?: unknown }).page, undefined);
+    const destination = initialUrl.length > 100 ? initialUrl : redirected;
+    assert.equal(child.blocked('will-frame-navigate', destination), false);
+    child.commit(destination);
+    assert.equal(view.visible, false, 'The child still needs a layout acknowledgement');
+    assert.equal(await f.present(), true);
+    assert.equal(view.visible, true);
+    assert.equal(child.blocked('will-frame-navigate', 'about:blank'), true);
+    assert.equal(child.destroyed, true);
+  });
+}
 
 test('a late native adoption is destroyed without changing a newly shared, redisplayed source', async t => {
   const f = fixture(t);

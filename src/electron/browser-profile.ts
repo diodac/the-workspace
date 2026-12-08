@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { session, type Session } from 'electron';
-import { browserUrl } from '../shared/browser';
+import { webUrl } from '../shared/web-url';
 
 const configured = new WeakSet<Session>();
 
@@ -12,9 +12,10 @@ function restrictedProfile(profile: Session): Session {
     profile.setDisplayMediaRequestHandler((_request, reply) => reply({}));
     profile.on('will-download', (event) => event.preventDefault());
     // Cover frame requests and redirects even before a native popup's
-    // WebContents is handed back by Electron for adoption.
+    // WebContents is handed back by Electron for adoption. Do not apply the
+    // address-bar input limit to native requests, such as sign-in redirects.
     profile.webRequest.onBeforeRequest(({ url, resourceType }, reply) => {
-      reply({ cancel: (resourceType === 'mainFrame' || resourceType === 'subFrame') && !browserUrl(url) });
+      reply({ cancel: (resourceType === 'mainFrame' || resourceType === 'subFrame') && !webUrl(url) });
     });
     configured.add(profile);
   }

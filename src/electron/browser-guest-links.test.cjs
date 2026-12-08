@@ -8,7 +8,7 @@ const { test } = require('node:test');
 // Trusted Chromium input is injected into the real guest while the application
 // stays hidden. Only visibility/focus predicates are simulated; never call a
 // native show/activate/focus method from this fixture.
-test('trusted modified guest clicks open only verified links, not popups after a link swap or URL rewrite', { timeout: 30_000 }, async t => {
+test('a guest supports delayed sign-in popups and only opens verified modified-click destinations', { timeout: 30_000 }, async t => {
   delete process.env.PWDEBUG;
   delete process.env.npm_config_pwdebug;
   delete process.env.npm_package_config_pwdebug;
@@ -118,6 +118,20 @@ test('trusted modified guest clicks open only verified links, not popups after a
     webContents.fromId(guestId).executeJavaScript(code), { guestId, code });
   const requests = () => desktop.evaluate(() => guestLinkRequests);
   assert.deepEqual(await script('[typeof window.workspace, typeof window.require, typeof window.ipcRenderer]'), ['undefined', 'undefined', 'undefined']);
+  assert.equal(await script(`new Promise(resolve => setTimeout(() => {
+    window.loginPopup = window.open();
+    resolve(loginPopup?.location.href);
+  }, 900))`), 'about:blank');
+  const closePopup = page.getByRole('button', { name: 'Close popup', exact: true });
+  await closePopup.waitFor();
+  assert.equal(await page.getByRole('textbox', { name: 'Popup address' }).count(), 0);
+  const login = `${origin}/sign-in?state=${'x'.repeat(3000)}`;
+  await script(`loginPopup.location.href = ${JSON.stringify(login)}; true`);
+  const loginId = await waitForSource(login);
+  assert.equal(await desktop.evaluate(({ webContents }, loginId) =>
+    webContents.fromId(loginId).executeJavaScript('opener.document.title'), loginId), 'Source fixture');
+  await closePopup.click();
+  assert.equal(await waitForSource(source), guestId);
   await script(`(() => {
     window.fixtureDomClicks = [];
     for (const type of ['pointerdown', 'pointerup', 'click']) window.addEventListener(type, ev => {
@@ -128,7 +142,6 @@ test('trusted modified guest clicks open only verified links, not popups after a
     link.addEventListener('click', event => event.preventDefault());
     link.click();
     for (const type of ['pointerdown', 'pointerup', 'click']) link.dispatchEvent(new PointerEvent(type, init));
-    window.open('/destination', '_blank');
   })()`);
   const nativeClick = id => desktop.evaluate(async ({ webContents }, { guestId, id }) => {
     assertGuestFixtureHidden();

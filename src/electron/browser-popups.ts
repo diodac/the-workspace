@@ -1,11 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { BrowserWindow, HandlerDetails, Rectangle, Session, WebContents, WebContentsView, WebPreferences, WindowOpenHandlerResponse } from 'electron';
 import { browserUrl, type BrowserPopupControl, type BrowserPopupState } from '../shared/browser';
+import { webUrl } from '../shared/web-url';
 
-// IPC scheduling headroom, not a user-facing permission. Electron 45.4.1
-// cannot attest that a request was caused by this input; the first request can
-// win the slot. Grants and outstanding source actions do not affect admission.
-export const browserPopupInputMs = 750;
 const initialLoadMs = 30_000;
 export const browserPopupPresentationMs = 4_000;
 const presentationFailure = 'The popup was closed because the Browser could not display it. Check the source page and try again.';
@@ -40,7 +37,7 @@ function committedPage(contents: WebContents) {
   try {
     if (!contents.isDestroyed()) {
       const frame = contents.mainFrame;
-      const url = browserUrl(frame.url)?.href;
+      const url = webUrl(frame.url)?.href;
       if (!frame.detached && !frame.isDestroyed() && url) return { url, process: frame.processId, routing: frame.routingId };
     }
   } catch { /* No verifiable primary frame. */ }
@@ -62,8 +59,6 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   eligible(): boolean; sourceDocument(): string | undefined; changed(): void;
   offerLink?(url: string, verify: () => boolean): void;
 }) {
-  let input: { document: string; until: number } | undefined;
-  let pressedSpace = false;
   let child: Child | undefined;
   let bounds: Rectangle | undefined;
   let notice: string | undefined;
@@ -72,42 +67,6 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   // native child. Closing/timeout retires the presentation, not this fence.
   let creating: Child | undefined;
 
-  function clearInput() {
-    input = undefined;
-    pressedSpace = false;
-  }
-
-  function canRoute() {
-    return bounds && !child && !creating && !closing.size && eligible();
-  }
-
-  function rememberInput() {
-    input = undefined;
-    if (!canRoute()) return;
-    const document = sourceDocument();
-    if (document) input = { document, until: performance.now() + browserPopupInputMs };
-  }
-
-  // Host WebContents input hooks; no guest preload, DOM event or renderer IPC.
-  // Use only one edge per click or key so a press/release pair cannot open twice.
-  source.on('before-mouse-event', (event, mouse) => {
-    if (mouse.type !== 'mouseDown' && mouse.type !== 'mouseUp') return;
-    clearInput();
-    if (!event.defaultPrevented && mouse.type === 'mouseUp' && (mouse.button === 'left' || mouse.button === 'middle')) rememberInput();
-  });
-  source.on('before-input-event', (event, key) => {
-    if (event.defaultPrevented || key.isComposing || key.alt || key.meta || key.control) { clearInput(); return; }
-    if (key.type === 'keyDown') {
-      input = undefined;
-      if (key.isAutoRepeat) return;
-      pressedSpace = key.key === ' ' && Boolean(canRoute());
-      if (key.key === 'Enter') rememberInput();
-    } else if (key.type === 'keyUp' && key.key === ' ') {
-      if (pressedSpace) rememberInput();
-      pressedSpace = false;
-    }
-  });
-  source.on('blur', clearInput);
   source.once('destroyed', () => clearTimeout(creating?.adoptionTimer));
 
   function retire(contents: WebContents) {
@@ -166,7 +125,8 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     guest.on('login', event => event.preventDefault());
     lockBrowserSurface(guest);
     const guard = (details: { url: string; isMainFrame: boolean; preventDefault(): void }) => {
-      if (child === target && browserUrl(details.url)) return;
+      if (child === target && (webUrl(details.url)
+        || (details.url === 'about:blank' && details.isMainFrame && !target.hasCommitted))) return;
       details.preventDefault();
       if (details.isMainFrame) finish(target, 'The popup was closed: only HTTP(S) addresses without credentials are allowed.');
     };
@@ -203,7 +163,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       // It gets no presentation token and remains hidden until a real commit.
       if (!target.hasCommitted && url === 'about:blank') return;
       const actual = committedPage(guest);
-      if (!actual || actual.url !== browserUrl(url)?.href) {
+      if (!actual || actual.url !== webUrl(url)?.href) {
         finish(target, 'The popup was closed: its address could not be verified.');
         return;
       }
@@ -217,13 +177,13 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     guest.on('did-navigate', (_event, url) => commit(url));
     guest.on('did-navigate-in-page', (_event, url, main, process, routing) => {
       const live = committedPage(guest);
-      if (main && live?.url === browserUrl(url)?.href && live?.process === process && live?.routing === routing) commit(url);
+      if (main && live?.url === webUrl(url)?.href && live?.process === process && live?.routing === routing) commit(url);
     });
     guest.on('did-fail-load', (_event, code, _description, url, main, process, routing) => {
       if (!main || code === -3) return;
       const page = target.page;
       // A late failure from a superseded frame must not hide a presented page.
-      if (page && (browserUrl(url)?.href !== page.url || (process >= 0 && process !== page.process)
+      if (page && (webUrl(url)?.href !== page.url || (process >= 0 && process !== page.process)
         || (routing >= 0 && routing !== page.routing))) return;
       finish(target, 'The popup page could not be loaded.');
     });
@@ -242,13 +202,14 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   }
 
   function open(details: HandlerDetails): WindowOpenHandlerResponse {
-    const gesture = input;
-    clearInput(); // Even a refused request uses the slot.
-    if (!gesture || performance.now() >= gesture.until || !canRoute()) return deny;
+    if (!bounds || child || creating || closing.size || !eligible()) return deny;
     const document = sourceDocument();
-    if (!document || document !== gesture.document) return deny;
-    if (!browserUrl(details.url) || !['foreground-tab', 'background-tab', 'new-window'].includes(details.disposition)) {
-      notice = 'Popup blocked: only new HTTP(S) pages without credentials are supported.';
+    if (!document) return deny;
+    // Keep the native WindowProxy even when the site opens an empty window
+    // before it knows the sign-in URL. The blank document stays hidden.
+    const startsBlank = details.url === '' || details.url === 'about:blank';
+    if (String(details.disposition) === 'save-to-disk' || (!startsBlank && !webUrl(details.url))) {
+      notice = 'This popup is not a supported web address or is a download.';
       changed();
       return deny;
     }
@@ -292,7 +253,6 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     },
     sourcePosition(next: Rectangle | undefined) {
       bounds = next;
-      if (!bounds) clearInput();
     },
     conceal() {
       child?.view?.setVisible(false);
@@ -300,7 +260,6 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
     },
     hide() {
       bounds = undefined;
-      clearInput();
       if (child) finish(child);
     },
     present(expected: string, next: Rectangle, unchanged: boolean) {
@@ -322,7 +281,6 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
       return true;
     },
     reset(close: boolean) {
-      clearInput();
       if (child && (close || !child.contents)) finish(child);
     },
     async whenClosed() { await Promise.all(closing); },

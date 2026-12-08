@@ -18,7 +18,7 @@ async function waitFor(check, message) {
   assert.fail(message);
 }
 
-test('native Workspace popup keeps Chromium opener, blank target, redirect and POST behavior', {
+test('native Workspace popup keeps Chromium opener, late sign-in, redirects and POST behavior', {
   timeout: 90_000,
   skip: isolatedDisplay ? false : 'Requires an isolated graphical session; never run on an active desktop',
 }, async () => {
@@ -281,9 +281,25 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
       const entries = await browserHistory();
       return entries[0]?.visitedAt > firstVisit.visitedAt && entries;
     }, 'The new card records typed addresses');
-    assert.equal(await guestScript(source, 'new Promise(resolve => setTimeout(() => resolve(window.open("/denied-timer") === null), 0))'), true);
-    assert.equal(await guestScript(source, 'document.querySelector("#open").click(); window.childProxy === null', true), true);
-    assert.equal(await popupAddress.count(), 0);
+    // Focus the source without opening a popup. The sign-in script then opens
+    // a blank child after a delay and navigates its proxy.
+    const { bounds: sourceBounds } = await waitFor(async () => {
+      const view = await nativeView(source);
+      return view?.visible && view;
+    }, 'Source visible before sign-in');
+    await clickAt(appWindow, sourceBounds.x + 450, sourceBounds.y + 250);
+    await guestScript(source, `setTimeout(() => { window.loginPopup = window.open(); }, 900); true`);
+    await close.waitFor();
+    assert.equal(await guestScript(source, 'loginPopup.location.href'), 'about:blank');
+    assert.equal(await popupAddress.count(), 0, 'Initial blank document is not presented');
+    const login = `${origin}/login-redirect?state=${'x'.repeat(3000)}`;
+    await guestScript(source, `loginPopup.location.href = ${JSON.stringify(login)}; true`);
+    await waitFor(async () => (await popupAddress.count()) && (await popupAddress.inputValue()) === login, 'Async sign-in address presented');
+    await waitFor(async () => (await nativeView(login))?.visible, 'Async sign-in view presented');
+    assert.equal(await guestScript(login, 'opener.document.title'), 'Popup Source');
+    await close.click();
+    await close.waitFor({ state: 'hidden' });
+    await waitFor(async () => (await nativeView(source))?.visible, 'Source returned after sign-in popup');
     async function capturePixel(url) {
       return appWindow.evaluate(async (win, url) => {
         const view = win.contentView.children.find(item => item.webContents?.getURL() === url);
