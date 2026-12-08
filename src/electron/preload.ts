@@ -76,6 +76,7 @@ const api: DesktopApi = {
   moveCanvasNodes: (root, taskId, file, revision, positions) => ipcRenderer.invoke(channels.moveCanvasNodes, root, taskId, file, revision, positions),
   updateTag: (root, id, action, tag) => ipcRenderer.invoke(channels.updateTag, root, id, action, tag),
   openWebLink: href => ipcRenderer.invoke(channels.openWebLink, href),
+  openMcpAppLink: (source, href, modified, bounds) => ipcRenderer.invoke(channels.openMcpAppLink, source, href, modified, bounds),
   onOpenSettings: listener => {
     const open = () => listener();
     ipcRenderer.on(channels.openSettings, open);

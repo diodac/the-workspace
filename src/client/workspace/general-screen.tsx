@@ -178,8 +178,9 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
           toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />;
         if (module === 'canvas-preview') return canvas && <CanvasPreview key={canvas.key} root={root} artifact={canvas}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
-        if (isMcpAppsModule(module)) return mcpApps.render(module, active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? (source) => {
-          if ('moduleId' in source) focusSource(source.moduleId);
+        if (isMcpAppsModule(module)) return mcpApps.render(module, active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId) ? {
+          onOpenLink: (url) => browserLinks.openUnshared(moduleId, url),
+          onReturnToPi(source) { if ('moduleId' in source) focusSource(source.moduleId); },
         } : undefined);
         if (isPiHistoryModule(module)) {
           const view = history.viewFor(module, state);

@@ -152,6 +152,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   closeSubagentMcpApp(root: string, taskId: string, subagentId: string, id: string): Promise<void>;
   updateTag(root: string, id: string, action: 'add' | 'remove', tag: string): Promise<string[]>;
   openWebLink(href: string): Promise<void>;
+  openMcpAppLink(source: string, href: string, modified: boolean, bounds: [number, number, number, number]): Promise<'external' | 'browser' | false>;
   onOpenSettings(listener: () => void): () => void;
   onApplicationMenuCommand(listener: (command: ApplicationMenuCommand) => void): () => void;
   updateApplicationMenu(state: ApplicationMenuState): Promise<void>;
@@ -213,6 +214,7 @@ export const channels = {
   readTask: 'workspace:read-task',
   updateTag: 'workspace:update-tag',
   openWebLink: 'workspace:open-web-link',
+  openMcpAppLink: 'workspace:open-mcp-app-link',
   jiraSyncUpdate: 'jira:sync-update',
   jiraSyncStatus: 'jira:sync-status',
   jiraRefresh: 'jira:refresh',

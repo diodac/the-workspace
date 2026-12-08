@@ -48,7 +48,13 @@ export function useBrowserLinks(context: BrowserContext, active: boolean, termin
     seed(moduleId, crypto.randomUUID(), { url, attachments: browserLinkAttachments(terminals, attachment ? { moduleId, attachment } : undefined) });
     return true;
   }, [seed]);
-  return { follow, take };
+  const openUnshared = useCallback((source: string, href: string) => {
+    const url = browserUrl(href)?.href;
+    if (!screen.current.active || !url) return false;
+    seed(source, crypto.randomUUID(), { url, attachments: [] });
+    return true;
+  }, [seed]);
+  return { follow, openUnshared, take };
 }
 
 export function useAgentBrowserRequests(requests: readonly BrowserPlacementRequest[] | undefined,

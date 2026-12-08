@@ -228,6 +228,8 @@ Merge this section into your existing settings. A compatible adapter skips liste
 
 MCP Apps run in the adapter's sandbox; a view that requests tool access asks for consent inside the module. Sign-in and OAuth are unchanged.
 
+In an embedded MCP App, click **Open link** (or a link that opens a new tab) to open the page in your system’s default browser. Use **⌘+click** on macOS or **Ctrl+click** on Windows and Linux to open it in a Workspace Browser card instead. That card starts unshared: Pi only gets access if you choose **Share with Pi**.
+
 The adapter that supports embedding is not bundled with the app. Use the [Pi extension installer](#install-pi-extensions), or install the fork directly with `pi install git:github.com/diodac/pi-mcp-adapter@workspace/mcp-apps`. Use only one adapter installation at a time. Outside The Workspace, the fork still uses the standard viewer.
 
 Reload Pi (`/reload`) after launching the updated Workspace build. Leave `openUi` enabled for each server whose views you want to use. To revert, restore the npm package entry in place of the local path.

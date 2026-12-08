@@ -566,7 +566,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
       'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onInboxChanged', 'onJiraSyncUpdate',
       'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
-      'openBrowserExternally', 'openInboxItem', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
+      'openBrowserExternally', 'openInboxItem', 'openMcpAppLink', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
       'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories',
       'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow',
       'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag',
@@ -2600,7 +2600,11 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
     coreStarted = true;
     assert.equal(core.live, 0);
     desktop = await launchDesktop(path.join(scratch, 'profile'), { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: wrapper });
-    await desktop.evaluate(({ dialog }, fixture) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] }); }, root);
+    await desktop.evaluate(({ dialog, shell }, fixture) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [fixture] });
+      globalThis.mcpExternalLinks = [];
+      shell.openExternal = async href => { globalThis.mcpExternalLinks.push(href); };
+    }, root);
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6500);
     await openWorkspaceFromMenu(desktop);
@@ -2658,6 +2662,41 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
     await first.locator('html[data-host-theme="light"]').waitFor({ state: 'attached' });
     await host(0).locator('html[data-theme="light"]').waitFor({ state: 'attached' });
     assert.equal(await first.getByRole('textbox', { name: 'Local state' }).inputValue(), 'keep Alpha state');
+
+    const link = first.getByRole('button', { name: 'Open link', exact: true });
+    const linkResult = first.locator('#link-result');
+    const external = `${workerUrl}/external`;
+    const externalLinks = () => desktop.evaluate(() => globalThis.mcpExternalLinks);
+    assert.equal(await link.evaluate((_, url) => window.requestFixtureLink(url), external), false, 'An app script cannot open a link without a user gesture');
+    await link.evaluate(button => { button.dataset.url = 'file:///etc/hosts'; });
+    await link.click();
+    await first.getByText('Link blocked', { exact: true }).waitFor();
+    assert.deepEqual(await externalLinks(), []);
+    await link.evaluate((button, url) => { button.dataset.url = url; }, external);
+    await link.click();
+    await first.getByText('Link opened', { exact: true }).waitFor();
+    assert.deepEqual(await externalLinks(), [external]);
+    assert.equal(await link.evaluate((_, url) => window.requestFixtureLink(url), external), false, 'The same click cannot open another link');
+    await linkResult.evaluate(result => { result.textContent = ''; });
+    const internal = `${workerUrl}/unshared`;
+    await link.evaluate((button, url) => { button.dataset.url = url; }, internal);
+    await link.click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+    const browserPanel = page.getByRole('region', { name: 'Workspace Browser', exact: true })
+      .filter({ has: page.getByRole('button', { name: 'Share with Pi', exact: true }) });
+    const address = browserPanel.getByRole('combobox', { name: 'Browser address' });
+    async function waitForAddress(url) {
+      await address.and(page.locator(`input[value=${JSON.stringify(url)}]`)).waitFor();
+    }
+    await waitForAddress(internal);
+    assert.deepEqual(await externalLinks(), [external]);
+    await page.getByRole('button', { name: 'Close Worker Browser fixture', exact: true }).click();
+    const anchor = first.getByRole('link', { name: 'Issue link' });
+    const anchorUrl = `${workerUrl}/anchor`;
+    await anchor.evaluate((el, href) => { el.href = href; }, anchorUrl);
+    await anchor.click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+    await waitForAddress(anchorUrl);
+    assert.deepEqual(await externalLinks(), [external]);
+    await page.getByRole('button', { name: 'Close Worker Browser fixture', exact: true }).click();
     await chart('Beta');
     const secondChoice = module.getByRole('tab', { name: '2. charts · chart', exact: true });
     await secondChoice.waitFor();

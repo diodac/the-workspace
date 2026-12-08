@@ -29,6 +29,7 @@ import { browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
 import { createCanvasViews } from './canvas-views';
 import { createCanvasCapture } from './canvas-capture';
+import { installMcpAppLinkGestures } from './mcp-app-links';
 
 const hiddenTestWindow = !app.isPackaged && process.argv.includes('--workspace-hidden-test-window');
 if (hiddenTestWindow && process.platform === 'darwin') app.setActivationPolicy('prohibited');
@@ -229,6 +230,17 @@ async function openWindow(): Promise<void> {
   });
   next.webContents.on('will-frame-navigate', event => {
     if (event.frame?.url.startsWith(viewerOrigin + '/')) event.preventDefault();
+  });
+  const consumeMcpAppLinkGesture = installMcpAppLinkGestures(next);
+  next.webContents.ipc.handle(channels.openMcpAppLink, async (event, source: unknown, href: unknown, modified: unknown, bounds: unknown) => {
+    requireApplicationWindow(event);
+    const url = webUrl(href);
+    if (!rendererReady || !activeRoot || !url || typeof modified !== 'boolean') return false;
+    const target = consumeMcpAppLinkGesture(source, bounds, modified);
+    if (target === 'browser') return 'browser';
+    if (target !== 'external') return false;
+    await shell.openExternal(url.href);
+    return 'external';
   });
   next.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   next.webContents.on('will-navigate', (event) => event.preventDefault());

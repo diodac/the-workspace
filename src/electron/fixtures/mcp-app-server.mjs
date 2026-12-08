@@ -6,6 +6,8 @@ const html = `<!doctype html><html><body>
 <h1>Fixture chart</h1><p id="result">Waiting for data</p>
 <label>Local state <input></label>
 <button id="details">Load details</button><p id="details-result"></p>
+<button id="open-link">Open link</button><p id="link-result"></p>
+<a id="new-tab" href="#" target="_blank">Issue link</a>
 <script>
   const send = (message) => window.parent.postMessage({ jsonrpc: '2.0', ...message }, location.origin);
   let receivedInput = false;
@@ -59,6 +61,22 @@ const html = `<!doctype html><html><body>
   });
   setTimeout(window.startFixtureApp, 750);
   document.querySelector('#details').onclick = () => send({ id: 2, method: 'tools/call', params: { name: 'details', arguments: {} } });
+  const link = document.querySelector('#open-link');
+  let requestedLink = 200;
+  window.requestFixtureLink = (url) => new Promise((resolve) => {
+    const id = requestedLink++;
+    function receive({ source, origin, data }) {
+      if (source !== window.parent || origin !== location.origin || data?.id !== id) return;
+      removeEventListener('message', receive);
+      resolve(data.result?.isError !== true && !data.error);
+    }
+    addEventListener('message', receive);
+    send({ id, method: 'ui/open-link', params: { url } });
+  });
+  link.onclick = async () => {
+    const ok = await window.requestFixtureLink(link.dataset.url);
+    document.querySelector('#link-result').textContent = ok ? 'Link opened' : 'Link blocked';
+  };
 </script></body></html>`;
 
 const respond = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n');

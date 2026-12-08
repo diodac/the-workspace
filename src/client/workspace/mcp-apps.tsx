@@ -12,6 +12,7 @@ export type McpAppsSnapshot = { attachment: string; apps: McpApp[] };
 type SubagentSnapshot = { root: string; taskId: string; subagentId: string; name: string; apps: McpApp[] };
 type Snapshot = McpAppsSnapshot | SubagentSnapshot;
 type McpAppSource = { moduleId: string } | { subagentId: string };
+type McpAppActions = { onReturnToPi(source: McpAppSource): void; onOpenLink(url: string): boolean };
 const snapshotKey = (snapshot: Snapshot) => 'attachment' in snapshot ? snapshot.attachment : snapshot.subagentId;
 const closeApp = (snapshot: Snapshot, id: string) => 'attachment' in snapshot
   ? window.workspace.closePiMcpApp(snapshot.attachment, id)
@@ -53,12 +54,12 @@ export function useMcpAppModules<Module extends string>(tree: ZoneTree<Module | 
     void Promise.all(requests).then(done, (error: unknown) => setCloseError(displayError(error)));
   }
 
-  function render(value: McpAppsModule, returnToPi?: (source: McpAppSource) => void) {
+  function render(value: McpAppsModule, actions?: McpAppActions) {
     const snapshot = snapshots[value];
     if (!snapshot) return;
     const source = 'subagentId' in snapshot ? { subagentId: snapshot.subagentId } : { moduleId: value.slice('mcp-apps:'.length) };
     return <McpAppsView key={snapshotKey(snapshot)} snapshot={snapshot}
-      onReturnToPi={returnToPi && (() => returnToPi(source))} />;
+      onReturnToPi={actions && (() => actions.onReturnToPi(source))} onOpenLink={actions?.onOpenLink} />;
   }
   function title(value: McpAppsModule) {
     const snapshot = snapshots[value];
@@ -114,7 +115,9 @@ function workspaceTheme(systemDark = window.matchMedia(darkModeQuery).matches) {
   return preference === 'dark' || (preference !== 'light' && systemDark) ? 'dark' : 'light';
 }
 
-function McpAppFrame({ app, hidden, onReturnToPi }: { app: McpApp; hidden: boolean; onReturnToPi?: () => void }) {
+type FrameActions = { onReturnToPi?: () => void; onOpenLink?: (url: string) => boolean };
+
+function McpAppFrame({ app, hidden, onReturnToPi, onOpenLink }: { app: McpApp; hidden: boolean } & FrameActions) {
   const frame = useRef<HTMLIFrameElement>(null);
   // Keep the initial URL stable so theme changes do not reload the widget.
   const [src] = useState(() => `${app.url}&workspaceTheme=${workspaceTheme()}`);
@@ -132,13 +135,30 @@ function McpAppFrame({ app, hidden, onReturnToPi }: { app: McpApp; hidden: boole
     return () => { observer.disconnect(); media.removeEventListener('change', update); };
   }, [sendTheme]);
 
-  const returnToPi = useEffectEvent((event: MessageEvent) => {
-    if (event.source !== frame.current?.contentWindow || event.origin !== origin
-      || event.data?.type !== 'workspace:mcp-apps:return-to-pi:v1') return;
-    onReturnToPi?.();
+  const handleMessage = useEffectEvent((event: MessageEvent) => {
+    const element = frame.current;
+    if (!element || event.source !== element.contentWindow || event.origin !== origin) return;
+    if (event.data?.type === 'workspace:mcp-apps:return-to-pi:v1') onReturnToPi?.();
+    if (event.data?.type !== 'workspace:mcp-apps:open-link:v1' || event.ports.length !== 1) return;
+    const [reply] = event.ports;
+    const { url, modified } = event.data;
+    const isActive = () => element.isConnected && !element.closest('[hidden]') && document.activeElement === element;
+    void (async () => {
+      let ok = false;
+      try {
+        if (typeof url === 'string' && typeof modified === 'boolean' && onOpenLink && isActive()) {
+          const { left, top, right, bottom } = element.getBoundingClientRect();
+          const target = await window.workspace.openMcpAppLink(src, url, modified, [left, top, right, bottom]);
+          ok = target === 'external' || (target === 'browser' && isActive() && onOpenLink(url));
+        }
+      } finally {
+        reply.postMessage(ok);
+        reply.close();
+      }
+    })().catch(() => {});
   });
   useEffect(() => {
-    const listener = (event: MessageEvent) => returnToPi(event);
+    const listener = (event: MessageEvent) => handleMessage(event);
     window.addEventListener('message', listener);
     return () => window.removeEventListener('message', listener);
   }, []);
@@ -147,7 +167,7 @@ function McpAppFrame({ app, hidden, onReturnToPi }: { app: McpApp; hidden: boole
     sandbox="allow-scripts allow-same-origin allow-forms" className="absolute inset-0 h-full w-full border-0" hidden={hidden} />;
 }
 
-function McpAppsView({ snapshot, onReturnToPi }: { snapshot: Snapshot; onReturnToPi?: () => void }) {
+function McpAppsView({ snapshot, onReturnToPi, onOpenLink }: { snapshot: Snapshot } & FrameActions) {
   const { apps } = snapshot;
   const [selected, setSelected] = useState(apps[0]?.id);
   const [error, setError] = useState<string>();
@@ -184,7 +204,8 @@ function McpAppsView({ snapshot, onReturnToPi }: { snapshot: Snapshot; onReturnT
         {/* Keep each iframe connected in its keyed panel, including while inactive. */}
         {apps.map((app) => <TabsContent key={app.id} unstyled value={app.id} forceMount
           hidden={app.id !== active} tabIndex={-1} className="absolute inset-0">
-          <McpAppFrame app={app} hidden={app.id !== active} onReturnToPi={app.id === active ? onReturnToPi : undefined} />
+          <McpAppFrame app={app} hidden={app.id !== active}
+            onReturnToPi={app.id === active ? onReturnToPi : undefined} onOpenLink={app.id === active ? onOpenLink : undefined} />
         </TabsContent>)}
       </div>
     </section>

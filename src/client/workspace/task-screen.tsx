@@ -371,15 +371,18 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
               toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />
           : module === 'canvas-preview' ? canvas && <CanvasPreview key={canvas.key} root={root} artifact={canvas}
             visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
-            : isMcpAppsModule(module) ? mcpApps.render(module, active && selected && (!maximizedZone || maximizedZone === zoneId) ? (source) => {
-              if ('moduleId' in source) setTerminalFocus({ moduleId: source.moduleId, source: 'draft' });
-              else {
-                const value = childValue(source.subagentId);
-                const child = children.get(value);
-                if (!child) return;
-                const parentZone = findZone(tree, ({ modules }) => modules.some((entry) => isParentOf(entry, child)));
-                goToAgent(parentZone?.id ?? zoneId, value, (entry) => entry.value === value);
-              }
+            : isMcpAppsModule(module) ? mcpApps.render(module, active && selected && (!maximizedZone || maximizedZone === zoneId) ? {
+              onOpenLink: (url) => browserLinks.openUnshared(moduleId, url),
+              onReturnToPi(source) {
+                if ('moduleId' in source) setTerminalFocus({ moduleId: source.moduleId, source: 'draft' });
+                else {
+                  const value = childValue(source.subagentId);
+                  const child = children.get(value);
+                  if (!child) return;
+                  const parentZone = findZone(tree, ({ modules }) => modules.some((entry) => isParentOf(entry, child)));
+                  goToAgent(parentZone?.id ?? zoneId, value, (entry) => entry.value === value);
+                }
+              },
             } : undefined)
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
             : !visited ? null : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
