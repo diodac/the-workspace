@@ -1,10 +1,18 @@
 import { ChevronUp, File, Folder, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react';
-import { lazy, Suspense, useEffect, useId, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import type { FileDirectory, TextFile } from '../../shared/desktop-api';
 import { displayError } from './display-error';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { ReviewSurface } from '../ui/review';
 import { Button } from '../ui/shadcn/button';
+import { useFileFind, type FileFindRequest } from './file-find';
+import { useMarkdownFileFind } from './markdown-file-find';
+
+function MarkdownFilePreview({ find, ...props }: ComponentProps<typeof MarkdownPreview> & { find?: FileFindRequest }) {
+  const viewport = useRef<HTMLDivElement>(null);
+  useMarkdownFileFind(viewport, find);
+  return <div ref={viewport} className="min-h-0 flex-1 overflow-auto"><MarkdownPreview {...props} focusable /></div>;
+}
 
 const CodePreview = lazy(() => import('./code-preview'));
 type Load<T> = { value: T } | { error: string };
@@ -74,10 +82,11 @@ export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd }: {
   const fileLoad = file && file.path === selected ? file.load : undefined;
   const opened = fileLoad && 'value' in fileLoad ? fileLoad.value : undefined;
   const markdown = opened && /\.(md|markdown|mdown)$/i.test(opened.path);
+  const find = useFileFind(opened ? JSON.stringify([root, opened.path, source]) : undefined);
   const FileListIcon = showFileList ? PanelLeftClose : PanelLeftOpen;
   const fileListAction = showFileList ? 'Hide file list' : 'Show file list';
 
-  return <div className="flex h-full min-h-0 flex-col" aria-label={taskId === null ? 'Workspace files' : 'Task files'}>
+  return <div className="flex h-full min-h-0 flex-col" aria-label={taskId === null ? 'Workspace files' : 'Task files'} onKeyDownCapture={find.onKeyDown}>
     <div className="flex min-w-0 items-center gap-1 border-b border-border p-1.5">
       <Button type="button" variant="compact-outline" size="icon-xs" className="w-9 rounded-md text-muted-foreground aria-expanded:bg-transparent hover:text-accent-foreground hover:aria-expanded:bg-accent" aria-label={fileListAction} title={fileListAction}
         aria-controls={fileListId} aria-expanded={showFileList} onClick={() => setShowFileList((visible) => !visible)}>
@@ -110,13 +119,15 @@ export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd }: {
         <div className="flex min-w-0 items-center gap-2 border-b border-border p-1.5 text-xs">
           {selected && <span className="min-w-0 flex-1 truncate px-1" title={selected}>{selected.split('/').at(-1)}</span>}
           {markdown && <Button type="button" variant="compact-outline" size="status" className={toolbarButton} onClick={() => setSourcePath(source ? undefined : selected)}>{source ? 'Preview' : 'Source'}</Button>}
+          {find.trigger}
           {toolbarEnd}
         </div>
+        {find.bar}
         {!opened ? <p role={fileLoad && 'error' in fileLoad ? 'alert' : undefined} className="p-4 text-sm text-muted-foreground">{fileLoad && 'error' in fileLoad ? fileLoad.error : selected ? 'Loading preview…' : 'Select a file to preview.'}</p>
           : <ReviewSurface key={opened.path} source={{ label: opened.path, text: opened.text }}>
             {(onReviewTarget, markedTargets, activeBlock) => markdown && !source
-              ? <div className="min-h-0 flex-1 overflow-auto"><MarkdownPreview text={opened.text} label="Markdown preview" onReviewTarget={onReviewTarget} markedTargets={markedTargets} activeBlock={activeBlock?.target} /></div>
-              : <Suspense fallback={<p className="p-4 text-sm">Loading code preview…</p>}><CodePreview {...opened} onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></Suspense>}
+              ? <MarkdownFilePreview text={opened.text} label="Markdown preview" find={find.request} onReviewTarget={onReviewTarget} markedTargets={markedTargets} activeBlock={activeBlock?.target} />
+              : <Suspense fallback={<p className="p-4 text-sm">Loading code preview…</p>}><CodePreview {...opened} find={find.request} onReviewTarget={onReviewTarget} markedTargets={markedTargets} /></Suspense>}
           </ReviewSurface>}
       </div>
     </div>

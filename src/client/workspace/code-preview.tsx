@@ -1,18 +1,21 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import * as monaco from 'monaco-editor/editor/editor.api';
 import 'monaco-editor/basic-languages/monaco.contribution';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import type { TextFile } from '../../shared/desktop-api';
 import type { OnReviewTarget, ReviewTarget } from '../ui/review';
+import { fileFindLimit, type FileFindRequest } from './file-find';
 
 (globalThis as typeof globalThis & { MonacoEnvironment: { getWorker(): Worker } }).MonacoEnvironment = {
   getWorker: () => new EditorWorker(),
 };
 
-export default function CodePreview({ path, text, onReviewTarget, markedTargets }: TextFile & { onReviewTarget?: OnReviewTarget; markedTargets?: readonly ReviewTarget[] }) {
+export default function CodePreview({ path, text, onReviewTarget, markedTargets, find }: TextFile & {
+  onReviewTarget?: OnReviewTarget; markedTargets?: readonly ReviewTarget[]; find?: FileFindRequest;
+}) {
   const host = useRef<HTMLDivElement>(null);
-  const mounted = useRef<{ model: monaco.editor.ITextModel; marks: monaco.editor.IEditorDecorationsCollection }>(null);
-  useEffect(() => {
+  const mounted = useRef<{ model: monaco.editor.ITextModel; editor: monaco.editor.IStandaloneCodeEditor; marks: monaco.editor.IEditorDecorationsCollection }>(null);
+  useLayoutEffect(() => {
     const extension = /\.[^.\/]+$/.exec(path.toLowerCase())?.[0];
     const name = path.split('/').at(-1);
     const language = monaco.languages.getLanguages().find((entry) =>
@@ -28,7 +31,7 @@ export default function CodePreview({ path, text, onReviewTarget, markedTargets 
       minimap: { enabled: false }, links: false, contextmenu: false, scrollBeyondLastLine: false,
       fontSize: 13, editContext: false,
     });
-    mounted.current = { model, marks: editor.createDecorationsCollection() };
+    mounted.current = { model, editor, marks: editor.createDecorationsCollection() };
     const selection = onReviewTarget && editor.onDidChangeCursorSelection(({ selection }) => {
       const start = selection.getStartPosition();
       const quote = model.getValueInRange(selection);
@@ -59,5 +62,28 @@ export default function CodePreview({ path, text, onReviewTarget, markedTargets 
       options: { className: 'review-mark' },
     })));
   }, [markedTargets, path, text, onReviewTarget]);
-  return <div className="min-h-0 min-w-0 flex-1" ref={host} />;
+  const { query, report } = find ?? {};
+  useLayoutEffect(() => {
+    const current = mounted.current;
+    if (!current || !query || !report) return;
+    const { editor, model } = current;
+    const matches = model.findMatches(query, false, false, false, null, false, fileFindLimit + 1);
+    const highlights = editor.createDecorationsCollection(matches.slice(0, fileFindLimit).map(({ range }) => ({
+      range, options: { className: 'file-find-match', zIndex: 1 },
+    })));
+    const active = editor.createDecorationsCollection();
+    let live = true;
+    report({ total: matches.length, select(index) {
+      const range = matches[index]?.range;
+      if (!live || !range || model.isDisposed()) return;
+      active.set([{ range, options: { className: 'file-find-active', zIndex: 2 } }]);
+      editor.revealRangeInCenterIfOutsideViewport(range);
+    } });
+    return () => {
+      live = false;
+      if (!model.isDisposed()) { active.clear(); highlights.clear(); }
+      report(undefined);
+    };
+  }, [path, text, onReviewTarget, query, report]);
+  return <div className="min-h-0 min-w-0 flex-1" ref={host} data-file-code />;
 }
