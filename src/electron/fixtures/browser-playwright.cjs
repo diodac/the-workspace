@@ -9,6 +9,8 @@ const playwrightPage = `<!doctype html><title>Local browser fixture</title>
   <label>Region <select><option value="eu">Europe</option><option value="na">North America</option></select></label>
   <button id="prepare">Prepare</button><button>Duplicate</button><button>Duplicate</button>
   <a href="http://localhost:1/unsafe">Outside origin</a>
+  <a href="/fixture-export" download="fixture-http.txt">Export HTTP</a>
+  <button id="export-blob">Export from page</button>
   <iframe srcdoc="<button>Inside a frame</button>"></iframe>
   <div id="widget"></div>
   <section role="region" aria-label="Review changes" style="margin-top: 1100px">
@@ -18,6 +20,12 @@ const playwrightPage = `<!doctype html><title>Local browser fixture</title>
     const widget = document.querySelector('#widget').attachShadow({ mode: 'open' });
     widget.innerHTML = '<button>Shadow control</button>';
     widget.querySelector('button').addEventListener('mouseenter', () => document.querySelector('h1').textContent = 'Shadow hover reached');
+    document.querySelector('#export-blob').onclick = () => {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob(['blob fixture'], { type: 'text/plain' }));
+      link.download = 'fixture-blob.txt';
+      link.click();
+    };
     document.querySelector('#prepare').onclick = () => {
       const save = document.querySelector('#save');
       save.disabled = true;
@@ -34,7 +42,7 @@ const playwrightPage = `<!doctype html><title>Local browser fixture</title>
     });
   </script>`;
 
-async function checkBrowserPlaywright(tool, share, revoke) {
+async function checkBrowserPlaywright(tool, share, revoke, checkDownload) {
   const role = (role, name, extra = {}) => ({ by: 'role', role, name, ...extra });
   const call = (operation, locator, fields) => ({ action: 'locator', operation, locator, ...fields });
   async function ok(args) {
@@ -82,6 +90,10 @@ async function checkBrowserPlaywright(tool, share, revoke) {
   const result = JSON.stringify(await ok({ action: 'aria-snapshot', locator: review }));
   assert.match(result, /Saved Jordan na true/);
   assert.doesNotMatch(result, /Saved Jordan na trueSaved/);
+  await ok(call('click', [role('link', 'Export HTTP')]));
+  await checkDownload('fixture-http.txt', 'http fixture');
+  await ok(call('click', [role('button', 'Export from page')]));
+  await checkDownload('fixture-blob.txt', 'blob fixture');
   await revoke();
   await bad({ action: 'aria-snapshot' }, /Share a Browser/);
   await bad(call('click', save), /Share a Browser/);

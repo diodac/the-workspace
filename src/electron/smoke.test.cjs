@@ -3213,6 +3213,10 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     visited.push(request.url);
     const inputRoute = inputRoutes?.get(request.url);
     if (inputRoute) { response.writeHead(200, { 'content-type': inputRoute.mime }).end(inputRoute.body); return; }
+    if (checkPlaywright && request.url === '/fixture-export') {
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="fixture-http.txt"' }).end('http fixture');
+      return;
+    }
     if (checkForms && request.url === '/form') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(formPage);
       return;
@@ -3444,9 +3448,25 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
     if (checkPlaywright) {
+      const files = Object.fromEntries(['fixture-http.txt', 'fixture-blob.txt'].map(name => [name, path.join(scratch, name)]));
+      await desktop.evaluate(({ webContents }, { url, files }) => {
+        const source = webContents.getAllWebContents().find(contents => contents.getURL() === url);
+        source.session.on('will-download', (event, item, contents) => {
+          if (contents !== source || event.defaultPrevented) return;
+          const name = item.getFilename();
+          if (!Object.hasOwn(files, name) || item.getSavePath() || item.getSaveDialogOptions()?.title !== 'Save Browser download') {
+            event.preventDefault();
+            return;
+          }
+          // Supply a path only in the hidden fixture so no native dialog opens on the user's desktop.
+          item.setSavePath(files[name]);
+        });
+      }, { url: `${origin}/slow-page`, files });
       await checkBrowserPlaywright(tool, async () => { await shareWithOnlyPi(page, share); await stop.waitFor(); }, async () => {
         await stop.click();
         await share.waitFor();
+      }, async (name, body) => {
+        await until(() => readFile(files[name], 'utf8').then(text => text === body, () => false), `Browser did not save ${name}`);
       });
       return;
     }

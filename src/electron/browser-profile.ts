@@ -10,7 +10,18 @@ function restrictedProfile(profile: Session): Session {
     profile.setPermissionCheckHandler(() => false);
     profile.setDevicePermissionHandler(() => false);
     profile.setDisplayMediaRequestHandler((_request, reply) => reply({}));
-    profile.on('will-download', (event) => event.preventDefault());
+    profile.on('will-download', (event, item, source) => {
+      if (!source || source.isDestroyed() || source.session !== profile) { event.preventDefault(); return; }
+      const url = item.getURL();
+      const origin = webUrl(source.getURL())?.origin;
+      const allowed = url.startsWith('data:') ? Boolean(origin)
+        : url.startsWith('blob:') ? Boolean(origin && webUrl(url.slice(5))?.origin === origin)
+        : Boolean(webUrl(url));
+      if (!allowed) { event.preventDefault(); return; }
+      // Electron's native save dialog chooses the path. Do not assign one here,
+      // including when a site starts the download in response to a Pi action.
+      item.setSaveDialogOptions({ title: 'Save Browser download', buttonLabel: 'Save' });
+    });
     // Cover frame requests and redirects even before a native popup's
     // WebContents is handed back by Electron for adoption. Do not apply the
     // address-bar input limit to native requests, such as sign-in redirects.

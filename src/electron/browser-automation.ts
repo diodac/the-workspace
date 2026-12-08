@@ -284,10 +284,11 @@ function inspectPage(command: DomAction, origin: string, domId: RegExp, indicate
   };
   const blockedLink = (node: Element | null) => {
     const link = node?.closest('a[href], area[href]');
-    return (link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement) && (link.origin !== origin || link.hasAttribute('download'));
+    return (link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement)
+      && link.origin !== origin && !(link.protocol === 'data:' && link.hasAttribute('download'));
   };
   const checkLink = (node: Element | null) => {
-    if (blockedLink(node)) throw new Error('This link is outside the shared origin or requests a download.');
+    if (blockedLink(node)) throw new Error('This link is outside the shared origin.');
   };
   const tomFocusProxy = (node: HTMLElement) => {
     // Standard Tom Select hides just its focus/input proxy at rest, not the widget.

@@ -65,7 +65,8 @@ export function inspectPlaywright(command: PlaywrightCommand, origin: string,
   }
   function linkBlocked(node: Element) {
     const link = closest(node, 'a[href], area[href]');
-    return (link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement) && (link.origin !== origin || link.hasAttribute('download'));
+    return (link instanceof HTMLAnchorElement || link instanceof HTMLAreaElement)
+      && link.origin !== origin && !(link.protocol === 'data:' && link.hasAttribute('download'));
   }
   const attr = (value: string, exact = true) => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"${exact ? 's' : 'i'}`;
   let root: Document | Element = document;
@@ -143,7 +144,7 @@ export function inspectPlaywright(command: PlaywrightCommand, origin: string,
     return pending('the active modal is changing or is not supported');
   }
   if (modal === 'single' && !contains(modals[0], node)) return pending('target is behind a modal');
-  if (linkBlocked(node)) return error('The link leaves the shared origin or requests a download.');
+  if (linkBlocked(node)) return error('The link leaves the shared origin.');
   if (protectedLabel(node)) return error('This label targets a protected field.');
   if (!enabled) return pending('target is disabled or unavailable');
   const { operation } = request;
