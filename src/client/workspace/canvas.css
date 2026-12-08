@@ -66,9 +66,9 @@
   position: absolute;
   width: max-content;
   padding: 3px 6px;
-  border-radius: 4px;
-  background: var(--background);
-  color: var(--foreground);
+  border-radius: 8px;
+  background: var(--muted);
+  color: color-mix(in oklab, var(--muted-foreground) 90%, var(--foreground));
   text-align: center;
   font-size: 11px;
   line-height: 1.3;
@@ -76,6 +76,8 @@
   overflow-wrap: anywhere;
   pointer-events: auto;
 }
+
+.canvas-caption strong { font-weight: 600; }
 
 .canvas-flow .canvas-trace-muted { opacity: 0.25; }
 

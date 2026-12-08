@@ -262,6 +262,36 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await caption.getByText('READS_WRITES', { exact: true }).waitFor();
   const description = caption.getByText('Czyta i zapisuje dane', { exact: true });
   await description.waitFor();
+  await canvas.getByRole('button', { name: 'Auto-layout' }).hover();
+  const captionContrast = await caption.evaluate(label => {
+    const card = label.closest('.canvas-flow').querySelector('.react-flow__node');
+    const theme = document.documentElement.dataset;
+    const originalTheme = theme.theme;
+    const pixel = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    function luminance(cssColor) {
+      pixel.fillStyle = cssColor;
+      pixel.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(pixel.getImageData(0, 0, 1, 1).data).slice(0, 3).map(byte => {
+        const value = byte / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    try {
+      return ['light', 'dark'].map(mode => {
+        theme.theme = mode;
+        const labelStyle = getComputedStyle(label), cardStyle = getComputedStyle(card);
+        const shades = [luminance(labelStyle.backgroundColor), luminance(labelStyle.color)];
+        return { mode, contrast: (Math.max(...shades) + 0.05) / (Math.min(...shades) + 0.05),
+          distinct: labelStyle.backgroundColor !== cardStyle.backgroundColor && labelStyle.color !== cardStyle.color
+            && parseFloat(labelStyle.borderTopLeftRadius) > parseFloat(cardStyle.borderTopLeftRadius) };
+      });
+    } finally { theme.theme = originalTheme; }
+  });
+  for (const { mode, contrast, distinct } of captionContrast) {
+    assert.ok(distinct, `Default edge captions must look different from cards in ${mode} mode`);
+    assert.ok(contrast >= 4.5, `Edge caption text contrast in ${mode} mode is ${contrast.toFixed(2)}:1`);
+  }
   const style = canvas.getByRole('combobox', { name: 'Connection style' });
   const direction = canvas.getByRole('combobox', { name: 'Auto-layout direction' });
   const straight = await arrowPath.getAttribute('d');
