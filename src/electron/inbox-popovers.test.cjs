@@ -128,7 +128,11 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   const row = await addCase(fixture, 'Review checklist', { url, due });
   await assertFocus(add);
   await row.getByRole('link', { name: 'example.invalid' }).waitFor();
-  await row.locator('time').waitFor();
+  const dueTime = row.locator('[data-slot="badge"][data-tone] time');
+  await dueTime.waitFor();
+  const addedTime = row.getByText(/^Added /).locator('time');
+  const addedAt = await addedTime.getAttribute('datetime');
+  assert.ok(addedAt);
   await openEdit(row);
   await assertFocus(title(editPanel));
   assert.equal(await title(editPanel).inputValue(), 'Review checklist');
@@ -142,7 +146,8 @@ test('Inbox popovers keep focus, dismissal and validation', { timeout: 30_000 },
   await save(editPanel).click();
   await editPanel.waitFor({ state: 'hidden' });
   await row.getByRole('link').waitFor({ state: 'hidden' });
-  await row.locator('time').waitFor({ state: 'hidden' });
+  await dueTime.waitFor({ state: 'hidden' });
+  assert.equal(await addedTime.getAttribute('datetime'), addedAt);
 
   await row.hover();
   await snooze(row).click();

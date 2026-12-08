@@ -319,6 +319,12 @@ test('Inbox uses semantic cards and keeps a single keyboard-accessible status wi
     [['LI', 'card', 0], ['LI', 'card', 0], ['LI', 'card', 0]]);
   await row(list, items[0].title).locator('[data-slot="badge"]').getByText('Source offline').waitFor();
   await row(list, items[1].title).locator('[data-slot="badge"][data-tone="info"] time').waitFor();
+  async function expectAdded(card, item) {
+    const added = card.getByText('Added 2030-01-02 09:00:00', { exact: true });
+    await added.waitFor();
+    assert.equal(await added.locator('time').getAttribute('datetime'), new Date(item.addedAt).toISOString());
+  }
+  for (const item of items.slice(0, 3)) await expectAdded(row(list, item.title), item);
   for (const [filter, label, count] of [[active, 'Needs attention', '3'], [snoozed, 'Snoozed', '1'], [done, 'Done', '1']]) {
     assert.equal(await filter.getAttribute('title'), label);
     assert.equal(await filter.locator('svg[aria-hidden="true"]').count(), 1);
@@ -335,6 +341,7 @@ test('Inbox uses semantic cards and keeps a single keyboard-accessible status wi
   await page.keyboard.press('Space');
   const snoozedCase = row(list, items[3].title);
   await snoozedCase.getByText(/^Returns /).waitFor();
+  await expectAdded(snoozedCase, items[3]);
   const wake = await snoozedCase.getByRole('button', { name: 'Wake now', exact: true }).boundingBox();
   const finish = await snoozedCase.getByRole('button', { name: 'Done', exact: true }).boundingBox();
   assert.ok(finish.x >= wake.x + wake.width, 'Done is to the right of Wake now');
@@ -350,6 +357,7 @@ test('Inbox uses semantic cards and keeps a single keyboard-accessible status wi
   await expectFocus(inbox.getByRole('button', { name: 'Add', exact: true }));
   assert.equal(await inbox.getByRole('combobox', { name: 'Source filter' }).count(), 0);
   const card = row(list, items[4].title);
+  await expectAdded(card, items[4]);
   await card.getByRole('heading').locator('svg').waitFor();
   assert.equal(await card.getByText('Web link', { exact: true }).count(), 0);
 });

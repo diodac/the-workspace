@@ -176,6 +176,9 @@ function InboxCard({ item, taskTitle, pending, error, onOpen, onEdit, onMoveToEn
             {context && <span className="min-w-0 truncate" title={context}>{context}</span>}
             {stale && <Badge variant="secondary" className="inbox-stale h-auto rounded bg-(--inbox-stale-background) px-1.5 py-px leading-none text-(--inbox-stale-foreground)">Source offline</Badge>}
           </div>}
+          <p className="mt-1 wrap-anywhere text-xs leading-snug text-muted-foreground">
+            Added <time dateTime={new Date(item.addedAt).toISOString()}>{formatLocalDateTime(item.addedAt)}</time>
+          </p>
           {item.deadlineAt !== undefined && <div className="mt-1.5 flex">
             <DeadlineTag key={item.deadlineAt} deadlineAt={item.deadlineAt} />
           </div>}
