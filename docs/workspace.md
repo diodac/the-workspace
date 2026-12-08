@@ -32,6 +32,8 @@ Choose **View Git changes** in an active task to inspect its checkouts and those
 
 Use **Browse files** for a read-only preview. It starts in the task directory on a task tab, or at the workspace root on the dashboard and on general tabs. Markdown opens rendered; **Source** and other text files open in Monaco. The selected file reloads when it changes on disk, except for files in the archive. The directory list still uses **Refresh files**. Symlinks, Git metadata, binary files, and files over 512 KiB are excluded from preview.
 
+Use **Find in file** (or **⌘F** on macOS, **Ctrl+F** elsewhere, with focus in **Files**) to highlight case-insensitive matches in the current preview. Markdown searches the rendered text, not the content of diagram images; **Source** and other text files search the text shown in Monaco. **Enter** and **Shift+Enter** cycle through matches; **Esc** closes the search.
+
 Choose **Recent previews** at the right of an image, Pi response, or file preview toolbar to reopen any of those three types from one list. Each screen keeps up to 12 recent entries in the local profile. On the dashboard, the list contains only files. Images and Pi answers are saved as snapshots; files reopen from disk by path. Closing a preview tab does not remove it from the list.
 
 Briefings, Markdown files, and Pi responses use the same Markdown preview. Set `app.markdownTextWidthCh` in `.the-workspace/settings.json` for the text column (default `80`, valid range `20`–`300`). Tables and Mermaid diagrams use the pane width and scroll horizontally on their own. Click a table header to sort its rendered rows without changing the Markdown.

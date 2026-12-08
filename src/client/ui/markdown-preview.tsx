@@ -84,11 +84,12 @@ function previewComponents(openLink: (href: string) => void, followBrowserLink: 
   };
 }
 
-export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copyMarkdown, codeBlockRenderers, onReviewTarget, markedTargets, activeBlock, compact, toolbarEnd }: {
+export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copyMarkdown, codeBlockRenderers, onReviewTarget, markedTargets, activeBlock, compact, toolbarEnd, focusable }: {
   text: string;
   label: string;
   copyMarkdown?: boolean;
   compact?: boolean;
+  focusable?: boolean;
   toolbarEnd?: ReactNode;
   codeBlockRenderers?: ReadonlyMap<string, BlockRenderer>;
   onReviewTarget?: OnReviewTarget;
@@ -164,7 +165,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({ text, label, copy
     </div>}
     {linkError && <p role="alert" className="px-5 pt-3 text-sm">{linkError}</p>}
     <article ref={host} aria-label={label} className={compact ? 'markdown-preview history-markdown' : 'markdown-preview p-5'}
-      data-review-enabled={onReviewTarget ? '' : undefined} tabIndex={onReviewTarget ? 0 : undefined}
+      data-review-enabled={onReviewTarget ? '' : undefined} tabIndex={onReviewTarget || focusable ? 0 : undefined}
       onCopy={copyMarkdown ? copySelection : undefined}
       onMouseUp={onReviewTarget && ((event) => { if (event.button === 0 && !(event.target instanceof Element && event.target.closest('button'))) reviewSelection(event.currentTarget, onReviewTarget, event.target); })}
       onKeyUp={onReviewTarget && ((event) => { if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key)) reviewSelection(event.currentTarget, onReviewTarget); })}>
