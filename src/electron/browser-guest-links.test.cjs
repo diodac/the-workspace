@@ -157,9 +157,36 @@ test('a guest supports delayed sign-in popups and only opens verified modified-c
   assert.deepEqual(await visibleGuestIds(), [loginId]);
   await sourceTab.click();
   assert.equal(await waitForSource(source), guestId);
+  // Apply the native placement but lose its reply, so later renderer chrome
+  // must not push the retry control underneath the already visible source.
+  await desktop.evaluate(({ ipcMain }) => {
+    const channel = 'browser:popup-command';
+    const original = ipcMain._invokeHandlers.get(channel);
+    ipcMain.removeHandler(channel);
+    globalThis.dropSourcePlacementReplies = true;
+    ipcMain.handle(channel, async (event, scope, command) => {
+      const applied = await original(event, scope, command);
+      if (applied === true && command.action === 'present' && command.bounds && !command.chrome && dropSourcePlacementReplies) return;
+      return applied;
+    });
+  });
   await closePopup.click();
   await popupTab.waitFor({ state: 'hidden' });
   assert.equal(await waitForSource(source), guestId, 'Closing a background popup leaves the source visible');
+  const surface = page.locator('[data-browser-surface]');
+  const toolbarBox = await page.locator('form').filter({ has: page.locator('input[aria-label="Browser address"]') }).boundingBox();
+  const surfaceBox = await surface.boundingBox();
+  assert.ok(Math.abs(surfaceBox.y - toolbarBox.y - toolbarBox.height) < 1, 'No empty row below the address toolbar');
+  const retry = page.getByRole('button', { name: 'Retry page display' });
+  await retry.waitFor();
+  const retryBox = await retry.boundingBox();
+  assert.ok(retryBox.y + retryBox.height <= surfaceBox.y, 'Retry stays inside the address toolbar');
+  assert.deepEqual(await surface.boundingBox(), surfaceBox, 'Retry takes no extra space');
+  await desktop.evaluate(() => { globalThis.dropSourcePlacementReplies = false; });
+  await retry.click();
+  await retry.waitFor({ state: 'hidden' });
+  assert.deepEqual(await surface.boundingBox(), surfaceBox);
+  assert.equal(await waitForSource(source), guestId);
   await script(`(() => {
     window.fixtureDomClicks = [];
     for (const type of ['pointerdown', 'pointerup', 'click']) window.addEventListener(type, ev => {

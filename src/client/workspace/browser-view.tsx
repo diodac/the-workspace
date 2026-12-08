@@ -288,7 +288,8 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
         value={popupPage.url} title={popupPage.url} /> : <span role="status" className="text-xs text-muted-foreground">Waiting for the popup to load…</span>)}
     </div>}
     <TabsContent unstyled value={selectedTab} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none">
-    <form hidden={popupSelected} className={popupSelected ? 'hidden' : 'flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border p-2'} onSubmit={(event) => {
+    <div hidden={popupSelected} className="relative shrink-0">
+    <form inert={needsPlacementRetry} className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border p-2" onSubmit={(event) => {
       event.preventDefault();
       navigate(address);
     }}>
@@ -381,21 +382,17 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
         : <Button key={sharePage} type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
           title={shareDescription} aria-description={shareDescription} onClick={event => { if (event.isTrusted && sharePage && piTerminals[0]) share(piTerminals[0].attachment, sharePage); }}>Share with Pi</Button>}
     </form>
-    {popupAvailable && layoutToken && !popupSelected && <div className="grid shrink-0 border-b border-border px-2 py-1 text-xs">
-      {/* Keep the retry reachable without moving a native source whose placement reply was lost. */}
-      <span role={popupRecovery ? 'status' : undefined}
-        className={`col-start-1 row-start-1 self-center text-muted-foreground${needsPlacementRetry ? ' invisible' : ''}`}>
-        {popupRecovery}
-      </span>
-      <div className={`col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1${needsPlacementRetry ? '' : ' invisible'}`}>
-        <Button type="button" size="status" variant="compact-outline" onClick={event => {
-          if (!event.isTrusted) return;
-          retryPlacement.current++;
-          setFailedLayout(undefined);
-        }}>Retry page display</Button>
-        <span role="status">The Browser could not confirm the page was displayed.</span>
-      </div>
+    {/* Reuse the toolbar's space so a lost reply can't place the retry under the native view. */}
+    {needsPlacementRetry && <div className="absolute inset-0 flex items-center gap-2 overflow-hidden border-b border-border bg-background px-2 text-xs">
+      <Button type="button" size="status" variant="compact-outline" className="shrink-0" onClick={event => {
+        if (!event.isTrusted) return;
+        retryPlacement.current++;
+        setFailedLayout(undefined);
+      }}>Retry page display</Button>
+      <span role="status" className="truncate">The Browser could not confirm the page was displayed.</span>
     </div>}
+    </div>
+    {popupRecovery && !needsPlacementRetry && <p role="status" className="shrink-0 border-b border-border px-2 py-1 text-xs text-muted-foreground">{popupRecovery}</p>}
     {find.bar}
     {message && <p role="alert" className="px-2 py-1 text-xs text-destructive">{message}</p>}
     <div ref={surface} className="min-h-0 min-w-0 flex-1 overflow-hidden" data-browser-surface>
