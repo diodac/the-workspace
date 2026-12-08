@@ -139,6 +139,10 @@ test('a guest supports delayed sign-in popups and only opens verified modified-c
     .filter(view => view.webContents && view.getVisible()).map(view => view.webContents.id));
   assert.equal(await popupTab.getAttribute('aria-selected'), 'true');
   assert.equal(await popupTab.locator('svg.lucide-square-arrow-out-up-right').count(), 1);
+  const tabBounds = await popupTab.boundingBox();
+  const closeBounds = await closePopup.boundingBox();
+  assert.ok(closeBounds.x >= tabBounds.x && closeBounds.x + closeBounds.width <= tabBounds.x + tabBounds.width,
+    'Close is inside the visual popup tab');
   assert.equal(await sourceAddress.isVisible(), false);
   assert.equal(await popupAddress.isVisible(), true);
   await sourceTab.click();
@@ -151,8 +155,11 @@ test('a guest supports delayed sign-in popups and only opens verified modified-c
   assert.equal(await waitForSource(login), loginId, 'Switching back restores the same live popup');
   assert.equal(await popupTab.getAttribute('aria-selected'), 'true');
   assert.deepEqual(await visibleGuestIds(), [loginId]);
-  await closePopup.click();
+  await sourceTab.click();
   assert.equal(await waitForSource(source), guestId);
+  await closePopup.click();
+  await popupTab.waitFor({ state: 'hidden' });
+  assert.equal(await waitForSource(source), guestId, 'Closing a background popup leaves the source visible');
   await script(`(() => {
     window.fixtureDomClicks = [];
     for (const type of ['pointerdown', 'pointerup', 'click']) window.addEventListener(type, ev => {

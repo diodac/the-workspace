@@ -271,17 +271,18 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
             <Globe className="size-3.5 shrink-0" aria-hidden="true" />
             <span className="truncate">{sourceHost || 'Source page'}</span>
           </TabsTrigger>
-          <TabsTrigger unstyled value="popup" className={`${browserTab} shrink-0`}>
-            <SquareArrowOutUpRight className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-            Popup
-          </TabsTrigger>
+          <div role="presentation" className="relative shrink-0">
+            <TabsTrigger unstyled value="popup" className={`${browserTab} pr-8`}>
+              <SquareArrowOutUpRight className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+              Popup
+            </TabsTrigger>
+            <Button type="button" size="icon-xs" variant="compact-ghost" className="absolute inset-y-0 right-1 my-auto size-5"
+              aria-label="Close popup" title="Close popup" onClick={event => {
+                if (event.isTrusted) void runPopup({ action: 'close', token: popupOpen.token });
+              }}><X aria-hidden="true" /></Button>
+          </div>
         </TabsList>
-        <div className="flex shrink-0 items-center gap-1">
-          {popupSelected && shared && stopSharing}
-          {popupAvailable && <Button type="button" size="status" variant="compact-outline" aria-label="Close popup" title="Close popup" onClick={event => {
-            if (event.isTrusted) void runPopup({ action: 'close', token: popupOpen.token });
-          }}><X aria-hidden="true" /></Button>}
-        </div>
+        {popupSelected && shared && <div className="shrink-0">{stopSharing}</div>}
       </div>
       {popupSelected && (popupPage ? <Input aria-label="Popup address" className="h-7 min-w-0 bg-background text-sm" readOnly dir="ltr"
         value={popupPage.url} title={popupPage.url} /> : <span role="status" className="text-xs text-muted-foreground">Waiting for the popup to load…</span>)}
