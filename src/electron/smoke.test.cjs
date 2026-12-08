@@ -17,6 +17,7 @@ const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
 const { actionsPage, actionFramePage, modalFramePage, checkBrowserActions } = require('./fixtures/browser-actions.cjs');
 const { checkBrowserCards } = require('./fixtures/browser-cards.cjs');
 const { checkBrowserBackground } = require('./fixtures/browser-background.cjs');
+const { checkBrowserContext, titleSecret } = require('./fixtures/browser-context.cjs');
 const { checkBrowserSessionDrain } = require('./fixtures/browser-session-drain.cjs');
 const { diagnosticsSite, checkBrowserDiagnostics } = require('./fixtures/browser-diagnostics.cjs');
 
@@ -3096,11 +3097,17 @@ for (const mode of ['task', 'general']) {
     { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkBackground: mode }));
 }
 
+test('Workspace Browser projects live grants into real Pi provider requests without a tool call or persistent message',
+  { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkContext: true }));
+
+test('Workspace Browser prevents real Pi idle cache warming from replaying revoked grants',
+  { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkContext: true, checkCacheContext: true }));
+
 test('Workspace Browser drains submitted work before admitting a different Pi conversation', { timeout: 55_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkSessionDrain: true }));
 
 test('Workspace Browser reports bounded loopback diagnostics through Pi', { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkDiagnostics: true }));
 
-async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false, checkGeneral = false, checkBackground } = {}) {
+async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false, checkGeneral = false, checkBackground, checkContext = false, checkCacheContext = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -3152,7 +3159,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return;
     }
     if (checkCards && request.url === '/card-a-held-by-pi') return;
-    const cardTitle = request.url === '/card-b' ? 'Second shared card' : request.url === '/card-private' ? 'Private card sentinel' : '';
+    const cardTitle = request.url === '/card-b' ? `Second shared card${checkContext ? ` ${titleSecret}` : ''}` : request.url === '/card-private' ? 'Private card sentinel' : '';
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(cardTitle ? html.replace('Local browser fixture', cardTitle) : html);
   });
   let parentConnections = 0;
@@ -3169,32 +3176,58 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     await new Promise((resolve, reject) => site.listen(0, '127.0.0.1', resolve).once('error', reject));
     const origin = `http://127.0.0.1:${site.address().port}`;
     await Promise.all([createFixture(root, { archiveBrowserTask: checkBackground === 'task' }), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    if (checkCacheContext) {
+      await mkdir(path.join(scratch, 'pi-home'), { mode: 0o700 });
+      await writeFile(path.join(scratch, 'pi-home', 'settings.json'), JSON.stringify({ cacheWarming: 'idle' }));
+    }
     await writeFile(extension, `
       import { existsSync, writeFileSync } from 'node:fs';
       import { join } from 'node:path';
-      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      import { createAssistantMessageEventStream, getCurrentTools } from '@earendil-works/pi-ai';
       export default function(pi) {
-        const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        const cost = { input: ${checkCacheContext ? 1_000 : 0}, output: 0, cacheRead: 0, cacheWrite: 0 };
+        const fixturePath = name => join(${JSON.stringify(scratch)}, name);
+        let providerRequests = 0;
+        let probeId;
+        if (${checkContext}) pi.on('session_start', (_event, ctx) => writeFileSync(fixturePath('browser-context-session'), ctx.sessionManager.getSessionFile()));
+        if (${checkCacheContext}) pi.on('cache_warming_decision', (event, ctx) => {
+          writeFileSync(fixturePath(probeId + '.decision'), JSON.stringify({ action: event.action, idle: ctx.isIdle() }));
+        });
         if (${checkCards || checkDiagnostics}) pi.on('session_start', () => writeFileSync(join(${JSON.stringify(scratch)}, 'browser-session-started'), ''));
         if (${checkSessionDrain}) pi.on('session_start', () => writeFileSync(join(${JSON.stringify(scratch)}, 'browser-fixture-preview'), process.env.WORKSPACE_PI_PREVIEW_SOCKET));
         pi.on('agent_settled', ({ aborted }) => {
           if (${checkForms || checkDiagnostics} && aborted) writeFileSync(join(${JSON.stringify(scratch)}, 'browser-turn-cancelled'), '');
+          if (${checkContext} && probeId) writeFileSync(fixturePath('browser-context-settled'), probeId);
         });
         pi.on('tool_result', (event) => {
           if (event.toolName === 'workspace_browser') writeFileSync(join(${JSON.stringify(scratch)}, event.toolCallId + '.json'), JSON.stringify(event));
         });
         pi.registerProvider('fixture', {
           baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-browser',
-          models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text', 'image'], cost, contextWindow: 32000, maxTokens: 2048 }],
-          streamSimple(model, context) {
+          models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text', 'image'], cost, contextWindow: 32000, maxTokens: 2048,
+            ...(${checkCacheContext} && { promptCache: { short: 15, long: 15 } }) }],
+          streamSimple(model, context, options) {
             const stream = createAssistantMessageEventStream();
             const user = context.messages.findLast(({ role }) => role === 'user');
             const { id, ...args } = JSON.parse(typeof user.content === 'string' ? user.content : user.content[0].text);
-            const replied = context.messages.some(({ toolCallId }) => toolCallId === id);
+            const warm = ${checkCacheContext} && options?.disableContinuation && options.maxTokens === 1;
+            if (${checkContext}) {
+              const blocks = context.messages.flatMap(({ content }) => typeof content === 'string' ? [content] : (content ?? []).map(block => block.text))
+                .filter(text => text?.startsWith('Workspace Browser grants for this Pi'));
+              if (warm) writeFileSync(fixturePath(id + '.warm'), JSON.stringify({ blocks }));
+              else {
+                probeId = id;
+                writeFileSync(fixturePath('browser-context-count'), String(++providerRequests));
+                const browserTool = getCurrentTools(context.messages).some(({ name }) => name === 'workspace_browser');
+                writeFileSync(fixturePath(id + '.provider'), JSON.stringify({ blocks, browserTool }));
+              }
+            }
+            const replied = ${checkContext} || context.messages.some(({ toolCallId }) => toolCallId === id);
             const content = replied ? [{ type: 'text', text: 'Browser fixture done ' + id }] : [{ type: 'toolCall', id, name: 'workspace_browser', arguments: args }];
             const stopReason = replied ? 'stop' : 'toolUse';
+            const usageInput = ${checkCacheContext ? 2_000 : 1};
             const message = { role: 'assistant', content, stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
-              usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { ...cost, total: 0 } } };
+              usage: { input: usageInput, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: usageInput + 1, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
             stream.push({ type: 'start', partial: { ...message, content: [] } });
             if (replied) {
               stream.push({ type: 'text_start', contentIndex: 0, partial: { ...message, content: [{ type: 'text', text: '' }] } });
@@ -3296,7 +3329,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics && !checkGeneral && !checkBackground) {
+    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics && !checkGeneral && !checkBackground && !checkContext) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -3343,6 +3376,10 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
+    if (checkContext) {
+      await checkBrowserContext({ page, right, terminal, origin, scratch, hc, until, checkCache: checkCacheContext, detach: tab => selectDetachMenuItem(desktop, tab) });
+      return;
+    }
     if (checkBackground) {
       await checkBrowserBackground({ desktop, page, terminal, origin, external, scratch, root, hc, until,
         detach: tab => selectDetachMenuItem(desktop, tab), mode: checkBackground });

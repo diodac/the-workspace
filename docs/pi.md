@@ -178,7 +178,11 @@ History records only the final HTTP(S) origin (scheme, host and port) and time a
 
 **Clear history** in the history panel only clears that history. It is available even when the list is empty and discards visits that are still loading without stopping their pages. **Browser → Clear browsing data…** also signs you out, clears cookies and site data, and revokes Pi access for the current workspace. Neither clears the cards’ saved addresses: those still reopen the full URL, as before.
 
-If a running Pi already has `workspace_browser`, use `/reload` to pick up the updated tool description. If the process predates Browser support, open a new Pi terminal.
+Before each regular Pi model request, the Browser extension can include up to eight cards currently shared with that Pi. It sends only the card IDs and HTTP(S) origins (scheme, host and port), never page titles, page contents, paths, query strings, fragments, or credentials. **Share with Pi** does not start a model turn or write to conversation history. After **Stop sharing** or another revocation, the next context omits that card. `workspace_browser list` remains the authoritative way to check current access.
+
+After the first automatic Browser context block, the extension asks Pi’s built-in prompt-cache warmer not to replay any requests for the rest of that Pi launch. Pi’s decision hook cannot identify which request it would replay. No settings are changed. This does not control third-party extensions or provider retention of data already sent.
+
+The automatic context and cache-warming guard are verified with Pi 1.7.0 and 1.8.0 and need the updated Workspace host and extension. When the channel is unavailable, the lookup times out, or a previous conversation is still draining, Pi continues without the block rather than using a cached list. Use `/reload` in a running Pi that already has `workspace_browser` to load the updated extension. If the process predates Browser support, open a new Pi terminal.
 
 ### Find text on a page
 

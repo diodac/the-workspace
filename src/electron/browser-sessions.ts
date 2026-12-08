@@ -18,6 +18,7 @@ export function createBrowserSessions() {
   // Use a signal for this notification so a timed-out caller can unsubscribe
   // from a stuck renderer, rather than accumulating continuations on a promise.
   let draining: AbortController | undefined;
+  let readingContext = false;
 
   function drain(former: Session, reason: Error) {
     former.controller.abort(reason);
@@ -86,6 +87,18 @@ export function createBrowserSessions() {
     end: retire,
     suspend,
     run,
+    async readContext<T>(token: string, socket: AbortSignal, read: (valid: () => boolean) => Promise<T>) {
+      const epoch = current;
+      const retiredCount = retired.size;
+      const valid = () => !socket.aborted && !draining && current === epoch && retired.size === retiredCount && !retired.has(token)
+        && (epoch ? epoch.token === token : retiredCount < retiredTokenLimit);
+      // A context probe never takes ownership, waits for a drain, or retires
+      // a token. Bound concurrent lookups even if a provider read is stuck.
+      if (readingContext || !valid()) return;
+      readingContext = true;
+      try { return await read(valid); }
+      finally { readingContext = false; }
+    },
     async finishTurn(token: Token, signal: AbortSignal, execute: (work: BrowserSessionWork) => Promise<void>) {
       if (current && current.token === token) await run(token, signal, execute);
     },

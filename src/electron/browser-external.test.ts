@@ -137,7 +137,7 @@ function fixture(t: TestContext, general = false) {
       assert.equal(browser.attachPi(owner, scope, key), true);
     },
     handleOpen: (handler: typeof onOpen) => { onOpen = handler; },
-    async action(action: BrowserToolAction | { action: 'session-done' }, key = attachment, sessionToken?: string): Promise<{ text?: string; error?: string }> {
+    async action(action: BrowserToolAction | { action: 'session-done' | 'context-list' }, key = attachment, sessionToken?: string): Promise<{ text?: string; error?: string }> {
       const message = sessionToken ? { sessionToken, request: action } : action;
       const socket = createConnection(endpoints.get(key)!.path, () => socket.write(`${JSON.stringify(message)}\n`));
       socket.setTimeout(3000, () => socket.destroy(new Error('Browser test request timed out')));
@@ -498,6 +498,41 @@ test('unarchiving a task does not restore a grant, and replacement at its old pa
   await assert.rejects(f.action({ action: 'list' }, fresh), { code: 'ENOENT' });
 });
 
+test('context grants contain only current IDs and origins for this exact Pi and never claim tool ownership', async t => {
+  const f = fixture(t);
+  const guest = await f.mount();
+  const title = 'SYNTHETIC TITLE SECRET';
+  guest.getTitle = () => title;
+  guest.load(first);
+  await f.share();
+  const otherPi = randomUUID();
+  const otherCard = { ...f.scope, id: randomUUID() };
+  (await f.mount(otherCard)).load(second);
+  await f.attachPi(otherPi);
+  await f.browser.command(f.owner, otherCard, { action: 'share', attachment: otherPi, token: f.state(otherCard)!.sharePage! });
+  const token = randomUUID();
+  const context = (key = f.attachment, sessionToken = token) => f.action({ action: 'context-list' }, key, sessionToken);
+  const result = await context();
+  const [card] = JSON.parse(result.text!).cards;
+  assert.deepEqual(JSON.parse(result.text!), { cards: [{ cardId: card.cardId, origin: 'https://example.test' }] });
+  assert.ok(!result.text!.includes(title));
+  assert.equal(JSON.parse((await context(otherPi)).text!).cards[0].origin, 'http://127.0.0.1:3000');
+  assert.deepEqual(JSON.parse((await f.action({ action: 'list' })).text!), { cards: [{ cardId: card.cardId, url: first, title }] },
+    'A context-only token must not lock out a legacy tool call or change its result');
+  assert.deepEqual(JSON.parse((await context()).text!), { cards: [] }, 'A different conversation is not superseded by a context read');
+  await f.action({ action: 'list' }, f.attachment, token); // Normal tools can take ownership.
+  let begin!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { begin = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  f.validatePi.mock.mockImplementationOnce(async () => { begin(); await held; return true; });
+  const pending = context();
+  await started;
+  try { await f.browser.command(f.owner, f.scope, { action: 'stop' }); }
+  finally { release(); }
+  assert.deepEqual(JSON.parse((await pending).text!), { cards: [] }, 'An in-flight read sees revocation before projecting metadata');
+});
+
 test('reset preserves tombstones, in-flight drain and explicit card IDs for the same live launch', async t => {
   const f = fixture(t);
   const view = await f.mount();
@@ -528,6 +563,11 @@ test('reset preserves tombstones, in-flight drain and explicit card IDs for the 
     f.reattachPi(fresh);
     await f.waitForSocket(fresh);
     assert.match((await f.action({ action: 'list' }, fresh, retired)).error!, /session ended/);
+    const validations = f.validatePi.mock.callCount();
+    for (const token of [retired, current, randomUUID()]) {
+      assert.deepEqual(JSON.parse((await f.action({ action: 'context-list' }, fresh, token)).text!), { cards: [] });
+    }
+    assert.equal(f.validatePi.mock.callCount(), validations, 'Context probes do not wait, authorize, or admit a token while draining');
     let replied = false;
     const waiting = f.action({ action: 'list' }, fresh, current).then(reply => { replied = true; return reply; });
     await delay(25);

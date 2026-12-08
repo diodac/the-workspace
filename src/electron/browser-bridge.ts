@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { readBrowserToolAction, type BrowserToolAction, type BrowserToolReply, type BrowserContext, type BrowserLaunchEnd, type BrowserPiEndpoint, sameBrowserContext, sameBrowserTaskDirectory } from '../shared/browser';
 import { isTerminalKey } from '../shared/desktop-api';
 
-type BrowserChannelAction = BrowserToolAction | { action: 'pointer-done' } | { action: 'session-done' };
+type BrowserChannelAction = BrowserToolAction | { action: 'pointer-done' } | { action: 'session-done' } | { action: 'context-list'; token: string };
 type Execute = (action: BrowserChannelAction, signal: AbortSignal, sessionToken?: string) => Promise<BrowserToolReply>;
 
 export type { BrowserPiEndpoint } from '../shared/browser';
@@ -171,6 +171,7 @@ export async function listenForBrowserActions(piChannel: string, execute: Execut
         const inputValue = wrapped ? message.request : message;
         const action: BrowserChannelAction = inputValue?.action === 'pointer-done' ? { action: 'pointer-done' }
           : sessionToken && inputValue?.action === 'session-done' ? { action: 'session-done' }
+          : sessionToken && inputValue?.action === 'context-list' ? { action: 'context-list', token: sessionToken }
           : readBrowserToolAction(inputValue);
         if (action.action === 'open') socket.setTimeout(120_000);
         if (action.action === 'wait') socket.setTimeout(action.timeoutMs + 5_000);

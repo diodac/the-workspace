@@ -144,12 +144,24 @@ export function createBrowserViews({ View, profile, nativePopups = false, openEx
     for (const { view } of views.values()) view.revokePi(identity);
   }
 
-  function sharedCards(identity: BrowserChannelIdentity) {
-    return [...views.values()].flatMap(({ view, owner, scope }) => {
-      if (owner !== identity.owner || !sameBrowserContext(scope, identity)) return [];
+  function* grantsFor(identity: BrowserChannelIdentity) {
+    for (const { view, owner, scope } of views.values()) {
+      if (owner !== identity.owner || !sameBrowserContext(scope, identity)) continue;
       const card = view.sharedCard(identity);
-      return card ? [{ view, card }] : [];
-    });
+      if (card) yield { view, card };
+    }
+  }
+  const sharedCards = (identity: BrowserChannelIdentity) => [...grantsFor(identity)];
+
+  function contextCards(identity: BrowserChannelIdentity) {
+    const cards: { cardId: string; origin: string }[] = [];
+    for (const { card } of grantsFor(identity)) {
+      const url = browserUrl(card.url);
+      if (!url || url.origin.length > 320) continue;
+      cards.push({ cardId: card.cardId, origin: url.origin });
+      if (cards.length === 8) break;
+    }
+    return cards;
   }
 
   async function requireLive(identity: BrowserChannelIdentity, signal: AbortSignal) {
@@ -167,6 +179,14 @@ export function createBrowserViews({ View, profile, nativePopups = false, openEx
       if (action.action === 'session-done') {
         state.sessions.end(sessionToken);
         return { text: 'OK' };
+      }
+      if (action.action === 'context-list') {
+        const cards = await state.sessions.readContext(action.token, socket, async valid => {
+          if (clearing.has(identity.root) || grantsFor(identity).next().done) return;
+          await requireLive(identity, socket);
+          if (valid() && !clearing.has(identity.root)) return contextCards(identity);
+        });
+        return { text: JSON.stringify({ cards: cards ?? [] }) };
       }
       if (action.action === 'pointer-done') {
         await state.sessions.finishTurn(sessionToken, socket, async ({ session }) => {
