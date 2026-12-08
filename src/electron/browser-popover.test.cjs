@@ -166,6 +166,8 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
         await picker.waitFor();
         assert.equal(await trigger.getAttribute('aria-controls'), await picker.getAttribute('id'));
         assert.equal(await choices.count(), 2);
+        assert.equal(await choices.first().getAttribute('aria-description'), null);
+        assert.equal(await choices.last().getAttribute('aria-description'), 'In background');
         await choices.first().and(page.locator(':focus')).waitFor();
         await waitForNativeSurface(native, false);
 

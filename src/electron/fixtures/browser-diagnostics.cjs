@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { shareWithOnlyPi } = require('./browser-share.cjs');
 const { randomUUID } = require('node:crypto');
 
 function diagnosticsSite() {
@@ -132,7 +133,7 @@ async function checkBrowserDiagnostics({ desktop, page, right, origin, external,
   assert.deepEqual(await list(), []);
   await bad(diag(randomUUID()), /not shared/);
   assert.equal(await attached(main), false);
-  await share.click();
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   const [a] = await list();
   await bad({ action: 'diagnostics' }, /explicit cardId/);
@@ -163,7 +164,7 @@ async function checkBrowserDiagnostics({ desktop, page, right, origin, external,
 
   await changeConversation();
   assert.deepEqual(await ok(diag(a.cardId)), empty, 'a new conversation sees no replay');
-  await share.click();
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   const b = (await list()).find(card => card.url === privateUrl);
   assert.ok(b && b.cardId !== a.cardId);
@@ -200,7 +201,7 @@ async function checkBrowserDiagnostics({ desktop, page, right, origin, external,
   await revoked;
   assert.equal(await attached(next), false);
   await bad(diag(a.cardId), /not shared/);
-  await share.click();
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   const fresh = (await list()).find(card => card.url === next);
   assert.ok(fresh && fresh.cardId !== a.cardId);
@@ -208,7 +209,7 @@ async function checkBrowserDiagnostics({ desktop, page, right, origin, external,
   assert.deepEqual(await ok(diag(fresh.cardId)), empty, 'a replacement grant does not inherit errors');
 
   await addCard(abroad, 'Local browser fixture');
-  await share.click();
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   const nonLocal = (await list()).find(card => card.url === abroad);
   assert.ok(nonLocal);

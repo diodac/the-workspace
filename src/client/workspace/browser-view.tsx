@@ -12,13 +12,13 @@ import { BrowserHistoryPicker, browserHistoryAvailable, browserSuggestions, useB
 import { findAriaShortcut, findShortcut, useBrowserFind } from './browser-find';
 import { displayError } from './display-error';
 
-export type BrowserPiChoice = { moduleId: string; attachment: string; label: string };
+export type BrowserPiChoice = { moduleId: string; attachment: string; label: string; background: boolean };
 export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
 
 const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
 const browserTab = 'flex h-7 min-w-0 items-center gap-1.5 rounded px-2 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring data-[state=active]:bg-background data-[state=active]:font-semibold data-[state=active]:text-foreground data-[state=active]:shadow-sm';
 const openExternallyLabel = 'Open in default browser';
-const shareDescription = 'Share this card without stopping access to other cards. Use Stop sharing on this card to revoke access.';
+const shareDescription = 'Choose a Pi terminal to share this card without stopping access to other cards. Use Stop sharing on this card to revoke access.';
 
 function BrowserSharePicker({ terminals, disabled, onShare, overlayKey, initiallyOpen = false }: {
   terminals: readonly BrowserPiChoice[]; disabled: boolean; onShare(attachment: string): void; overlayKey: string; initiallyOpen?: boolean;
@@ -32,12 +32,16 @@ function BrowserSharePicker({ terminals, disabled, onShare, overlayKey, initiall
     </PopoverTrigger>
     <PopoverContent unstyled data-browser-share-picker={overlayKey} aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
       className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
-      {terminals.map(({ moduleId, attachment, label }) => <ModuleReference key={moduleId} moduleId={moduleId}>
-        {(events) => <button {...events} type="button" disabled={disabled} className="zone-module-option break-words" onClick={event => {
-          if (!event.isTrusted) return;
-          onShare(attachment);
-          setOpen(false);
-        }}>{label}</button>}
+      {terminals.map(({ moduleId, attachment, label, background }) => <ModuleReference key={moduleId} moduleId={moduleId}>
+        {(events) => <button {...events} type="button" disabled={disabled} className="zone-module-option flex flex-wrap items-baseline justify-between gap-x-3 break-words"
+          aria-description={background ? 'In background' : undefined} onClick={event => {
+            if (!event.isTrusted) return;
+            onShare(attachment);
+            setOpen(false);
+          }}>
+          <span>{label}</span>
+          {background && <span aria-hidden="true" className="text-xs text-muted-foreground">In background</span>}
+        </button>}
       </ModuleReference>)}
     </PopoverContent>
   </Popover>;
@@ -377,10 +381,8 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
       {shared ? stopSharing
         : linkChoice && linkChoices.length ? <BrowserSharePicker key={linkChoice.token} overlayKey={sharePickerKey}
           terminals={linkChoices} initiallyOpen disabled={!canShare} onShare={attachment => share(attachment, linkChoice.token, true)} />
-        : piTerminals.length > 1 ? <BrowserSharePicker key={sharePage} overlayKey={sharePickerKey} terminals={piTerminals} disabled={!canShare}
-          onShare={attachment => { if (sharePage) share(attachment, sharePage); }} />
-        : <Button key={sharePage} type="button" variant="compact-outline" size="status" className={toolbarButton} disabled={!canShare}
-          title={shareDescription} aria-description={shareDescription} onClick={event => { if (event.isTrusted && sharePage && piTerminals[0]) share(piTerminals[0].attachment, sharePage); }}>Share with Pi</Button>}
+        : <BrowserSharePicker key={sharePage} overlayKey={sharePickerKey} terminals={piTerminals} disabled={!canShare}
+          onShare={attachment => { if (sharePage) share(attachment, sharePage); }} />}
     </form>
     {/* Reuse the toolbar's space so a lost reply can't place the retry under the native view. */}
     {needsPlacementRetry && <div className="absolute inset-0 flex items-center gap-2 overflow-hidden border-b border-border bg-background px-2 text-xs">

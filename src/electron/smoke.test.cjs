@@ -16,6 +16,7 @@ const { browserInputRoutes, checkBrowserInputs } = require('./fixtures/browser-i
 const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
 const { actionsPage, actionFramePage, modalFramePage, checkBrowserActions } = require('./fixtures/browser-actions.cjs');
 const { checkBrowserCards } = require('./fixtures/browser-cards.cjs');
+const { shareWithOnlyPi } = require('./fixtures/browser-share.cjs');
 const { checkBrowserBackground } = require('./fixtures/browser-background.cjs');
 const { checkBrowserContext, titleSecret } = require('./fixtures/browser-context.cjs');
 const { checkBrowserSessionDrain } = require('./fixtures/browser-session-drain.cjs');
@@ -3449,7 +3450,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return;
     }
     if (checkGeneral) {
-      await share.and(page.locator(':enabled')).click();
+      await shareWithOnlyPi(page, share);
       await stop.waitFor();
       const existing = await tool({ action: 'list' });
       assert.equal(existing.isError, false);
@@ -3465,7 +3466,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return;
     }
     if (checkSessionDrain) {
-      await share.and(page.locator(':enabled')).click();
+      await shareWithOnlyPi(page, share);
       await stop.waitFor();
       await right.getByRole('button', { name: 'Add module' }).click();
       await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
@@ -3474,7 +3475,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       await address.fill(secondUrl);
       await address.press('Enter');
       await right.getByRole('tab', { name: 'Second shared card', exact: true }).waitFor();
-      await share.and(page.locator(':enabled')).click();
+      await shareWithOnlyPi(page, share);
       await stop.waitFor();
       const preview = await readFile(path.join(scratch, 'browser-fixture-preview'), 'utf8');
       const endpoint = path.join(path.dirname(preview), 'browser.sock');
@@ -3521,7 +3522,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       assert.match(denied.content[0].text, /Share a Browser/);
     }
     if (checkInputs || checkForms || checkActions) {
-      await share.click();
+      await shareWithOnlyPi(page, share);
       await stop.waitFor();
       const { id } = await readGuest();
       const evaluateGuest = (script) => desktop.evaluate(({ webContents }, { id, script }) => webContents.fromId(id).executeJavaScript(script), { id, script });
@@ -3591,7 +3592,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     await browserTabs.last().click();
     await address.fill(`${external}/second`);
     await address.press('Enter');
-    await share.click();
+    await shareWithOnlyPi(page, share);
     await stop.waitFor();
     const secondSnapshot = await tool({ action: 'snapshot' });
     assert.equal(JSON.parse(secondSnapshot.content[0].text).url, `${external}/second`);
@@ -3604,7 +3605,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     await share.waitFor();
     await closeButtons.last().click();
     await browserTabs.first().click();
-    await share.click();
+    await shareWithOnlyPi(page, share);
     await stop.waitFor();
     assert.equal(JSON.parse((await tool({ action: 'snapshot' })).content[0].text).url, `${external}/manual`);
     assert.equal(await browserTabs.count(), 1);
@@ -3616,7 +3617,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     await address.press('Enter');
     await share.waitFor();
     assert.equal((await tool({ action: 'snapshot' })).isError, true, 'Manual cross-origin navigation revokes the grant');
-    await share.click();
+    await shareWithOnlyPi(page, share);
     await stop.waitFor();
     const guest = await readGuest();
     assert.deepEqual(guest.data, { workspace: 'undefined', require: 'undefined', output: '' });

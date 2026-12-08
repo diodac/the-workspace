@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { shareWithOnlyPi } = require('./browser-share.cjs');
 const { readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 
@@ -68,7 +69,7 @@ async function checkBrowserContext({ page, right, terminal, origin, scratch, hc,
     await probe(0);
     assert.deepEqual(await readCacheProbe(1, 'decision'), { action: 'warm', idle: true });
     assert.deepEqual(await readCacheProbe(1, 'warm'), { blocks: [] }, 'Control: Pi really replays an eligible request while idle');
-    await share.click();
+    await shareWithOnlyPi(page, share);
     await stop.waitFor();
     const [exposed] = await probe(1);
     assert.ok(exposed.cardId);
@@ -81,10 +82,10 @@ async function checkBrowserContext({ page, right, terminal, origin, scratch, hc,
   }
   const first = 'Local browser fixture', second = `Second shared card ${titleSecret}`;
   await probe(0);
-  await noTurn(async () => { await share.click(); await stop.waitFor(); });
+  await noTurn(async () => { await shareWithOnlyPi(page, share); await stop.waitFor(); });
   const [original] = await probe(1);
   await addCard(`${origin}/card-b#fragment-fixture`, second);
-  await noTurn(async () => { await share.click(); await stop.waitFor(); });
+  await noTurn(async () => { await shareWithOnlyPi(page, share); await stop.waitFor(); });
   await addCard(`${origin}/card-private`, 'Private card sentinel');
   const [a, b] = await probe(2);
   assert.deepEqual(a, original);

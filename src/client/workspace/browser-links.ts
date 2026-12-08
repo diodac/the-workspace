@@ -9,12 +9,14 @@ export function browserLinkTarget(event: ModifiedClick, href: string, mac: boole
   return browserUrl(href)?.href;
 }
 
-export function browserLinkAttachments(terminals: readonly BrowserPiChoice[], source?: { moduleId: string; attachment: string }) {
+type BrowserLinkRecipient = Pick<BrowserPiChoice, 'moduleId' | 'attachment'>;
+
+export function browserLinkAttachments(terminals: readonly BrowserLinkRecipient[], source?: BrowserLinkRecipient) {
   if (source) return terminals.some(item => item.moduleId === source.moduleId && item.attachment === source.attachment) ? [source.attachment] : [];
   return [...new Set(terminals.map(({ attachment }) => attachment))];
 }
 
-export function useBrowserLinks(context: BrowserContext, active: boolean, terminals: readonly BrowserPiChoice[], openCard: (source: string, id: string) => void) {
+export function useBrowserLinks(context: BrowserContext, active: boolean, terminals: readonly BrowserLinkRecipient[], openCard: (source: string, id: string) => void) {
   const pending = useRef(new Map<string, { expires: number; intent: BrowserLinkIntent }>());
   const screen = useRef({ context, active, terminals, openCard });
   useLayoutEffect(() => {

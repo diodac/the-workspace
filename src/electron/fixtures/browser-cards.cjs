@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { shareWithOnlyPi } = require('./browser-share.cjs');
 
 async function checkBrowserCards({ page, right, terminal, desktop, origin, root, tool, changeConversation, visited }) {
   const browser = right.getByRole('region', { name: 'Workspace Browser' });
@@ -51,6 +52,13 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
   assert.deepEqual(await list(), [], 'Listing grants does not expose the unshared initial card');
   assert.match(await share.getAttribute('title'), /without stopping access to other cards/);
   await share.click();
+  await picker.waitFor();
+  assert.equal(await picker.getByRole('button').count(), 1);
+  assert.equal(await stop.count(), 0, 'Opening the picker does not grant access even with only one Pi');
+  await page.keyboard.press('Escape');
+  await picker.waitFor({ state: 'hidden' });
+  assert.deepEqual(await list(), [], 'Cancelling the picker leaves the card private');
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   const [a] = await list();
   assert.deepEqual(a, { cardId: a.cardId, url: firstUrl, title: firstTitle });
@@ -58,7 +66,7 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
 
   await addCard(secondUrl, secondTitle);
   assert.deepEqual(await list(), [a]);
-  await share.click();
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   await addCard(privateUrl, privateTitle);
   const shares = await list();
@@ -131,7 +139,7 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
   assert.ok(!visited.includes('/not-opened'));
   assert.equal((await snapshot(a.cardId)).url, firstUrl);
 
-  await share.click();
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   const redirected = (await list()).find(({ cardId }) => cardId !== a.cardId);
   assert.ok(redirected);

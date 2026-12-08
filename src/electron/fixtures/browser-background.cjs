@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { shareWithOnlyPi } = require('./browser-share.cjs');
 const { readFile, writeFile } = require('node:fs/promises');
 const path = require('node:path');
 
@@ -10,7 +11,7 @@ async function checkBrowserBackground({ desktop, page, terminal, origin, externa
   const browser = page.getByRole('region', { name: 'Workspace Browser' });
   const share = browser.getByRole('button', { name: 'Share with Pi', exact: true });
   const stop = browser.getByRole('button', { name: 'Stop sharing', exact: true });
-  await share.click();
+  await shareWithOnlyPi(page, share);
   await stop.waitFor();
   const running = async () => (await hc('ls', '--json')).terminals.filter(({ state }) => state === 'live');
   const [pi] = await running();

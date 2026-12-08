@@ -171,8 +171,10 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     const child = isSubagentModule(value) ? children.get(value) : undefined;
     const attachment = piAttachments.get(id);
     if (!attachment) return [];
-    return [{ moduleId: id, attachment, label: title ?? child?.name ?? task.id }];
-  }), [tree, piAttachments, task.id, children]);
+    const zone = findZone(tree, ({ activeId }) => activeId === id);
+    return [{ moduleId: id, attachment, label: title ?? child?.name ?? task.id,
+      background: !zone || Boolean(maximizedZone && maximizedZone !== zone.id) }];
+  }), [tree, maximizedZone, piAttachments, task.id, children]);
   const browserLinks = useBrowserLinks({ root, taskId: task.id }, canRun && active, browserTerminals,
     (source, id) => showPreview(source, 'browser', { newInstanceId: id }));
   useAgentBrowserRequests(canRun ? browserRequests : undefined, request => showPreview(request.moduleId, 'browser', {
