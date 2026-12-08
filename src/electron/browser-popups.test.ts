@@ -25,6 +25,8 @@ class FakeContents extends EventEmitter {
   handler?: Parameters<WebContents['setWindowOpenHandler']>[0];
   constructor(readonly session: Session) { super(); }
   focused = true;
+  backgroundThrottling = true;
+  setBackgroundThrottling = (allowed: boolean) => { this.backgroundThrottling = allowed; };
   isFocused = () => this.focused;
   isDestroyed = () => this.destroyed;
   isLoadingMainFrame = () => false;
@@ -302,12 +304,14 @@ test('normal card sharing, background grants and native popups remain card-scope
   const state = f.status();
   assert.ok(state?.kind === 'open');
   await pi.stop();
+  assert.equal(contents.backgroundThrottling, false, 'Revoking Pi access does not throttle an active opener');
   assert.deepEqual(f.status(), state, 'Explicit Stop sharing leaves the popup in place');
   assert.equal(f.latestView().visible, true);
   assert.deepEqual(await pi.list(), { cards: [other] });
   await assert.rejects(pi.share(), /no longer available for sharing/);
   child.delayClose = true;
   await f.popup({ action: 'close', token: state.token });
+  assert.equal(contents.backgroundThrottling, true, 'An unshared opener returns to normal after closing its popup');
   await assert.rejects(pi.share(), /no longer available for sharing/);
   assert.equal(await f.present(), true);
   assert.deepEqual(await pi.list(), { cards: [other] }, 'Returning source is never implicitly shared');

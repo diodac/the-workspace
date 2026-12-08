@@ -483,6 +483,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     return commit?.processId === processId && commit.routingId === routingId ? commit : undefined;
   }
   let placed = false;
+  let backgroundThrottling = true;
   let popup: ReturnType<typeof createBrowserPopups> | undefined;
   let layout: { kind: 'source' | 'popup'; token: string; page?: string } | undefined;
   let sequence = 0;
@@ -649,6 +650,13 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   }
   const send = (forceLayout = false) => {
     if (closed || contents.isDestroyed()) return;
+    // Popup sign-in can poll its WindowProxy from a hidden opener. Keep that
+    // polling responsive independently of whether Pi has access to the page.
+    const allowThrottling = !grant && !popup?.active();
+    if (backgroundThrottling !== allowThrottling) {
+      backgroundThrottling = allowThrottling;
+      contents.setBackgroundThrottling?.(allowThrottling);
+    }
     if (popup) {
       state.popup = popup.state();
       syncLayout(forceLayout);
@@ -749,7 +757,6 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       document: new AbortController(),
     };
     grant = shared;
-    contents.setBackgroundThrottling?.(false);
     send();
     return shared;
   }
@@ -762,7 +769,6 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     if (previous) {
       discardVisit();
       previous.controller.abort(new Error('This Pi no longer has browser access.'));
-      if (!contents.isDestroyed()) contents.setBackgroundThrottling?.(true);
       void clearPointer();
       send();
     }
@@ -848,7 +854,9 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       // complete a cross-document navigation already observed by Chromium.
       if (externalNavigation && !externalNavigation.observed) externalNavigation = undefined;
       externalInPage = { url: browserUrl(url)?.href ?? url };
-      popup?.reset(true);
+      // A router update does not replace the opener. Keep its adopted popup;
+      // a not-yet-adopted guest still belongs to the old presentation token.
+      popup?.reset(false);
       if (popup || state.externalPage) send();
     } else if (externalNavigation && !externalNavigation.observed && externalNavigation.requested === browserUrl(url)?.href
       && (!externalNavigation.piOpen || !initiator)) {
@@ -934,7 +942,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     if (!inPage || current?.href !== state.url) state.addressRevision++;
     state.url = current?.href ?? '';
     state.error = undefined;
-    popup?.reset(true);
+    if (!inPage) popup?.reset(true);
     showSource();
     revokeForOrigin(current);
     send();

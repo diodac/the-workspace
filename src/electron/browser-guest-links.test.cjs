@@ -274,9 +274,17 @@ test('Browser guest preserves popup sign-in and verifies modified-click destinat
     return true;
   })()`), true);
   const providerId = await waitForSource(provider);
+  const throttled = () => desktop.evaluate(({ webContents }, guestId) => webContents.fromId(guestId).backgroundThrottling, guestId);
+  assert.equal(await throttled(), false, 'The hidden opener can poll the sign-in popup without background throttling');
+  // A router can update the opener's URL while sign-in is pending without
+  // replacing the document or its WindowProxy.
+  await script('history.replaceState(null, "", "?sign-in=pending"); true');
+  await page.waitForFunction(url => document.querySelector('input[aria-label="Browser address"]').value === url, `${source}?sign-in=pending`);
+  assert.equal(await waitForSource(provider), providerId, 'Same-document routing preserves the sign-in popup');
   await desktop.evaluate(({ webContents }, providerId) =>
     webContents.fromId(providerId).executeJavaScript('location.assign("/fixture-idp/continue"); true'), providerId);
   const authenticated = `${origin}/fixture-signed-in`;
   assert.equal(await waitForSource(authenticated), guestId, 'The same source receives the callback and completes sign-in');
+  assert.equal(await throttled(), true, 'Normal throttling returns when the popup closes');
   assert.ok(visits.includes('/fixture-signed-in'));
 });
