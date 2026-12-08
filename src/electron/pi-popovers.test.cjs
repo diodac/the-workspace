@@ -225,6 +225,37 @@ test('a detached subagent and overflowed module show the same live signals as th
   assert.equal(await overflow.getAttribute('aria-description'), 'Agent idle');
 });
 
+test('closing a Pi tab from overflow uses the terminal confirmation', { timeout: 20_000 }, async t => {
+  const { desktop, page, terminalCalls } = await openFixture(t, { delayTerminalAttach: true, detachedSubagent: true });
+  const window = await desktop.browserWindow(page);
+  await window.evaluate(view => view.setContentSize(480, 560));
+  const pi = page.getByRole('tab', { name: 'rollout', exact: true });
+  const files = page.getByRole('tab', { name: 'All open questions for this rollout', exact: true });
+  await pi.press('End');
+  assert.equal(await files.getAttribute('aria-selected'), 'true');
+  await page.getByRole('button', { name: /hidden tabs? — show zone tabs/ }).press('Enter');
+  const menu = page.getByRole('dialog', { name: 'Zone tabs' });
+  const close = menu.getByRole('button', { name: 'Close rollout', exact: true });
+  assert.equal(await close.isDisabled(), true, 'A connecting terminal cannot be closed from either location');
+  await desktop.evaluate(() => globalThis.finishTerminalAttach());
+  await close.and(page.locator(':enabled')).waitFor();
+
+  const messages = [];
+  page.on('dialog', async dialog => {
+    messages.push(dialog.message());
+    if (messages.length === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await close.press('Enter');
+  assert.equal(await pi.count(), 1);
+  assert.deepEqual((await terminalCalls.jsonValue()).ended, []);
+  await close.click();
+  await pi.waitFor({ state: 'detached' });
+  assert.deepEqual(messages, Array(2).fill('End this session and close its terminal tab?'));
+  assert.deepEqual((await terminalCalls.jsonValue()).ended, [`terminal:${terminalKey}`]);
+  assert.equal(await files.getAttribute('aria-selected'), 'true');
+});
+
 test('Pi popovers keep keyboard focus, module highlighting, alert actions and source navigation', { timeout: 45_000 }, async t => {
   const { desktop, page } = await openFixture(t);
   await page.emulateMedia({ reducedMotion: 'reduce' });

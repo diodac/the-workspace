@@ -337,7 +337,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
         moduleSignals={moduleSignals}
         renderTabActions={renderAgentActions}
         moduleHandlesClose={(module) => isPiModule(module) || module === 'shell'}
-        renderModule={(module, { moduleId, zoneId, selected, state, actionsHost, onAttachmentChange }) => module === 'briefing'
+        renderModule={(module, { moduleId, zoneId, selected, state, actionsHost, setCloseAction, onAttachmentChange }) => module === 'briefing'
           ? <Briefing root={root} task={task} />
           : module === 'git' ? <GitChanges root={root} task={task.id} />
           : module === 'canvas' ? <Canvas key={layoutKey} root={root} taskId={task.id} selectedFile={canvasDocument(state)}
@@ -387,7 +387,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
             : !visited ? null : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
               visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
-            : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost}
+            : <TerminalView root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost} setCloseAction={setCloseAction}
           visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}
           attachFromSource={piNavigation?.live && piNavigation !== dismissedPiSource && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
           onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={(id, browserAvailable) => {

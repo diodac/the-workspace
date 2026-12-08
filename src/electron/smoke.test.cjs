@@ -1117,7 +1117,7 @@ test('the pinned dashboard uses the shared zone layout and owns the Tasks module
   }
 });
 
-test('a zone shows and opens tabs that do not fit in its header', { timeout: 20_000 }, async () => {
+test('a zone shows, opens and closes tabs that do not fit in its header', { timeout: 20_000 }, async () => {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-zone-tabs-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -1164,9 +1164,10 @@ test('a zone shows and opens tabs that do not fit in its header', { timeout: 20_
 
     await overflow.press('Enter');
     await menu.waitFor();
-    assert.deepEqual(await menu.getByRole('button').allTextContents(), titles);
-    assert.equal(await menu.getByRole('button', { name: titles[0] }).getAttribute('aria-current'), 'true');
-    await menu.getByRole('button', { name: titles.at(-1) }).press('Enter');
+    assert.deepEqual(await menu.locator('[data-zone-tab-choice]').allTextContents(), titles);
+    for (const title of titles) assert.equal(await menu.getByRole('button', { name: `Close ${title}`, exact: true }).count(), 1);
+    assert.equal(await menu.getByRole('button', { name: titles[0], exact: true }).getAttribute('aria-current'), 'true');
+    await menu.getByRole('button', { name: titles.at(-1), exact: true }).press('Enter');
     await menu.waitFor({ state: 'hidden' });
     assert.equal(await last.getAttribute('aria-selected'), 'true');
     assert.equal(await last.evaluate(el => el === document.activeElement), true);
@@ -1180,6 +1181,29 @@ test('a zone shows and opens tabs that do not fit in its header', { timeout: 20_
     await resize(640);
     await overflow.waitFor();
     assert.equal(await revealed(last), true);
+    assert.equal(await revealed(first), false);
+
+    await overflow.press('Enter');
+    await menu.getByRole('button', { name: titles[0], exact: true }).and(page.locator(':focus')).waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await menu.getByRole('button', { name: `Close ${titles[0]}`, exact: true }).evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    await first.waitFor({ state: 'detached' });
+    assert.equal(await last.getAttribute('aria-selected'), 'true', 'Closing a hidden tab does not select it');
+    assert.equal(await menu.getByRole('button', { name: titles[0], exact: true }).count(), 0);
+    assert.equal(await menu.getByRole('button', { name: titles[1], exact: true }).evaluate(el => el === document.activeElement), true);
+    await menu.getByRole('button', { name: `Close ${titles.at(-1)}`, exact: true }).click();
+    await last.waitFor({ state: 'detached' });
+    await tabs.getByRole('tab', { name: titles.at(-2), selected: true }).waitFor();
+    assert.equal(await menu.isVisible(), true);
+    for (const title of titles.slice(1, -2)) {
+      await menu.getByRole('button', { name: `Close ${title}`, exact: true }).click();
+      await tabs.getByRole('tab', { name: title, exact: true }).waitFor({ state: 'detached' });
+      if (await overflow.count() === 0) break;
+    }
+    await menu.waitFor({ state: 'hidden' });
+    await overflow.waitFor({ state: 'hidden' });
+    await tabs.getByRole('tab', { selected: true }).and(page.locator(':focus')).waitFor();
   } finally {
     try { await desktop?.close(); }
     finally { await rm(scratch, { recursive: true, force: true }); }

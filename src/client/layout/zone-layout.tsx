@@ -1,7 +1,7 @@
 import { Button } from '@/ui/shadcn/button';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Columns2, Maximize, Minimize, Plus, Rows2, X } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, MouseEventHandler, PointerEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { TabMenuAction } from '../../shared/desktop-api';
@@ -13,6 +13,8 @@ import { ZoneTabStrip } from './zone-tab-strip';
 import type { ModuleState, SplitDirection, SplitPlacement, ZoneModule, ZoneTree } from './zone-tree';
 
 type ModuleChoice<Module> = { value: Module; label: string };
+export type ModuleCloseAction = { label: string; disabled: boolean; run(): void };
+type SetCloseAction = (id: string, action?: ModuleCloseAction) => void;
 
 interface ZoneLayoutProps<Module> {
   tree: ZoneTree<Module>;
@@ -36,7 +38,8 @@ interface ZoneLayoutProps<Module> {
   moduleReference?(module: Module): string | undefined;
   renderTabActions?(module: ZoneModule<Module>, zoneId: string): ReactNode;
   moduleHandlesClose?(module: Module): boolean;
-  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; state?: ModuleState; actionsHost: HTMLElement; onAttachmentChange(attachment?: string): void }): ReactNode;
+  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; state?: ModuleState; actionsHost: HTMLElement;
+    setCloseAction(action?: ModuleCloseAction): void; onAttachmentChange(attachment?: string): void }): ReactNode;
   renderEmpty(id: string): ReactNode;
 }
 
@@ -73,17 +76,19 @@ function* place<Module>(node: ZoneTree<Module>, bounds: Bounds): Generator<Place
   yield* place(node.second, { ...bounds, [axis]: { start: add(dividerStart, divider), size: scale(available, 1 - node.ratio) } });
 }
 
-function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, onAttachmentChange, render }: {
+function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, setCloseAction, onAttachmentChange, render }: {
   entry: ZoneModule<Module>;
   zoneId: string;
   selected: boolean;
   panelId: string;
   zoneSlotId: string;
+  setCloseAction: SetCloseAction;
   onAttachmentChange(attachment?: string): void;
   render: ZoneLayoutProps<Module>['renderModule'];
 }) {
   const [panelHost] = useState(() => Object.assign(document.createElement('div'), { className: 'contents' }));
   const [actionsHost] = useState(() => Object.assign(document.createElement('span'), { className: 'zone-tab-actions' }));
+  const setModuleCloseAction = useCallback((action?: ModuleCloseAction) => setCloseAction(entry.id, action), [entry.id, setCloseAction]);
 
   useLayoutEffect(() => {
     const slot = document.getElementById(zoneSlotId)!;
@@ -104,7 +109,7 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, onA
   return createPortal(<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-tab`} hidden={!selected}
     data-workspace-module-id={entry.id} className="min-h-0 flex-1">
     <div className="zone-module-body">
-      {render(entry.value, { moduleId: entry.id, zoneId, selected, state: entry.state, actionsHost, onAttachmentChange })}
+      {render(entry.value, { moduleId: entry.id, zoneId, selected, state: entry.state, actionsHost, setCloseAction: setModuleCloseAction, onAttachmentChange })}
     </div>
   </div>, panelHost);
 }
@@ -196,6 +201,16 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   const attachments = useRef(new Map<string, string>());
   const [target, setTarget] = useState<string>();
   const [nameEditor, setNameEditor] = useState<{ id: string; title: string; customized: boolean }>();
+  const [closeActions, setCloseActions] = useState(() => new Map<string, ModuleCloseAction>());
+  const setCloseAction: SetCloseAction = useCallback((id, action) => {
+    setCloseActions((current) => {
+      if (current.get(id) === action) return current;
+      const next = new Map(current);
+      if (action) next.set(id, action);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
 
   async function openTabMenu(zoneId: string, module: ZoneModule<Module>, title: string, x: number, y: number) {
     const canDetach = moduleHandlesClose?.(module.value) ?? false;
@@ -260,7 +275,10 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
       const maximized = id === maximizedZone;
       const hidden = maximizedZone !== undefined && !maximized;
       const tabs = modules.map((module) => ({ id: module.id, module,
-        title: module.title ?? moduleTitle(module.value, module.id, module.state), triggerId: `${panelId(module.id)}-tab`, signals: moduleSignals?.(module) }));
+        title: module.title ?? moduleTitle(module.value, module.id, module.state), triggerId: `${panelId(module.id)}-tab`,
+        signals: moduleSignals?.(module), customClose: moduleHandlesClose?.(module.value) ?? false }));
+      const closeButton = (moduleId: string, title: string) =>
+        <ZoneIconButton label={`Close ${title}`} onClick={() => onCloseModule(id, moduleId)}><X /></ZoneIconButton>;
       function enterModule(module: ZoneModule<Module>) {
         onActivateModule(id, module.id);
         onEnterModule?.(module);
@@ -291,11 +309,16 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
           {/* Zone tabs select on roving keys, enter on click, and leave selection alone when a drag starts.
               Radix Tabs select on mouse-down and only couple roving to selection via focus in automatic mode. */}
           {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
-            : <ZoneTabStrip tabs={tabs} activeId={activeId} onSelect={(moduleId) => {
+            : <ZoneTabStrip tabs={tabs} activeId={activeId} renderClose={({ id, title, customClose }) => {
+              if (!customClose) return closeButton(id, title);
+              const action = closeActions.get(id);
+              return <ZoneIconButton label={`Close ${title}`} title={action?.label ?? 'Connecting…'}
+                disabled={!action || action.disabled} onClick={() => action?.run()}><X /></ZoneIconButton>;
+            }} onSelect={(moduleId) => {
               const module = modules.find((entry) => entry.id === moduleId);
               if (module) enterModule(module);
             }}>
-              {tabs.map(({ module, title, triggerId, signals }, index) => {
+              {tabs.map(({ module, title, triggerId, signals, customClose }, index) => {
                 const icon = renderTabIcon?.(module);
                 const panel = panelId(module.id);
                 const selected = module.id === activeId;
@@ -339,8 +362,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                   </button>}</ModuleReference>
                   {renderTabActions?.(module, id)}
                   <span id={`${panel}-actions`} />
-                  {!moduleHandlesClose?.(module.value) &&
-                    <ZoneIconButton label={`Close ${title}`} onClick={() => onCloseModule(id, module.id)}><X /></ZoneIconButton>}
+                  {!customClose && closeButton(module.id, title)}
                 </div>;
               })}
             </ZoneTabStrip>}
@@ -352,7 +374,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
     })}
     {placements.flatMap(({ node }) => node.kind === 'zone' ? node.modules.map((entry) => (
       <ModuleMount key={entry.id} entry={entry} zoneId={node.id} selected={node.activeId === entry.id}
-        panelId={panelId(entry.id)} zoneSlotId={zoneSlotId(node.id)} render={renderModule} onAttachmentChange={(attachment) => {
+        panelId={panelId(entry.id)} zoneSlotId={zoneSlotId(node.id)} render={renderModule} setCloseAction={setCloseAction} onAttachmentChange={(attachment) => {
           if (attachment) attachments.current.set(entry.id, attachment);
           else attachments.current.delete(entry.id);
         }} />

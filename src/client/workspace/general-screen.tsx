@@ -148,7 +148,7 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
         {choices.map(({ value, label }) => <button key={value} type="button" className="action" onClick={() => add(zoneId, value)}>{label}</button>)}
       </div>}
       moduleHandlesClose={(module) => module === 'pi' || module === 'shell'}
-      renderModule={(module, { moduleId, zoneId, selected, state, actionsHost, onAttachmentChange }) => {
+      renderModule={(module, { moduleId, zoneId, selected, state, actionsHost, setCloseAction, onAttachmentChange }) => {
         if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]}
           onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />;
         if (module === 'browser') return <BrowserView root={root} workspaceTabId={id} id={moduleId}
@@ -195,7 +195,7 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
         return <TerminalView root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
           attachFromSource={piNavigation?.live && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
-          actionsHost={actionsHost} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={(id, browserAvailable) => {
+          actionsHost={actionsHost} setCloseAction={setCloseAction} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={(id, browserAvailable) => {
             onAttachmentChange(id);
             if (module !== 'pi') return;
             const attachment = browserAvailable ? id : undefined;

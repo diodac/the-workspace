@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { History, Plug, X } from 'lucide-react';
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { ZoneIconButton } from '../layout/zone-layout';
+import { ZoneIconButton, type ModuleCloseAction } from '../layout/zone-layout';
 import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
 import type { ImageSource } from '../image-source';
 import { parseCanvasLink } from '../../shared/canvas-preview';
@@ -24,8 +24,9 @@ const terminalColors = {
 } satisfies Record<'dark' | 'light', TerminalColors>;
 
 type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'navigation-source' }>;
-export function TerminalView({ root, context, target, visible, actionsHost, piScrollSensitivity, onLinkActivate, onOpenTerminalLink, onImageActivate, onCanvasActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
+export function TerminalView({ root, context, target, visible, actionsHost, setCloseAction, piScrollSensitivity, onLinkActivate, onOpenTerminalLink, onImageActivate, onCanvasActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
   root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number; visible: boolean;
+  setCloseAction?(action?: ModuleCloseAction): void;
   onFocus?(): void;
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
   onOpenTerminalLink?(href: TerminalLink, attachment: string): void;
@@ -313,6 +314,16 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
     } finally { setEnding(false); }
   }
 
+  const closeLabel = state.kind === 'connecting' ? 'Connecting…' : state.kind === 'closed' ? 'Close terminal tab' : 'End session';
+  const closeDisabled = state.kind === 'connecting' || ending;
+  const closeRequest = useRef(closeTab);
+  useLayoutEffect(() => { closeRequest.current = closeTab; });
+  useLayoutEffect(() => {
+    if (readOnly || !setCloseAction) return;
+    setCloseAction({ label: closeLabel, disabled: closeDisabled, run: () => void closeRequest.current() });
+    return () => setCloseAction();
+  }, [setCloseAction, readOnly, closeLabel, closeDisabled]);
+
   return (
     <div className="flex h-full min-h-0 flex-col" aria-label={readOnly ? 'Read-only terminal preview' : 'Terminal session'} onFocus={onFocus}>
       {createPortal(<>
@@ -320,8 +331,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, piSc
           onClick={() => { setState({ kind: 'connecting' }); setAttempt((value) => value + 1); }}><Plug /></ZoneIconButton>}
         {state.kind === 'attached' && historySessionId && <ZoneIconButton label="Open full conversation history"
           disabled={ending} onClick={openHistory}><History /></ZoneIconButton>}
-        {!readOnly && <ZoneIconButton label={state.kind === 'connecting' ? 'Connecting…' : state.kind === 'closed' ? 'Close terminal tab' : 'End session'}
-          disabled={state.kind === 'connecting' || ending} onClick={() => void closeTab()}><X /></ZoneIconButton>}
+        {!readOnly && <ZoneIconButton label={closeLabel} disabled={closeDisabled} onClick={() => void closeTab()}><X /></ZoneIconButton>}
       </>, actionsHost)}
       {readOnly && <p className="shrink-0 border-b border-border px-2 py-1 text-xs text-muted-foreground">
         Read-only{state.kind === 'connecting' ? ' · Connecting…' : ''}
