@@ -31,7 +31,14 @@ class FakeContents extends EventEmitter {
   isLoading = () => false;
   getURL = () => this.mainFrame.url;
   getTitle = () => 'Page title';
-  async executeJavaScriptInIsolatedWorld() { return { value: this.getURL() }; }
+  async executeJavaScriptInIsolatedWorld(_world?: number, _scripts?: { code: string }[]) { return { value: this.getURL() } as { value: unknown }; }
+  async capturePage(_rect?: Rectangle, _options?: { stayHidden: boolean }) {
+    return { isEmpty: () => false, getSize: () => ({ width: 400, height: 300 }), resize: () => ({ toJPEG: () => Buffer.from(this.getURL()) }) };
+  }
+  debugger = {
+    attach() {}, isAttached: () => true, detach() {},
+    async sendCommand(_method: string, _params?: object) { return { nodeIds: [] }; },
+  };
   close() { this.closeRequested = true; if (!this.delayClose) this.destroy(); }
   destroy() { this.destroyed = true; this.emit('destroyed'); }
   setWindowOpenHandler(handler: NonNullable<typeof this.handler>) { this.handler = handler; }
@@ -147,8 +154,9 @@ function fixture(t: TestContext) {
     const isListening = () => lstat(path).then(file => file.isSocket(), () => false);
     for (let i = 0; i < 100 && !await isListening(); i++) await delay(5);
     assert.equal(await isListening(), true, 'Browser test socket did not start');
-    async function action(request: BrowserToolAction): Promise<{ text?: string; error?: string }> {
-      const socket = createConnection(path, () => socket.write(`${JSON.stringify(request)}\n`));
+    const sessionToken = randomUUID();
+    async function action(request: BrowserToolAction | { action: 'context-list' }): Promise<{ text?: string; image?: string; error?: string }> {
+      const socket = createConnection(path, () => socket.write(`${JSON.stringify({ sessionToken, request })}\n`));
       socket.setTimeout(3000, () => socket.destroy(new Error('Browser test request timed out')));
       socket.setEncoding('utf8');
       let reply = '';
@@ -249,43 +257,66 @@ test('normal card sharing, background grants and native popups remain card-scope
   const [other] = (await pi.list()).cards;
   assert.equal(other.url, neighborUrl);
 
-  await f.click(contents); // Mint a slot before granting, then retire it.
+  await f.present();
   await pi.share();
   const [card] = (await pi.list()).cards.filter(card => card.url === sourceUrl);
   assert.ok(card);
-  const before = f.states.get(f.scope.id);
-  await f.click(contents);
-  assert.deepEqual(contents.open(redirected), denied, 'Neither a user click nor automation opens a popup while shared');
-  assert.deepEqual(f.states.get(f.scope.id), before, 'Denied child address never reaches the shared state');
-  await pi.stop();
-  assert.deepEqual(contents.open(), denied, 'No grant-era input survives revocation');
-  assert.deepEqual(await pi.list(), { cards: [other] });
-  assert.match((await pi.action({ action: 'snapshot', cardId: card.cardId })).error!, /not shared/);
-
+  assert.deepEqual(contents.open(), denied, 'A grant does not authorize a popup without user input');
   await f.click(contents);
   const child = f.attach(contents);
-  child.commit(targetUrl); // The opener can reach even a same-origin child.
+  child.commit(targetUrl);
   assert.equal(await f.present(), true);
   assert.equal(f.states.get(f.scope.id)?.url, sourceUrl);
   assert.equal(f.states.get(f.scope.id)?.externalPage, undefined);
-  await assert.rejects(pi.share(), /Close the popup/);
   child.start(redirected);
   child.commit(redirected);
   assert.equal(await f.present(), true);
-  assert.deepEqual(await pi.list(), { cards: [other] });
-  await assert.rejects(pi.share(), /Close the popup/);
+  const cards = (await pi.list()).cards;
+  assert.deepEqual(cards.find(item => item.cardId === card.cardId), card, 'Popup keeps the exact source grant');
+  assert.equal(cards.length, 2);
+  assert.deepEqual(JSON.parse((await pi.action({ action: 'context-list' })).text!).cards,
+    cards.map(({ cardId, url }) => ({ cardId, origin: new URL(url).origin })));
+  assert.match((await pi.action({ action: 'open', cardId: card.cardId, url: redirected })).error!, /only open URLs on the shared origin/);
+
+  const childScript = t.mock.method(child, 'executeJavaScriptInIsolatedWorld');
+  const childCapture = t.mock.method(child, 'capturePage');
+  const childInput = t.mock.method(child.debugger, 'sendCommand');
+  const sourceInput = t.mock.method(contents.debugger, 'sendCommand');
+  const capture = t.mock.method(contents, 'capturePage');
+  const ref = t.mock.method(contents, 'executeJavaScriptInIsolatedWorld', async (_world?: number, scripts?: { code: string }[]) => {
+    const code = scripts?.[0]?.code ?? '';
+    if (code.includes('"action":"snapshot"')) return { value: { text: 'Source-only text', ref: `${/"token":"([^\"]+)"/.exec(code)![1]}:1` } };
+    if (code.includes('"action":"viewport"')) return { value: { url: sourceUrl, width: 400, height: 300 } };
+    return { value: { x: 15, y: 25 } };
+  });
+  const snapshot = JSON.parse((await pi.action({ action: 'snapshot', cardId: card.cardId })).text!);
+  assert.equal(snapshot.url, sourceUrl);
+  assert.equal(snapshot.text, 'Source-only text');
+  const screenshot = await pi.action({ action: 'screenshot', cardId: card.cardId });
+  assert.equal(Buffer.from(screenshot.image!, 'base64').toString(), sourceUrl);
+  assert.deepEqual(capture.mock.calls[0].arguments, [undefined, { stayHidden: true }]);
+  assert.match((await pi.action({ action: 'click', cardId: card.cardId, ref: snapshot.ref })).text!, /Clicked/);
+  assert.equal(sourceInput.mock.calls.filter(({ arguments: [method] }) => method === 'Input.dispatchMouseEvent').length, 2);
+  assert.equal(ref.mock.callCount(), 4);
+  assert.equal(childScript.mock.callCount() + childCapture.mock.callCount() + childInput.mock.callCount(), 0, 'No DOM, screenshot, or pointer call targets the child');
+  assert.equal(f.latestView().visible, true);
+  assert.equal([...f.views].find(view => view.contents === contents)?.visible, false);
 
   const state = f.status();
   assert.ok(state?.kind === 'open');
+  await pi.stop();
+  assert.deepEqual(f.status(), state, 'Explicit Stop sharing leaves the popup in place');
+  assert.equal(f.latestView().visible, true);
+  assert.deepEqual(await pi.list(), { cards: [other] });
+  await assert.rejects(pi.share(), /no longer available for sharing/);
   child.delayClose = true;
   await f.popup({ action: 'close', token: state.token });
-  await assert.rejects(pi.share(), /wait for the source/);
+  await assert.rejects(pi.share(), /no longer available for sharing/);
   assert.equal(await f.present(), true);
-  await assert.rejects(pi.share(), /wait for the source/, 'A concealed retiring child still blocks sharing');
-  child.destroy();
-  await nextTurn();
   assert.deepEqual(await pi.list(), { cards: [other] }, 'Returning source is never implicitly shared');
   await pi.share();
+  child.destroy();
+  await nextTurn();
   const [next] = (await pi.list()).cards.filter(card => card.url === sourceUrl);
   assert.notEqual(next.cardId, card.cardId);
   await f.navigate(redirected);
@@ -311,19 +342,17 @@ test('popup teardown cannot authorize a hidden source, regardless of ACK and des
     if (hideBeforeDestruction) {
       await f.present(); // Geometry can return before the opener's child is destroyed.
       assert.equal(source.visible, true);
-      assert.equal(f.states.get(f.scope.id)?.sharePage, undefined);
+      assert.ok(f.states.get(f.scope.id)?.sharePage, 'Verified source presentation is enough for explicit sharing');
       await f.popup(f.layout(f.scope, { bounds: null }));
       assert.equal(source.visible, false);
     }
     child.destroy();
     await nextTurn();
-    assert.equal(f.states.get(f.scope.id)?.popupBlocksSharing, true);
     assert.equal(f.states.get(f.scope.id)?.sharePage, undefined);
     await f.popup(f.layout(f.scope, { bounds: null, sharePicker: true }));
-    await assert.rejects(pi.share(f.scope, stale), /wait for the source/);
+    await assert.rejects(pi.share(f.scope, stale), /no longer available for sharing/);
     assert.deepEqual(await pi.list(), { cards: [] });
     await f.present();
-    assert.equal(f.states.get(f.scope.id)?.popupBlocksSharing, undefined);
     assert.notEqual(f.states.get(f.scope.id)?.sharePage, stale);
     await assert.rejects(pi.share(f.scope, stale), /no longer available for sharing/);
     await pi.share();
@@ -360,7 +389,39 @@ test('only the same displayed document can be explicitly shared through a coveri
   assert.deepEqual(await pi.list(), { cards: [shared] }, 'Hiding a card does not revoke a grant already issued');
 });
 
-test('stopping access does not let a popup chase an automation action that has not drained', async t => {
+for (const revoke of [false, true]) test(`native popup opens while a ${revoke ? 'revoked' : 'shared'} source action is still outstanding`, async t => {
+  const f = fixture(t);
+  const { contents } = await f.mount();
+  await f.navigate();
+  await f.present();
+  const pi = await f.connectPi();
+  await pi.share();
+  const [card] = (await pi.list()).cards;
+  let submitted!: () => void;
+  let finish!: (value: { value: boolean }) => void;
+  const held = new Promise<void>(resolve => { submitted = resolve; });
+  const execute = t.mock.method(contents, 'executeJavaScriptInIsolatedWorld');
+  execute.mock.mockImplementationOnce(async () => {
+    submitted();
+    return new Promise<{ value: boolean }>(resolve => { finish = resolve; });
+  });
+  const action = pi.action({ action: 'wait', cardId: card.cardId, until: { kind: 'text-present', text: 'fixture' }, timeoutMs: 2000 });
+  await held;
+  try {
+    if (revoke) await pi.stop();
+    await f.click(contents);
+    const child = f.attach(contents);
+    child.commit(targetUrl);
+    assert.equal(await f.present(), true);
+    assert.deepEqual(await pi.list(), { cards: revoke ? [] : [card] });
+    if (revoke) assert.match((await action).error!, /no longer has browser access/);
+    finish({ value: true });
+    if (!revoke) assert.match((await action).text!, /matched/);
+    assert.equal(f.latestView().visible, true);
+  } finally { finish({ value: true }); await action; }
+});
+
+test('a Browser tool click uses the same native popup admission as any other source click', async t => {
   const f = fixture(t);
   const { contents } = await f.mount();
   await f.navigate();
@@ -368,26 +429,28 @@ test('stopping access does not let a popup chase an automation action that has n
   const pi = await f.connectPi();
   await pi.share();
   const [{ cardId }] = (await pi.list()).cards;
-  let submitted!: () => void;
-  let finish!: (value: { value: string }) => void;
-  const held = new Promise<void>(resolve => { submitted = resolve; });
-  const execute = t.mock.method(contents, 'executeJavaScriptInIsolatedWorld');
-  execute.mock.mockImplementationOnce(async () => {
-    submitted();
-    return new Promise<{ value: string }>(resolve => { finish = resolve; });
+  t.mock.method(contents, 'executeJavaScriptInIsolatedWorld', async (_world?: number, scripts?: { code: string }[]) => {
+    const token = /"token":"([^\"]+)"/.exec(scripts?.[0]?.code ?? '')?.[1];
+    return { value: token ? { ref: `${token}:1` } : { x: 15, y: 25 } };
   });
-  const action = pi.action({ action: 'wait', cardId, until: { kind: 'text-present', text: 'fixture' }, timeoutMs: 2000 });
-  await held;
-  await pi.stop();
-  await f.click(contents);
-  assert.deepEqual(contents.open(), denied);
-  await assert.rejects(pi.share(), /still finishing/);
-  finish({ value: '' });
-  assert.match((await action).error!, /no longer has browser access/);
-  await nextTurn();
-  assert.deepEqual(contents.open(), denied, 'The previous attempt did not arm a future popup');
-  await f.click(contents);
-  assert.equal(f.attach(contents).session, contents.session);
+  const { ref } = JSON.parse((await pi.action({ action: 'snapshot', cardId })).text!);
+  const outcomes: unknown[] = [];
+  t.mock.method(contents.debugger, 'sendCommand', async (method: string, params?: { type?: string }) => {
+    if (method === 'Input.dispatchMouseEvent') {
+      contents.emit('before-mouse-event', {}, { type: params?.type === 'mousePressed' ? 'mouseDown' : 'mouseUp', button: 'left' });
+      outcomes.push(contents.open());
+    }
+    return { nodeIds: [] };
+  });
+  assert.match((await pi.action({ action: 'click', cardId, ref })).text!, /Clicked/);
+  assert.deepEqual(outcomes.map(outcome => (outcome as { action: string }).action), ['deny', 'allow']);
+  const child = f.attach(contents, outcomes[1] as Parameters<typeof f.attach>[1]);
+  child.commit(targetUrl);
+  await f.present();
+  const next = `${sourceUrl}/same-origin`;
+  assert.match((await pi.action({ action: 'open', cardId, url: next })).text!, /Opened/);
+  assert.equal(child.destroyed, true, 'Source navigation follows the normal popup teardown policy');
+  assert.deepEqual((await pi.list()).cards.map(card => [card.cardId, card.url]), [[cardId, next]]);
 });
 
 test('explicit modified-link sharing waits for its own settled source layout', async t => {
@@ -429,7 +492,7 @@ test('user navigation replaces pending Pi approval before a popup can open', asy
   assert.match((await result).error!, /no longer available/);
   assert.equal(contents.getURL(), sourceUrl);
   assert.deepEqual(await pi.list(), { cards: [] });
-  await assert.rejects(pi.share(request), /Close the popup/);
+  await assert.rejects(pi.share(request), /no longer available for sharing/);
 });
 
 test('only recent foreground input can route one request; rejects timers, invalid targets and stale input', async t => {
@@ -480,7 +543,7 @@ test('only recent foreground input can route one request; rejects timers, invali
   assert.equal(f.views.size, 1);
 });
 
-test('closing a reservation does not make the source shareable before late native adoption', async t => {
+test('a late native adoption is destroyed without changing a newly shared, redisplayed source', async t => {
   const f = fixture(t);
   const { contents } = await f.mount();
   await f.navigate();
@@ -490,16 +553,17 @@ test('closing a reservation does not make the source shareable before late nativ
   const state = f.status();
   assert.ok(state?.kind === 'open');
   await f.popup({ action: 'close', token: state.token });
+  await assert.rejects(pi.share(), /no longer available for sharing/);
   assert.equal(await f.present(), true);
-  await assert.rejects(pi.share(), /wait for the source/);
+  await pi.share();
+  const before = await pi.list();
+  assert.equal(before.cards[0].url, sourceUrl);
   assert.equal(f.attach(contents, request).destroyed, true);
   await nextTurn();
-  assert.deepEqual(await pi.list(), { cards: [] });
-  await pi.share();
-  assert.equal((await pi.list()).cards[0].url, sourceUrl);
+  assert.deepEqual(await pi.list(), before);
 });
 
-test('a missing native adoption gives reopen guidance and keeps the sharing fence', async t => {
+test('a missing native adoption gives reopen guidance and retains the one-popup fence only', async t => {
   const f = fixture(t);
   const { contents } = await f.mount();
   await f.navigate();
@@ -514,17 +578,16 @@ test('a missing native adoption gives reopen guidance and keeps the sharing fenc
   t.mock.timers.tick(30_000);
   assert.deepEqual(f.status(), { kind: 'idle', notice: 'The popup could not be verified. Close and reopen this Browser card to try again.' });
   await f.present();
-  await assert.rejects(pi.share(), /wait for the source/);
-  assert.deepEqual(await pi.list(), { cards: [] });
+  await pi.share();
+  const shared = await pi.list();
+  assert.equal(shared.cards[0].url, sourceUrl);
   contents.click();
   assert.deepEqual(contents.open(), denied);
   const late = f.attach(contents, abandoned);
   assert.equal(late.destroyed, true);
   await nextTurn();
-  assert.equal(f.states.get(f.scope.id)?.popupBlocksSharing, undefined);
   assert.deepEqual(f.status(), { kind: 'idle', notice: undefined });
-  await pi.share();
-  assert.equal((await pi.list()).cards[0].url, sourceUrl);
+  assert.deepEqual(await pi.list(), shared);
 });
 
 test('native child is adopted as supplied, nested popup denied, actual address gates visibility, redirects stay native', async t => {

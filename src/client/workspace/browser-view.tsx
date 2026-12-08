@@ -88,7 +88,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
   const [error, setError] = useState<string>();
   const [sharing, setSharing] = useState(false);
   const sharePage = state?.sharePage;
-  const canShare = Boolean(visible && sharePage && !state?.popupBlocksSharing && piTerminals.length && !sharing);
+  const canShare = Boolean(visible && sharePage && !popupOpen && piTerminals.length && !sharing);
   const shared = state?.shared || Boolean(state?.sharedAttachment);
   const sharingWith = piTerminals.find(({ attachment }) => attachment === state?.sharedAttachment);
   const linkChoice = state?.linkChoice;
@@ -249,6 +249,10 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
     void run({ action: fromLink ? 'choose-link-pi' : 'share', attachment, token }).finally(() => setSharing(false));
   }
 
+  const stopSharing = <ModuleReference moduleId={sharingWith?.moduleId}>
+    {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}
+      onClick={event => { if (event.isTrusted) void run({ action: 'stop' }); }}>Stop sharing</Button>}
+  </ModuleReference>;
   const message = error ?? state?.error;
   return <section ref={section} aria-label="Workspace Browser" className="flex min-h-0 min-w-0 flex-1 flex-col">
     <form inert={Boolean(popupOpen)} className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border p-2" onSubmit={(event) => {
@@ -336,11 +340,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
         onClick={event => { if (event.isTrusted && externalPage) void openExternally(externalPage); }}>
         <ExternalLink aria-hidden="true" />
       </Button>}
-      {popupOpen ? null : shared
-        ? <ModuleReference moduleId={sharingWith?.moduleId}>
-          {(events) => <Button {...events} type="button" variant="compact-outline" size="status" className={toolbarButton} title={sharingDescription} aria-description={sharingDescription}
-            onClick={event => { if (event.isTrusted) void run({ action: 'stop' }); }}>Stop sharing</Button>}
-        </ModuleReference>
+      {popupOpen ? null : shared ? stopSharing
         : linkChoice && linkChoices.length ? <BrowserSharePicker key={linkChoice.token} overlayKey={sharePickerKey}
           terminals={linkChoices} initiallyOpen disabled={!canShare} onShare={attachment => share(attachment, linkChoice.token, true)} />
         : piTerminals.length > 1 ? <BrowserSharePicker key={sharePage} overlayKey={sharePickerKey} terminals={piTerminals} disabled={!canShare}
@@ -352,8 +352,7 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
       {/* Keep the retry reachable without moving a native source whose placement reply was lost. */}
       <span role={popupRecovery ? 'status' : undefined}
         className={`col-start-1 row-start-1 self-center text-muted-foreground${needsPlacementRetry ? ' invisible' : ''}`}>
-        {popupRecovery ?? (state?.popupBlocksSharing ? 'Sharing is unavailable until the source page returns.'
-          : shared ? 'Stop sharing to open a popup.' : null)}
+        {popupRecovery}
       </span>
       <div className={`col-start-1 row-start-1 flex flex-wrap items-center gap-x-2 gap-y-1${needsPlacementRetry ? '' : ' invisible'}`}>
         <Button type="button" size="status" variant="compact-outline" onClick={event => {
@@ -370,9 +369,12 @@ export function BrowserView({ root, taskId, workspaceTabId, id, visible, piTermi
         style={{ height: browserPopupBarHeight }}>
         <div className="flex items-center justify-between gap-1 text-xs font-medium">
           Popup
-          {popupAvailable && <Button type="button" size="status" variant="compact-outline" onClick={event => {
-            if (event.isTrusted) void runPopup({ action: 'close', token: popupOpen.token });
-          }}>Close popup</Button>}
+          <div className="flex items-center gap-1">
+            {shared && stopSharing}
+            {popupAvailable && <Button type="button" size="status" variant="compact-outline" onClick={event => {
+              if (event.isTrusted) void runPopup({ action: 'close', token: popupOpen.token });
+            }}>Close popup</Button>}
+          </div>
         </div>
         {popupPage ? <Input aria-label="Popup address" className="h-7 min-w-0 text-sm" readOnly dir="ltr"
           value={popupPage.url} title={popupPage.url} /> : <span role="status" className="text-xs text-muted-foreground">Waiting for a verified page…</span>}

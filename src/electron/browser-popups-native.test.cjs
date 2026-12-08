@@ -52,7 +52,7 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     if (req.url === '/regular') headers['set-cookie'] = 'ordinary=1; Path=/; SameSite=Lax; Max-Age=3600';
     if (req.url === '/source') headers['set-cookie'] = 'popup=1; Path=/; SameSite=Lax; Max-Age=3600';
     res.writeHead(200, headers);
-    res.end(req.url === '/source' ? `<!doctype html><title>Popup Source</title>
+    res.end(req.url === '/source' ? `<!doctype html><title>Popup Source</title><style>html { background: #227744 }</style>
       <p><button id="open">Open by script</button></p>
       <p><a id="link" target="_blank" href="/link">Open link</a></p>
       <form target="_blank" method="post" action="/post"><input name="fixture" value="post value"><button id="submit">Submit</button></form>
@@ -65,7 +65,7 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
           if (e.origin === location.origin && e.source === window.childProxy) window.received = e.data;
         });
       </script>`
-      : req.url === '/regular' ? '<!doctype html><title>Regular fixture</title><a id="legacy-open" target="_blank" href="/legacy-child">Open link</a>' : `<!doctype html><title>Popup child</title>
+      : req.url === '/regular' ? '<!doctype html><title>Regular fixture</title><a id="legacy-open" target="_blank" href="/legacy-child">Open link</a>' : `<!doctype html><title>Popup child</title><style>html { background: #882266 }</style>
         <script>addEventListener('message', e => {
           if (e.origin === location.origin && e.source === opener) opener.postMessage('echo:' + e.data, e.origin);
         });
@@ -284,6 +284,22 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     assert.equal(await guestScript(source, 'new Promise(resolve => setTimeout(() => resolve(window.open("/denied-timer") === null), 0))'), true);
     assert.equal(await guestScript(source, 'document.querySelector("#open").click(); window.childProxy === null', true), true);
     assert.equal(await popupAddress.count(), 0);
+    async function capturePixel(url) {
+      return appWindow.evaluate(async (win, url) => {
+        const view = win.contentView.children.find(item => item.webContents?.getURL() === url);
+        const image = await view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => undefined);
+        if (!image || image.isEmpty()) return;
+        const scaleFactor = image.getScaleFactors()[0];
+        const bitmap = image.toBitmap({ scaleFactor });
+        // Sample the lower-right corner, away from fixture controls.
+        return [...bitmap.subarray(-4)];
+      }, url);
+    }
+    await appWindow.evaluate((win, url) => {
+      const source = win.contentView.children.find(item => item.webContents?.getURL() === url);
+      source.webContents.setBackgroundThrottling(false); // The shared source's capture settings.
+    }, source);
+    const sourcePixel = await waitFor(() => capturePixel(source), 'Source capture must have pixels before opening a child');
 
     const child = await open('/child', '#open', { hold: true });
     assert.equal(await guestScript(source, 'Boolean(window.childProxy) && window.burstBlocked'), true);
@@ -293,6 +309,12 @@ test('native Workspace popup keeps Chromium opener, blank target, redirect and P
     await waitFor(() => guestScript(source, 'window.received === "echo:working"'), 'WindowProxy postMessage must round-trip with the expected event.source');
     const firstView = await nativeView(child);
     assert.equal(firstView.storagePath, storagePath);
+    const childPixel = await waitFor(() => capturePixel(child), 'Presented child capture must have pixels');
+    assert.notDeepEqual(childPixel, sourcePixel);
+    assert.deepEqual(await waitFor(() => capturePixel(source), 'Concealed source capture must have pixels'), sourcePixel,
+      'Capturing the source WebContents must never sample the native child above it');
+    assert.equal((await nativeView(source)).visible, false, 'Source capture does not uncover it');
+    assert.deepEqual(await nativeView(child), firstView);
     assert.equal(await app.getByRole('button', { name: 'Share with Pi', exact: true }).count(), 0, 'Popup chrome cannot share the hidden source');
     const savedDuringPopup = await app.evaluate(key => JSON.parse(localStorage.getItem(key)), layoutKey);
     assert.deepEqual(savedDuringPopup.browserUrls, { [migratedId]: regularUrl, [savedDuringPopup.tree.activeId]: source },

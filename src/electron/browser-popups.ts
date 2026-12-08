@@ -4,7 +4,7 @@ import { browserUrl, type BrowserPopupControl, type BrowserPopupState } from '..
 
 // IPC scheduling headroom, not a user-facing permission. Electron 45.4.1
 // cannot attest that a request was caused by this input; the first request can
-// win the slot. Admission never runs alongside a Pi grant or action.
+// win the slot. Grants and outstanding source actions do not affect admission.
 export const browserPopupInputMs = 750;
 const initialLoadMs = 30_000;
 export const browserPopupPresentationMs = 4_000;
@@ -71,7 +71,6 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   // Electron has accepted the request but may not yet have handed us its
   // native child. Closing/timeout retires the presentation, not this fence.
   let creating: Child | undefined;
-  const blocksSharing = () => Boolean(child || creating || closing.size);
 
   function clearInput() {
     input = undefined;
@@ -79,7 +78,7 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
   }
 
   function canRoute() {
-    return bounds && !blocksSharing() && eligible();
+    return bounds && !child && !creating && !closing.size && eligible();
   }
 
   function rememberInput() {
@@ -286,7 +285,6 @@ export function createBrowserPopups({ View, owner, session, source, eligible, so
 
   return {
     active: () => Boolean(child),
-    blocksSharing,
     state(): BrowserPopupState {
       if (child) return { kind: 'open', token: child.token,
         page: child.page && { token: child.page.token, url: child.page.url } };

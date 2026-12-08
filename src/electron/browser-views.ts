@@ -17,7 +17,6 @@ type BrowserEntry = { scope: BrowserScope; owner: BrowserWindow; view: BrowserVi
 type ResolvePi = (scope: BrowserContext, attachment: string) => BrowserPiEndpoint | undefined;
 type AgentChannel = { explicitCardId: boolean; sessions: ReturnType<typeof createBrowserSessions> };
 const unavailableExternalPage = 'This Browser page is no longer available. Check the address and try again.';
-const popupSharingUnavailable = 'Close the popup and wait for the source page before sharing.';
 const popupUnavailable = 'The popup is no longer available. Check the source page and try again.';
 const openUnavailable = 'The Browser request is no longer available in this task or General tab.';
 const shareUnavailable = 'The Browser card or Pi terminal is no longer available for sharing.';
@@ -486,8 +485,6 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   let layoutCovered = false;
   let layoutViewport: string | undefined;
   if (popupSurface) layout = { kind: 'source', token: randomUUID() };
-  let returningFromPopup = false;
-  const popupBlocksSharing = () => returningFromPopup || Boolean(popup?.blocksSharing());
   let shareDocument: string | undefined;
   let sharePickerCover = false;
   const find = createBrowserFind(owner, contents, scope.id, () => !closed && placed && !popup?.active() && Boolean(state.url) && !state.loading
@@ -533,7 +530,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     // Match both the finished document's frame and the exact committed address.
     const frame = externalFrame();
     if (frame && sameFrame(frame, externalDocument) && frame.url.href === externalDocument.url.href
-      && frame.url.href === state.url && (!grant || frame.url.origin === grant.origin)) return frame.url.href;
+      && frame.url.href === state.url) return frame.url.href;
   }
   function viewportKey() {
     const [width, height] = owner.getContentSize();
@@ -545,14 +542,14 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       && placedLayout?.token === layout.token && placedLayout.viewport === viewportKey().key && layout.page === layoutPage()));
   }
   function shareableSource() {
-    if (grant || popupBlocksSharing() || !loaded || state.loading || owner.isDestroyed() || owner.isMinimized()
+    if (grant || !loaded || state.loading || owner.isDestroyed() || owner.isMinimized()
       || (!popup && !owner.isVisible()) || (!sourceIsPresented() && !sharePickerCover)) return;
     const url = approvedExternalUrl(false);
     if (url) return { url, document: layoutPage() };
   }
   function coverWithPicker(sharePicker?: true) {
-    // This cover can preserve a previously displayed document's ticket, never
-    // mint one or satisfy the post-popup requirement to show the source again.
+    // This cover can preserve a displayed source document's ticket, never
+    // mint one or authorize an unpresented document.
     sharePickerCover = Boolean(sharePicker && state.sharePage && shareDocument && shareableSource()?.document === shareDocument);
   }
   function acknowledgeLayout(command: Extract<BrowserPopupCommand, { action: 'present' }>) {
@@ -631,9 +628,6 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     if (!popup || !layout) return;
     const opened = state.popup?.kind === 'open' ? state.popup : undefined;
     const kind = opened ? 'popup' : 'source';
-    // Even after the popup closes, nobody can share the concealed source
-    // using a control from the previous presentation.
-    if (kind === 'popup') returningFromPopup = true;
     const page = opened ? opened.page?.token : layoutPage();
     const viewport = owner.isDestroyed() ? undefined : viewportKey().key;
     if (!force && kind === layout.kind && page === layout.page && viewport === layoutViewport) return;
@@ -652,13 +646,8 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       state.popup = popup.state();
       syncLayout(forceLayout);
       state.popupLayout = { token: layout!.token };
-      if (returningFromPopup && !popup.blocksSharing() && owner.isVisible() && sourceIsPresented() && approvedExternalUrl()) {
-        returningFromPopup = false;
-      }
-      if (popupBlocksSharing()) state.popupBlocksSharing = true;
-      else delete state.popupBlocksSharing;
     }
-    const settled = popupBlocksSharing() ? undefined : approvedExternalUrl();
+    const settled = sourceIsPresented() ? approvedExternalUrl(false) : undefined;
     if (settled) state.externalPage ??= randomUUID();
     else delete state.externalPage;
     const shareable = shareableSource();
@@ -673,7 +662,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     if (linkChoice && (linkChoice.sharePage !== state.sharePage || Date.now() >= linkChoice.deadline)) clearLinkChoice();
     if (linkOpening?.complete && !externalNavigation && !externalInPage && !contents.isLoadingMainFrame()) {
       const intent = linkOpening;
-      const verified = popupBlocksSharing() ? undefined : approvedExternalUrl(false);
+      const verified = approvedExternalUrl(false);
       if (!loaded || state.loading || !foreground(owner) || !verified || browserUrl(verified)?.origin !== intent.origin) {
         linkOpening = undefined;
       } else if ((settled && state.sharePage) || !layout) {
@@ -746,8 +735,6 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   }
 
   function share(origin: string, identity: BrowserChannelIdentity) {
-    if (popupBlocksSharing()) throw new Error(popupSharingUnavailable);
-    popup?.reset(false); // A pre-grant input ticket must not survive Stop sharing.
     discardLink();
     discardVisit();
     const shared: Grant = {
@@ -820,8 +807,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
   lockBrowserSurface(contents);
   if (popupSurface) {
     popup = createBrowserPopups({ ...popupSurface, owner, source: contents, offerLink,
-      eligible: () => !grant && !busy && !returningFromPopup && Boolean(approvedExternalUrl()) && foreground(owner) && contents.isFocused()
-        && placedLayout?.token === layout?.token && placedLayout?.viewport === viewportKey().key,
+      eligible: () => sourceIsPresented() && Boolean(approvedExternalUrl(false)) && foreground(owner) && contents.isFocused(),
       sourceDocument: () => foreground(owner) && !externalNavigation && !externalInPage ? layoutPage() : undefined,
       changed: () => {
         if (closed || contents.isDestroyed()) return;
@@ -1064,7 +1050,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
 
   function checkAccess(shared: Grant, signal: AbortSignal, requireReady: boolean) {
     signal.throwIfAborted();
-    if (closed || contents.isDestroyed() || popupBlocksSharing() || grant !== shared) throw new Error('This Pi no longer has browser access.');
+    if (closed || contents.isDestroyed() || grant !== shared) throw new Error('This Pi no longer has browser access.');
     if (browserUrl(contents.getURL())?.origin !== shared.origin
       || (requireReady && (externalNavigation || externalInPage || !loaded || contents.isLoadingMainFrame()))) {
       throw new Error('Wait for the shared page to finish loading.');
@@ -1112,7 +1098,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       return approvedExternalUrl();
     },
     sharedCard(identity: BrowserChannelIdentity) {
-      if (closed || popupBlocksSharing() || grant?.identity !== identity) return;
+      if (closed || grant?.identity !== identity) return;
       const approvedPage = browserUrl(state.url)?.origin === grant.origin;
       return { cardId: grant.cardId, url: approvedPage ? state.url : '', title: approvedPage ? state.title : '' };
     },
@@ -1123,7 +1109,6 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       await clearPointer(true);
     },
     shareWithPi(identity: BrowserChannelIdentity, token: string) {
-      if (popupBlocksSharing()) throw new Error(popupSharingUnavailable);
       if (grant) throw new Error('Stop sharing before granting access to another Pi terminal.');
       if (busy) throw new Error('A previous Browser action is still finishing. Try sharing again after it finishes.');
       const document = shareableSource();
@@ -1134,7 +1119,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     },
     async followLink(url: URL, ready: LinkOpening['ready']) {
       // A loaded card, pending Pi open or user navigation cannot inherit this intent.
-      if (closed || popupBlocksSharing() || navigation || externalNavigation || state.url || busy || grant) return;
+      if (closed || navigation || externalNavigation || state.url || busy || grant) return;
       let intent: LinkOpening | undefined;
       try {
         await load(url, undefined, false, pending => { linkOpening = intent = { origin: url.origin, navigation: pending, complete: false, ready }; });
@@ -1153,7 +1138,7 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
     },
     async openForPi(identity: BrowserChannelIdentity, url: URL, signal: AbortSignal) {
       signal.throwIfAborted();
-      if (closed || popupBlocksSharing() || contents.isDestroyed()) throw new Error('The Browser or Pi terminal is no longer available.');
+      if (closed || contents.isDestroyed()) throw new Error('The Browser or Pi terminal is no longer available.');
       if (grant || state.url || state.loading) throw new Error('Share the existing Browser with this Pi terminal first.');
       busy = true;
       const shared = share(url.origin, identity);

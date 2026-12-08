@@ -18,7 +18,7 @@ export type BrowserState = {
   id: string; url: string; addressRevision: number; title: string; loading: boolean; canGoBack: boolean; canGoForward: boolean;
   externalPage?: string; sharePage?: string; shared?: true; sharedAttachment?: string; error?: string;
   linkChoice?: { token: string; attachments: string[] };
-  popup?: BrowserPopupState; popupLayout?: { token: string }; popupBlocksSharing?: true;
+  popup?: BrowserPopupState; popupLayout?: { token: string };
 };
 export const browserPopupBarHeight = 72;
 // Legacy in-memory Browser tabs used a v8 UUID. Never restore their addresses.
