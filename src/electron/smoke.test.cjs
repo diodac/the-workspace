@@ -17,6 +17,7 @@ const { formPage, checkBrowserForms } = require('./fixtures/browser-form.cjs');
 const { actionsPage, actionFramePage, modalFramePage, checkBrowserActions } = require('./fixtures/browser-actions.cjs');
 const { checkBrowserCards } = require('./fixtures/browser-cards.cjs');
 const { shareWithOnlyPi } = require('./fixtures/browser-share.cjs');
+const { checkBrowserPlaywright, playwrightPage } = require('./fixtures/browser-playwright.cjs');
 const { checkBrowserBackground } = require('./fixtures/browser-background.cjs');
 const { checkBrowserContext, titleSecret } = require('./fixtures/browser-context.cjs');
 const { checkBrowserSessionDrain } = require('./fixtures/browser-session-drain.cjs');
@@ -3171,7 +3172,9 @@ test('Workspace Browser drains submitted work before admitting a different Pi co
 
 test('Workspace Browser reports bounded loopback diagnostics through Pi', { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkDiagnostics: true }));
 
-async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false, checkGeneral = false, checkBackground, checkContext = false, checkCacheContext = false } = {}) {
+test('Workspace Browser uses Playwright locators on a shared card through Pi', { timeout: 75_000, skip: !hcBinary || !piBinary }, () => runBrowserFixture({ checkPlaywright: true }));
+
+async function runBrowserFixture({ checkInputs = false, checkForms = false, checkActions = false, checkCards = false, checkSessionDrain = false, checkDiagnostics = false, checkGeneral = false, checkBackground, checkContext = false, checkCacheContext = false, checkPlaywright = false } = {}) {
   const scratch = await mkdtemp('/tmp/ws-browser-');
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -3190,7 +3193,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
   for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
   const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
   const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
-  const html = `<!doctype html><title>Local browser fixture</title>
+  const html = checkPlaywright ? playwrightPage : `<!doctype html><title>Local browser fixture</title>
     <h1>Native Browser Page</h1><label>Name <input id="name"></label>
     <input type="password" aria-label="Private password"><button onclick="document.querySelector('output').textContent = document.querySelector('#name').value">Apply name</button>
     <output></output>`;
@@ -3393,7 +3396,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     finishSlowPage();
     await right.getByRole('tab', { name: 'Local browser fixture', exact: true }).locator('svg.lucide-globe').waitFor();
     await tabSpinner.waitFor({ state: 'detached' });
-    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics && !checkGeneral && !checkBackground && !checkContext) {
+    if (!checkInputs && !checkForms && !checkActions && !checkCards && !checkSessionDrain && !checkDiagnostics && !checkGeneral && !checkBackground && !checkContext && !checkPlaywright) {
       await address.fill(`${new URL(external).host}/manual`);
       await address.press('Enter');
     }
@@ -3440,6 +3443,13 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       return { id: guest.webContents.id, url: guest.webContents.getURL(), visible: guest.getVisible(), bounds: guest.getBounds(),
         data: await guest.webContents.executeJavaScript(`({ workspace: typeof window.workspace, require: typeof window.require, output: document.querySelector('output').textContent })`) };
     });
+    if (checkPlaywright) {
+      await checkBrowserPlaywright(tool, async () => { await shareWithOnlyPi(page, share); await stop.waitFor(); }, async () => {
+        await stop.click();
+        await share.waitFor();
+      });
+      return;
+    }
     if (checkContext) {
       await checkBrowserContext({ page, right, terminal, origin, scratch, hc, until, checkCache: checkCacheContext, detach: tab => selectDetachMenuItem(desktop, tab) });
       return;

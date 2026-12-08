@@ -4,12 +4,13 @@ import type { WebContents } from 'electron';
 import { MousePointer2 } from 'lucide-react';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { browserDomId, browserScreenshotLimit, type BrowserCardAction, type BrowserKey, type BrowserSnapshotScope, type BrowserToolReply } from '../shared/browser';
+import { browserDomId, browserScreenshotLimit, type BrowserAriaSnapshot, type BrowserCardAction, type BrowserKey, type BrowserLocatorAction, type BrowserSnapshotScope, type BrowserToolReply } from '../shared/browser';
+import { initializePlaywright, inspectPlaywright, type PlaywrightCommand, type PlaywrightResult } from './browser-playwright';
 
 type Viewport = { url: string; documentTime: number; width: number; height: number; scrollX: number; scrollY: number };
 type Point = { x: number; y: number };
 type Screenshot = { id: string; expires: number; viewport: Viewport; width: number; height: number; hash: string };
-export type BrowserAutomationState = { snapshot?: string; screenshot?: Screenshot };
+export type BrowserAutomationState = { snapshot?: string; screenshot?: Screenshot; playwrightReady?: boolean };
 type WaitAction = Extract<BrowserCardAction, { action: 'wait' }>;
 type HoverTarget = { point: Point; viewport: Viewport };
 type ModalScope = 'single' | 'multiple' | 'shadow' | null;
@@ -791,6 +792,114 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     });
     return { text: 'Clicked. Take a fresh snapshot to see the result.' };
   }
+  async function playwright(request: BrowserAriaSnapshot | BrowserLocatorAction): Promise<BrowserToolReply> {
+    const token = randomUUID();
+    const operation = request.action === 'locator' ? request.operation : 'aria-snapshot';
+    const mutates = operation !== 'aria-snapshot' && operation !== 'count' && operation !== 'wait';
+    if (mutates) delete state.screenshot;
+    const timeoutMs = request.action === 'locator' ? request.timeoutMs : 5_000;
+    let last = 'waiting for the page';
+    const timeout = new AbortController();
+    const pending = AbortSignal.any([signal, timeout.signal]);
+    const deadline = performance.now() + timeoutMs;
+    const timeoutError = () => new Error(`Playwright ${operation} timed out after ${timeoutMs} ms: ${last}.`);
+    const timer = setTimeout(() => timeout.abort(timeoutError()), timeoutMs);
+    const abort = () => rejectEarly(pending.reason);
+    pending.addEventListener('abort', abort, { once: true });
+    const verify = () => {
+      pending.throwIfAborted();
+      if (performance.now() >= deadline) throw timeoutError();
+      check();
+    };
+    async function read(phase: PlaywrightCommand['phase'], modal?: ModalScope) {
+      verify();
+      const command: PlaywrightCommand = { request, phase, token, modal };
+      const call = `(${inspectPlaywright.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}))`;
+      const result = await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{ code: `(() => {
+        try { return ${call}; } catch { return { kind: 'error', reason: 'Playwright could not inspect the current page.' }; }
+      })()` }]) as PlaywrightResult;
+      verify();
+      if (result.kind === 'error') throw new Error(result.reason);
+      return result;
+    }
+    async function ready(phase: PlaywrightCommand['phase'], modal: ModalScope) {
+      const result = await read(phase, modal);
+      if (result.kind !== 'ready') throw new Error('The Playwright target changed. Inspect the page before retrying.');
+      return result;
+    }
+    async function pressKey(send: WebContents['debugger']['sendCommand'], key: BrowserKey | 'Backspace') {
+      const input = { key: key === 'Space' ? ' ' : key, code: key, windowsVirtualKeyCode: key === 'Backspace' ? 8 : keyCodes[key] };
+      const text = key === 'Enter' ? '\r' : key === 'Space' ? ' ' : undefined;
+      await send('Input.dispatchKeyEvent', { ...input, ...(text ? { type: 'keyDown', text } : { type: 'rawKeyDown' }) });
+      await send('Input.dispatchKeyEvent', { ...input, type: 'keyUp' });
+    }
+    try {
+      verify();
+      if (!state.playwrightReady) {
+        const initialized = await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{ code: initializePlaywright(origin) }]);
+        verify();
+        if (initialized !== true) throw new Error('Could not initialize Playwright on the shared page.');
+        state.playwrightReady = true;
+      }
+      for (;;) {
+        const result = mutates ? await dispatch(async send => read('probe', await inspectModalScope(send)), verify) : await read('probe');
+        if (result.kind === 'read') return { text: JSON.stringify(result.value) };
+        if (result.kind === 'pending') {
+          last = result.reason;
+          await delay(80, undefined, { signal: pending });
+          continue;
+        }
+        if (result.kind === 'ready') {
+          if (result.already || operation === 'scroll-into-view') return { text: JSON.stringify({ operation, ...(result.already && { already: true }) }) };
+          break;
+        }
+      }
+      if (request.action !== 'locator') throw new Error('Invalid Playwright result.');
+      // Do not retry after input starts. Even a failed check can follow an action that took effect.
+      await dispatch(async send => {
+        const modal = await inspectModalScope(send);
+        if (request.operation === 'select') { await ready('commit', modal); return; }
+        if (request.operation === 'fill' || request.operation === 'press') {
+          const result = await ready('commit', modal);
+          if (request.operation === 'press' || result.needsInput) {
+            await ready('focus', modal);
+            if (request.operation === 'press') await pressKey(send, request.key);
+            else if (request.text === '') await pressKey(send, 'Backspace');
+            else await send('Input.insertText', { text: request.text });
+          }
+          return;
+        }
+        const observed = await ready('pointer', modal);
+        if (observed.already) return;
+        const point = observed.point;
+        if (!point || !observed.documentPoint) throw new Error('The Playwright target has no reachable point.');
+        await checkMainFrame(send, observed.documentPoint);
+        await send('Input.dispatchMouseEvent', { ...point, type: 'mouseMoved' });
+        if (request.operation === 'hover') {
+          // Hover may reveal an overlay. Drawing the marker is optional once the move was sent.
+          await read('commit', modal).catch(() => {});
+          pending.throwIfAborted();
+          return;
+        }
+        const verified = await ready('commit', await inspectModalScope(send));
+        if (verified.already) return;
+        for (let clickCount = 1; clickCount <= (request.operation === 'dblclick' ? 2 : 1); clickCount++) {
+          const current = clickCount > 1 ? await ready('pointer', await inspectModalScope(send)) : verified;
+          if (!current.documentPoint) throw new Error('The Playwright target moved before input.');
+          await checkMainFrame(send, current.documentPoint);
+          const mouse = { ...point, button: 'left', clickCount };
+          await send('Input.dispatchMouseEvent', { ...mouse, type: 'mousePressed' });
+          await send('Input.dispatchMouseEvent', { ...mouse, type: 'mouseReleased' });
+        }
+        if (request.operation === 'check' || request.operation === 'uncheck') await ready('checked', await inspectModalScope(send));
+      }, verify);
+      return { text: JSON.stringify({ operation }) };
+    } finally {
+      clearTimeout(timer);
+      pending.removeEventListener('abort', abort);
+    }
+  }
+  if (action.action === 'locator' || action.action === 'aria-snapshot') return playwright(action);
   if (action.action === 'wait') {
     const probe = action.until.kind === 'control-ready' ? runWithModal<boolean>
       : (command: DomAction, verify: () => void) => run<boolean>(command, undefined, verify);

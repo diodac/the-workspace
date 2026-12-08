@@ -1180,7 +1180,8 @@ function createBrowserView(view: WebContentsView, owner: BrowserWindow, scope: B
       }
       const automation = shared.automation?.session === work.session ? shared.automation
         : (shared.automation = { session: work.session, pointer: false });
-      const points = action.action === 'click' || action.action === 'click-point' || action.action === 'fill' || action.action === 'hover';
+      const points = action.action === 'click' || action.action === 'click-point' || action.action === 'fill' || action.action === 'hover'
+        || (action.action === 'locator' && ['click', 'dblclick', 'fill', 'hover', 'check', 'uncheck'].includes(action.operation));
       if (points) automation.pointer = true;
       busy = true;
       try {

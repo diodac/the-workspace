@@ -1,4 +1,5 @@
 import { webUrl } from './web-url';
+import { locatorOperations, locatorStates, readBrowserLocator, type BrowserLocator, type BrowserLocatorState } from './browser-locator';
 
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 export type BrowserContext = { root: string } & ({ taskId: string; workspaceTabId?: never } | { workspaceTabId: string; taskId?: never });
@@ -70,7 +71,16 @@ export type BrowserWaitCondition =
   | { kind: 'element-gone'; id: string }
   | { kind: 'control-ready'; label: string };
 
+export type BrowserLocatorAction = { action: 'locator'; locator: BrowserLocator; timeoutMs: number } & (
+  | { operation: 'fill'; text: string }
+  | { operation: 'press'; key: BrowserKey }
+  | { operation: 'select'; option: { value: string } | { label: string } }
+  | { operation: 'wait'; state: BrowserLocatorState }
+  | { operation: 'click' | 'dblclick' | 'hover' | 'check' | 'uncheck' | 'scroll-into-view' | 'count' }
+);
+export type BrowserAriaSnapshot = { action: 'aria-snapshot'; locator?: BrowserLocator };
 export type BrowserCardAction =
+  | BrowserLocatorAction | BrowserAriaSnapshot
   | { action: 'snapshot'; scope?: BrowserSnapshotScope }
   | { action: 'wait'; until: BrowserWaitCondition; scope?: BrowserSnapshotScope; timeoutMs: number }
   | { action: 'screenshot' }
@@ -149,6 +159,28 @@ export function readBrowserToolAction(value: unknown): BrowserToolAction {
 
 function readBrowserCardAction(input: Record<string, unknown>): Exclude<BrowserCardAction, { action: 'diagnostics' }> {
   const { action, url, ref, text, key, screenshotId, x, y, scope, until, timeoutMs = browserWaitDefault } = input;
+  if (action === 'aria-snapshot' && only(input, ['action', 'locator'])) {
+    return { action, ...(input.locator !== undefined && { locator: readBrowserLocator(input.locator) }) };
+  }
+  if (action === 'locator') {
+    const { operation, locator, option, state = 'visible' } = input;
+    if (typeof timeoutMs !== 'number' || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > browserWaitLimit) throw new Error('Invalid Playwright timeout.');
+    const base = { action, locator: readBrowserLocator(locator), timeoutMs } as const;
+    const keys = ['action', 'locator', 'timeoutMs', 'operation'];
+    if (operation === 'fill' && typeof text === 'string' && text.length <= 4096 && only(input, [...keys, 'text'])) return { ...base, operation, text };
+    if (operation === 'press' && browserKeys.includes(key as BrowserKey) && only(input, [...keys, 'key'])) return { ...base, operation, key: key as BrowserKey };
+    if (operation === 'select' && only(input, [...keys, 'option'])) {
+      const selector = fields(option);
+      if (typeof selector.value === 'string' && selector.value.length <= browserSelectValueLimit && only(selector, ['value'])) return { ...base, operation, option: { value: selector.value } };
+      if (nonempty(selector.label, 512) && only(selector, ['label'])) return { ...base, operation, option: { label: selector.label } };
+    }
+    if (operation === 'wait' && locatorStates.includes(state as BrowserLocatorState) && only(input, [...keys, 'state'])) return { ...base, operation, state: state as BrowserLocatorState };
+    if (locatorOperations.includes(operation as typeof locatorOperations[number]) && operation !== 'fill' && operation !== 'press'
+      && operation !== 'select' && operation !== 'wait' && only(input, keys)) {
+      return { ...base, operation: operation as Exclude<typeof locatorOperations[number], 'fill' | 'press' | 'select' | 'wait'> };
+    }
+    throw new Error('Invalid Playwright operation or parameters.');
+  }
   if (action === 'snapshot' || action === 'wait') {
     const scoped = scope === undefined ? {} : { scope: readScope(scope) };
     if (action === 'snapshot') return { action, ...scoped };

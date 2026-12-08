@@ -42,6 +42,19 @@ test('Browser tool commands restrict operations and bound inputs', () => {
   assert.deepEqual(readBrowserToolAction({ action: 'open', url: 'https://example.test' }), { action: 'open', url: 'https://example.test' });
 });
 
+test('Playwright accepts bounded locators and actions, not executable scripts or other targets', () => {
+  const locator = [{ by: 'role', role: 'dialog', name: 'Edit' }, { by: 'role', role: 'button', name: 'Save', nth: 0 }];
+  const click = { action: 'locator', operation: 'click', locator };
+  assert.deepEqual(readBrowserToolAction(click), { ...click, timeoutMs: 5000 });
+  assert.deepEqual(readBrowserToolAction({ action: 'aria-snapshot', locator }), { action: 'aria-snapshot', locator });
+  assert.deepEqual(readBrowserToolAction({ ...click, operation: 'wait' }), { ...click, operation: 'wait', state: 'visible', timeoutMs: 5000 });
+  assert.deepEqual(readBrowserToolAction({ ...click, operation: 'select', option: { value: '' } }), { ...click, operation: 'select', option: { value: '' }, timeoutMs: 5000 });
+  for (const input of [{ ...click, code: 'document.cookie' }, { ...click, operation: 'evaluate' }, { ...click, timeoutMs: 30001 },
+    { ...click, locator: [] }, { ...click, locator: [{ by: 'css', text: 'iframe >> internal:control=enter-frame >> body' }] },
+    { ...click, locator: [{ by: 'role', role: 'button[name=/secret/]' }] }, { ...click, locator: [{ by: 'text', text: 'Save', nth: -1 }] },
+    { ...click, operation: 'select', option: { label: 'x', value: 'x' } }]) assert.throws(() => readBrowserToolAction(input));
+});
+
 test('Browser lists grants without a target and preserves an explicit card ID on every card action', () => {
   const cardId = '01234567-0123-4567-8901-012345678901';
   const screenshotId = '89abcdef-0123-4567-8901-012345678901';
