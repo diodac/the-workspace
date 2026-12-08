@@ -18,6 +18,7 @@
     "test:workspace": "npm --prefix .agents/skills/the-workspace/scripts ci --ignore-scripts --no-audit --no-fund && npm --prefix .agents/skills/the-workspace/scripts test && node --test tools/*.test.mjs",
     "build": "npm run typecheck && electron-vite build",
     "test:canvas-renderer": "node --test src/client/workspace/canvas-label-field.browser.test.cjs",
+    "test:mermaid-renderer": "node --test src/client/ui/mermaid-diagram.browser.test.cjs",
     "test:electron": "npm run build && node --test --test-isolation=process --test-concurrency=1 \"src/electron/*.test.cjs\""
   },
   "dependencies": {

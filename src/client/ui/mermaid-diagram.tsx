@@ -6,6 +6,8 @@ function loadMermaid() {
   return engine ??= import('mermaid').then(({ default: mermaid }) => {
     mermaid.initialize({
       startOnLoad: false, securityLevel: 'strict', htmlLabels: false, suppressErrorRendering: true,
+      // Mermaid's translucent SVG label backgrounds let the arrow show through the text.
+      themeCSS: '.edgeLabel rect.background { opacity: 1; }',
       maxTextSize: 50_000, maxEdges: 500,
       secure: ['secure', 'startOnLoad', 'securityLevel', 'htmlLabels', 'suppressErrorRendering', 'maxTextSize', 'maxEdges',
         'theme', 'themeCSS', 'themeVariables', 'dompurifyConfig'],
