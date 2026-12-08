@@ -140,6 +140,8 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
     const trigger = right.getByRole('button', { name: 'Share with Pi' });
     const picker = page.getByRole('dialog', { name: 'Choose Pi terminal' });
     const choices = picker.getByRole('button', { name: taskId, exact: true });
+    const piTabs = page.getByRole('tab', { name: taskId, exact: true });
+    const highlighted = page.locator('[data-referenced]');
     await page.locator('button[aria-haspopup="dialog"]:enabled').and(trigger).waitFor();
     if (screenshots) await mkdir(screenshots, { recursive: true });
     for (const [size, width] of [['narrow', 664], ['wide', 1324]]) {
@@ -165,10 +167,9 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
         await trigger.press('Enter');
         await picker.waitFor();
         assert.equal(await trigger.getAttribute('aria-controls'), await picker.getAttribute('id'));
-        assert.equal(await choices.count(), 2);
-        assert.equal(await choices.first().getAttribute('aria-description'), null);
-        assert.equal(await choices.last().getAttribute('aria-description'), 'In background');
+        assert.deepEqual(await choices.allTextContents(), [taskId, taskId]);
         await choices.first().and(page.locator(':focus')).waitFor();
+        await piTabs.first().and(highlighted).waitFor();
         await waitForNativeSurface(native, false);
 
         const panel = await picker.boundingBox();
@@ -180,6 +181,7 @@ test('Browser share picker preserves keyboard, dismissal, placement and the nati
 
         await page.keyboard.press('Tab');
         assert.equal(await isFocused(choices.last()), true);
+        await piTabs.last().and(highlighted).waitFor();
         await page.keyboard.press('Escape');
         await picker.waitFor({ state: 'detached' });
         await trigger.and(page.locator(':focus')).waitFor();

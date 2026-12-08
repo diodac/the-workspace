@@ -91,10 +91,7 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
   const [browserTabs, setBrowserTabs] = useState<ReadonlyMap<string, BrowserTabInfo>>(() => new Map());
   const browserTerminals = piModules(layout.tree).flatMap(({ id, title }): BrowserPiChoice[] => {
     const attachment = piAttachments.get(id);
-    if (!attachment) return [];
-    const zone = findZone(layout.tree, ({ activeId }) => activeId === id);
-    return [{ moduleId: id, attachment, label: title ?? 'Pi',
-      background: !zone || Boolean(layout.maximizedZone && layout.maximizedZone !== zone.id) }];
+    return attachment ? [{ moduleId: id, attachment, label: title ?? 'Pi' }] : [];
   });
   const browserLinks = useBrowserLinks({ root, workspaceTabId: id }, active, browserTerminals,
     (source, id) => showPreview(source, 'browser', { newInstanceId: id }));

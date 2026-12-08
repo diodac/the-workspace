@@ -12,7 +12,7 @@ import { BrowserHistoryPicker, browserHistoryAvailable, browserSuggestions, useB
 import { findAriaShortcut, findShortcut, useBrowserFind } from './browser-find';
 import { displayError } from './display-error';
 
-export type BrowserPiChoice = { moduleId: string; attachment: string; label: string; background: boolean };
+export type BrowserPiChoice = { moduleId: string; attachment: string; label: string };
 export type BrowserTabInfo = Pick<BrowserState, 'title' | 'loading'>;
 
 const toolbarButton = 'h-[26px] rounded-md px-2.5 text-muted-foreground hover:text-accent-foreground';
@@ -32,16 +32,12 @@ function BrowserSharePicker({ terminals, disabled, onShare, overlayKey, initiall
     </PopoverTrigger>
     <PopoverContent unstyled data-browser-share-picker={overlayKey} aria-label="Choose Pi terminal" align="end" sideOffset={4} collisionPadding={8}
       className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] max-w-[min(20rem,var(--radix-popover-content-available-width))] overflow-y-auto">
-      {terminals.map(({ moduleId, attachment, label, background }) => <ModuleReference key={moduleId} moduleId={moduleId}>
-        {(events) => <button {...events} type="button" disabled={disabled} className="zone-module-option flex flex-wrap items-baseline justify-between gap-x-3 break-words"
-          aria-description={background ? 'In background' : undefined} onClick={event => {
-            if (!event.isTrusted) return;
-            onShare(attachment);
-            setOpen(false);
-          }}>
-          <span>{label}</span>
-          {background && <span aria-hidden="true" className="text-xs text-muted-foreground">In background</span>}
-        </button>}
+      {terminals.map(({ moduleId, attachment, label }) => <ModuleReference key={moduleId} moduleId={moduleId}>
+        {(events) => <button {...events} type="button" disabled={disabled} className="zone-module-option break-words" onClick={event => {
+          if (!event.isTrusted) return;
+          onShare(attachment);
+          setOpen(false);
+        }}>{label}</button>}
       </ModuleReference>)}
     </PopoverContent>
   </Popover>;
