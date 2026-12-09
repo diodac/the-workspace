@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { compileTagColorRules, matchTagColor } from '../shared/tag-colors';
 import { readWorkspaceSettings, workspaceSettingsPath } from './workspace-settings';
-import { shouldOpenMcpApp } from './terminal/pi-mcp-settings';
 
 test('a workspace without settings gets default tag styles and app preferences without a file write', async t => {
   const root = await mkdtemp(join(tmpdir(), 'ws-defaults-'));
@@ -40,25 +39,20 @@ test('local settings can override or disable defaults without being rewritten', 
   assert.deepEqual((await readWorkspaceSettings(root)).tagRules, tagColors);
 });
 
-test('MCP App filtering uses exact server/tool pairs and reads changes on the next call', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'ws-mcp-settings-'));
+test('MCP App display rules are read only from the desktop settings', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ws-mcp-display-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const file = workspaceSettingsPath(root);
-  const open = (server: string, tool: string) => shouldOpenMcpApp(file, server, tool);
-  const save = (ignoredApps: unknown) => writeFile(file, JSON.stringify({ version: 1, mcp: { ignoredApps } }));
-  assert.equal(await open('demo', 'fetch'), true);
   await mkdir(join(root, '.the-workspace'));
-  await save(['demo/fetch']);
-  assert.equal(await open('demo', 'fetch'), false);
-  assert.equal(await open('demo', 'fetch_chart'), true);
-  assert.equal(await open('other', 'fetch'), true);
-  assert.equal(await open('demo', 'Fetch'), true);
-  assert.equal((await readWorkspaceSettings(root)).appErrors, undefined);
-  await save([]);
-  assert.equal(await open('demo', 'fetch'), true);
-  await save(['demo/fetch', 'missing-server']);
-  assert.equal(await open('demo', 'fetch'), true);
-  assert.match((await readWorkspaceSettings(root)).appErrors?.[0] ?? '', /mcp\.ignoredApps/);
+  const save = (settings: object) => writeFile(workspaceSettingsPath(root), JSON.stringify({ version: 1, ...settings }));
+  await save({ mcp: { ignoredApps: ['demo/metrics'] } });
+  assert.equal((await readWorkspaceSettings(root)).mcpApps, undefined);
+  const mcpApps = { ignoredApps: ['demo/metrics'], deferredApps: ['demo/execute'] };
+  await save({ app: { mcpApps } });
+  assert.deepEqual((await readWorkspaceSettings(root)).mcpApps, mcpApps);
+  await save({ app: { mcpApps: { ...mcpApps, deferredApps: ['missing-server'] } } });
+  const malformed = await readWorkspaceSettings(root);
+  assert.deepEqual(malformed.mcpApps, { ignoredApps: ['demo/metrics'], deferredApps: [] });
+  assert.match(malformed.appErrors?.[0] ?? '', /app\.mcpApps\.deferredApps/);
 });
 
 test('workspace app preferences validate independently of tag rules', async () => {

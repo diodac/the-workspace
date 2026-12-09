@@ -93,7 +93,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case 'tools/list':
       result = { tools: [
-        { name: 'chart', inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] }, _meta: { ui: { resourceUri: uri } } },
+        ...['chart', 'ignored_chart', 'deferred_chart'].map(name => ({ name,
+          inputSchema: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] }, _meta: { ui: { resourceUri: uri } } })),
         { name: 'slow_chart', inputSchema: { type: 'object', properties: { label: { type: 'string' } } }, _meta: { ui: { resourceUri: slowUri } } },
         { name: 'details', inputSchema: { type: 'object' }, _meta: { ui: { visibility: ['app'] } } },
       ] };
@@ -112,6 +113,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       result = text(params.name === 'details' ? 'Details loaded' : `Result ${params.arguments.label}`);
       if (params.arguments.label === 'Error') result.isError = true;
+      if (['Data only', 'Ignored data', 'Deferred data', 'Deferred chart'].includes(params.arguments.label)) {
+        await new Promise(resolve => setTimeout(resolve, 1600));
+      }
+      if (['Data only', 'Deferred data'].includes(params.arguments.label)) result._meta = { 'openai/closeWidget': true };
       break;
     default: process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Not implemented' } }) + '\n'); continue;
   }

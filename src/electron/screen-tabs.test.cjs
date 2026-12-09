@@ -114,8 +114,10 @@ test('screen tabs occupy a separate row below the draggable title bar in both th
   const planning = tab('Planning');
   const close = list.getByRole('button', { name: 'Close tab: Release checklist', exact: true });
   const create = row.getByRole('button', { name: 'New general tab', exact: true });
-  assert.equal(await bar.getByRole('button', { name: 'Pin Inbox', exact: true }).count(), 1);
-  assert.equal(await bar.getByRole('button', { name: 'Agent alerts', exact: true }).count(), 1);
+  const inbox = bar.getByRole('button', { name: 'Pin Inbox', exact: true });
+  const alerts = bar.getByRole('button', { name: 'Agent alerts', exact: true });
+  assert.equal(await inbox.count(), 1);
+  assert.equal(await alerts.count(), 1);
   assert.equal(await bar.getByRole('tablist').count(), 0);
   assert.equal(await list.getByRole('button', { name: 'New general tab', exact: true }).count(), 0);
   assert.equal(await bar.locator('..').getAttribute('data-slot'), 'tabs');
@@ -135,6 +137,10 @@ test('screen tabs occupy a separate row below the draggable title bar in both th
       const active = await dashboard.boundingBox();
       const add = await create.boundingBox();
       assert.equal(header.height, 40);
+      const inboxButton = await inbox.boundingBox();
+      const alertButton = await alerts.boundingBox();
+      assert.equal(alertButton.x, inboxButton.x + inboxButton.width, 'The notification bell sits beside Inbox on the left');
+      assert.equal(alertButton.y + alertButton.height / 2, header.y + header.height / 2, 'The bell is centered in the title bar');
       assert.equal(tabs.y, header.y + header.height);
       assert.equal(tabs.y + tabs.height, (await panel.boundingBox()).y);
       assert.equal(active.x, tabs.x + 8, 'Dashboard starts the row at its left inset');
@@ -172,6 +178,9 @@ test('screen tabs occupy a separate row below the draggable title bar in both th
         clip: { x: tabs.x, y: header.y, width: tabs.width, height: tabs.y + tabs.height - header.y + 16 }, animations: 'disabled', scale: 'css' });
     }
   }
+  await alerts.click();
+  const alertsMenu = page.getByRole('dialog', { name: 'Agent alerts', exact: true });
+  assert.equal(await alertsMenu.getAttribute('data-align'), 'start');
 });
 
 test('screen tabs keep manual activation, close focus, context menu, overflow and drag reorder', { timeout: 30_000 }, async t => {

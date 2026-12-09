@@ -8,7 +8,7 @@ const { test } = require('node:test');
 const { chromium } = require('playwright');
 
 // Exercise the real renderer and modal focus handling in Chromium, without Electron or a live canvas.
-test('canvas node label chips support keyboard selection, creation and removal without submitting', async (t) => {
+test('canvas node editing keeps description, labels and validated JSON separate', async (t) => {
   const { createServer } = await import('vite');
   const { default: react } = await import('@vitejs/plugin-react');
   const { default: tailwindcss } = await import('@tailwindcss/vite');
@@ -19,6 +19,7 @@ test('canvas node label chips support keyboard selection, creation and removal w
     resolve: { alias: { '@': path.join(root, 'client') } },
     optimizeDeps: { noDiscovery: true, include: [
       'react', 'react/jsx-runtime', 'react-dom/client', '@base-ui/react/combobox', 'lucide-react', 'radix-ui', 'class-variance-authority', 'cn',
+      'react-markdown', 'remark-gfm',
     ] },
     plugins: [react(), tailwindcss()],
   });
@@ -33,13 +34,12 @@ test('canvas node label chips support keyboard selection, creation and removal w
         import React, { useState } from 'react';
         import { createRoot } from 'react-dom/client';
         import { CanvasItemEditor } from '/client/workspace/canvas-item-editor.tsx';
-        const node = { id: 'api', labels: [' Legacy '], props: { name: 'API' } };
+        import { canvasNodeEdit } from '/shared/canvas.mts';
+        const node = { id: 'api', labels: [' Legacy '], props: { name: 'API', description: 'Existing description', retries: 2 } };
         const target = { snapshot: { revision: 'r1', diagram: { version: 1, nodes: [node,
           { id: 'db', labels: ['Database', 'Service'], props: { name: 'DB' } },
           { id: 'mesh', labels: ['SERVICE', 'Service mesh'], props: { name: 'Mesh' } },
-        ], edges: [], layout: {} } }, item: {
-          kind: 'node', id: node.id, name: node.props.name, labels: node.labels, extraPropsJson: '{}',
-        } };
+        ], edges: [], layout: {} } }, item: canvasNodeEdit(node) };
         function Fixture() {
           const [open, setOpen] = useState(true);
           const [saved, setSaved] = useState(null);
@@ -57,12 +57,17 @@ test('canvas node label chips support keyboard selection, creation and removal w
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
-  page.on('pageerror', error => t.diagnostic(error.stack));
+  const pageErrors = [];
+  page.on('pageerror', error => { pageErrors.push(error.message); t.diagnostic(error.stack || error.message); });
   page.on('console', message => { if (message.type() === 'error') t.diagnostic(message.text()); });
   await page.goto(`http://127.0.0.1:${http.address().port}/`);
   const dialog = page.getByRole('dialog');
   const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+  const description = dialog.getByRole('textbox', { name: 'Description (optional)' });
+  const write = dialog.getByRole('tab', { name: 'Write', exact: true });
+  const markdown = '## Routing\n\nHandles **requests** for `api`.';
   const labels = dialog.getByRole('combobox', { name: 'Labels' });
+  const json = dialog.getByRole('textbox', { name: 'Additional properties (JSON)' });
   const options = dialog.getByRole('option');
   const saved = page.getByTestId('saved');
   const isFocused = locator => locator.evaluate(el => el === document.activeElement);
@@ -70,7 +75,22 @@ test('canvas node label chips support keyboard selection, creation and removal w
   await name.waitFor();
   assert.equal(await isFocused(name), true);
   await name.press('Tab');
+  assert.equal(await isFocused(write), true);
+  await write.press('Tab');
+  assert.equal(await isFocused(description), true);
+  assert.equal(await description.inputValue(), 'Existing description');
+  await description.fill(markdown);
+  await dialog.getByRole('tab', { name: 'Preview', exact: true }).click();
+  const preview = dialog.getByRole('tabpanel', { name: 'Preview' });
+  await preview.getByRole('heading', { name: 'Routing', level: 2 }).waitFor();
+  assert.equal(await preview.locator('strong').textContent(), 'requests');
+  assert.equal(await preview.locator('code').textContent(), 'api');
+  assert.equal(await saved.textContent(), 'null');
+  await write.click();
+  assert.equal(await description.inputValue(), markdown);
+  await description.press('Tab');
   assert.equal(await isFocused(labels), true);
+  await json.waitFor({ state: 'attached' });
   await labels.press('ArrowDown');
   await dialog.getByRole('option', { name: 'Database', exact: true }).waitFor();
   assert.deepEqual(await options.allTextContents(), ['Database', 'Service', 'Service mesh']);
@@ -120,18 +140,43 @@ test('canvas node label chips support keyboard selection, creation and removal w
   await dialog.getByRole('listbox').waitFor();
   await labels.press('Tab');
   await dialog.getByRole('listbox').waitFor({ state: 'hidden' });
-  assert.equal(await isFocused(dialog.getByRole('textbox', { name: 'Additional properties (JSON)' })), true);
+  assert.equal(await isFocused(json), true);
+  await json.press('Tab');
+  const format = dialog.getByRole('button', { name: 'Format JSON' });
+  assert.equal(await isFocused(format), true);
   await labels.fill('  Queue Label  ');
   await dialog.getByRole('option', { name: 'Add “Queue Label”' }).waitFor();
   await labels.press('Enter');
-  await dialog.getByRole('button', { name: 'Apply' }).click();
+  const apply = dialog.getByRole('button', { name: 'Apply' });
+  const replaceJson = async raw => {
+    await json.focus();
+    await json.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.insertText(raw);
+  };
+  await replaceJson('{"retries":');
+  await dialog.locator('.squiggly-error').first().waitFor();
+  await apply.click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await saved.textContent(), 'null');
+  await replaceJson('{"description":"duplicate"}');
+  await apply.click();
+  assert.equal(await dialog.getByRole('alert').textContent(), 'Edit description in its separate field.');
+  assert.equal(await saved.textContent(), 'null');
+  await replaceJson('{"retries":4,"enabled":true}');
+  await format.click();
+  await dialog.locator('.view-line').filter({ hasText: '"enabled": true' }).waitFor();
+  await apply.click();
   await dialog.waitFor({ state: 'hidden' });
-  const expected = [' Legacy ', 'Service', 'Queue Label'];
-  assert.deepEqual(JSON.parse(await saved.textContent()).labels, expected);
+  const item = JSON.parse(await saved.textContent());
+  assert.deepEqual(item.labels, [' Legacy ', 'Service', 'Queue Label']);
+  assert.equal(item.description, markdown);
+  assert.deepEqual(JSON.parse(item.extraPropsJson), { retries: 4, enabled: true });
 
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await dialog.getByRole('button', { name: 'Remove Legacy' }).click();
   await dialog.getByRole('button', { name: 'Apply' }).click();
   await dialog.waitFor({ state: 'hidden' });
   assert.deepEqual(JSON.parse(await saved.textContent()).labels, []);
+  assert.deepEqual(pageErrors, []);
 });

@@ -3,10 +3,11 @@
   "app": {
     "piScrollSensitivity": 6,
     "markdownTextWidthCh": 80,
-    "agentDelegationPresets": []
-  },
-  "mcp": {
-    "ignoredApps": []
+    "agentDelegationPresets": [],
+    "mcpApps": {
+      "ignoredApps": [],
+      "deferredApps": []
+    }
   },
   "tagSettings": [
     {

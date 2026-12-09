@@ -2,14 +2,15 @@ import { Background, ConnectionMode, Controls, Handle, MarkerType, NodeResizeCon
 import '@xyflow/react/dist/style.css';
 import './canvas.css';
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { defaultCanvasNodeLabel, defaultCanvasRelation, arrangeCanvas, canvasFileNameError, canvasPositionPatch, canvasSuffix, card, formatExtraProps, inferLayoutDirection, isCanvasFileName, maxCoordinate, minCardSize, maxCardSize, type CanvasFileName, type CanvasPosition, type CanvasSnapshot, type LayoutDirection } from '../../shared/canvas.mts';
+import { defaultCanvasNodeLabel, defaultCanvasRelation, arrangeCanvas, canvasFileNameError, canvasNodeEdit, canvasPositionPatch, canvasSuffix, card, formatExtraProps, inferLayoutDirection, isCanvasFileName, maxCoordinate, minCardSize, maxCardSize, type CanvasFileName, type CanvasPosition, type CanvasSnapshot, type LayoutDirection } from '../../shared/canvas.mts';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/shadcn/dialog';
-import { Lightbulb, ListPlus, Plus, Search, Undo2 } from 'lucide-react';
+import { Lightbulb, ListPlus, MessageSquare, Plus, Search, Undo2 } from 'lucide-react';
 import { Button } from '../ui/shadcn/button';
 import { NativeSelect, NativeSelectOption } from '../ui/shadcn/native-select';
 import { Input } from '../ui/shadcn/input';
 import { Textarea } from '../ui/shadcn/textarea';
 import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger } from '../ui/shadcn/popover';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/shadcn/tooltip';
 import { traceCanvas } from './canvas-trace.mts';
 import { CanvasTraceBar, type TraceRequest } from './canvas-trace-bar';
 import { BatchEditor } from './canvas-batch-editor';
@@ -20,6 +21,7 @@ import { selectionQuote, questionContext } from './canvas-question.mts';
 import { CanvasWorkshop } from './canvas-workshop';
 import { CanvasFind } from './canvas-find';
 import { CanvasInlineName } from './canvas-inline-name';
+import { CanvasDescriptionTooltipBody } from './canvas-description';
 import { CanvasItemEditor, type CanvasEditTarget } from './canvas-item-editor';
 import { displayError } from './display-error';
 import { useCanvasCaptionLayout } from './canvas-caption-layout';
@@ -39,6 +41,22 @@ function FlowCard({ id, data }: { id: string; data: CanvasNode['data'] }) {
       onResizeStart={() => resize?.start(id)} shouldResize={() => !!resize?.active(id)} onResizeEnd={(_, size) => resize?.end(id, size)} />)}
   </>;
 }
+function CardDescription({ value }: { value: unknown }) {
+  const description = typeof value === 'string' ? value.trim() : '';
+  if (!description) return null;
+  return <Tooltip>
+    <TooltipTrigger asChild>
+      <Button type="button" size="icon-xs" variant="compact-ghost" aria-label="Show description" className="nodrag nopan size-4 rounded-sm"
+        onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+        <MessageSquare aria-hidden="true" />
+      </Button>
+    </TooltipTrigger>
+    <TooltipContent sideOffset={6} collisionPadding={8} className="max-w-[min(22rem,var(--radix-tooltip-content-available-width))]">
+      <CanvasDescriptionTooltipBody text={description} />
+    </TooltipContent>
+  </Tooltip>;
+}
+
 export const nodeTypes = { card: FlowCard };
 const nodeExtent: CoordinateExtent = [[-maxCoordinate, -maxCoordinate], [maxCoordinate + card.width, maxCoordinate + card.height]];
 const fitViewOptions = { padding: 0.15, maxZoom: 1 };
@@ -104,7 +122,7 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
     finally { setCreating(false); }
   }
 
-  return <section aria-label="Canvas" className="flex min-h-0 min-w-0 flex-1 flex-col">
+  return <TooltipProvider delayDuration={250}><section aria-label="Canvas" className="flex min-h-0 min-w-0 flex-1 flex-col">
     {(!selectedFile || showCreate || listError || (files && !files.includes(selectedFile))) && <header className="flex flex-wrap items-center gap-2 border-b border-border p-2">
       <select aria-label="Canvas document" value={selectedFile ?? ''} disabled={creating} className="min-w-0 max-w-full rounded border border-border bg-background px-1 text-xs"
         onChange={event => { if (isCanvasFileName(event.target.value)) onSelect(event.target.value); }}>
@@ -143,7 +161,7 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
     {listError && <p role="alert" className="border-b border-border px-2 py-1 text-xs text-destructive">Could not list canvases: {listError}</p>}
     {selectedFile ? <CanvasEditor key={JSON.stringify([root, taskId, selectedFile])} root={root} taskId={taskId} file={selectedFile} visible={visible} />
       : files && <p className="p-3 text-sm text-muted-foreground">{files.length ? 'Choose a canvas or create a new one.' : 'No canvases in this task yet.'}</p>}
-  </section>;
+  </section></TooltipProvider>;
 }
 
 export function flowNodes(canvas: CanvasSnapshot | null): CanvasNode[] {
@@ -152,8 +170,11 @@ export function flowNodes(canvas: CanvasSnapshot | null): CanvasNode[] {
     position: canvas.diagram.layout[id],
     ...size, type: 'card', sourcePosition: Position.Right, targetPosition: Position.Left,
     ariaLabel: `${props.name}, ${labels.join(', ')}`,
-    data: { label: <><div className="flex max-h-full min-w-0 flex-col overflow-hidden text-left" title={props.name}>
-      <div className="min-h-0 overflow-hidden text-sm leading-4 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{props.name}</div>
+    data: { label: <><div className="flex max-h-full min-w-0 flex-col overflow-hidden text-left">
+      <div className="flex min-h-0 items-start gap-1 overflow-hidden">
+        <span className="min-w-0 text-sm leading-4 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]" title={props.name}>{props.name}</span>
+        <CardDescription value={props.description} />
+      </div>
       {labels.some(label => label !== defaultCanvasNodeLabel) && <div className="shrink-0 truncate text-xs text-muted-foreground">{labels.filter(label => label !== defaultCanvasNodeLabel).join(' · ')}</div>}
     </div>{isNote(props.workshop) && !!props.workshop.ink?.length && <div className="ml-auto w-2/5 shrink-0" title={props.workshop.body}><SketchThumbnail ink={props.workshop.ink}/></div>}</> },
     style: {
@@ -328,10 +349,10 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
     if (!canvas || traced || unavailable || saving || unsaved) return;
     if (kind === 'node') {
       const node = canvas.diagram.nodes.find(n => n.id === id);
-      if (node) setEditing({ snapshot: canvas, item: { kind, id, name: node.props.name, labels: node.labels, extraPropsJson: formatExtraProps(node.props, 'name') } });
+      if (node) setEditing({ snapshot: canvas, item: canvasNodeEdit(node) });
     } else {
       const edge = canvas.diagram.edges.find(e => e.id === id);
-      if (edge) setEditing({ snapshot: canvas, item: { kind, id, from: edge.from, to: edge.to, label: edge.label, description: edge.props.description ?? '', extraPropsJson: formatExtraProps(edge.props, 'description') } });
+      if (edge) setEditing({ snapshot: canvas, item: { kind, id, from: edge.from, to: edge.to, label: edge.label, description: edge.props.description ?? '', extraPropsJson: formatExtraProps(edge.props, 'edge') } });
     }
   }
 
@@ -625,7 +646,7 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
             {draft && <CanvasInlineName initial={draftNode?.props.name ?? ''} position={draft.position} size={draftNode?.size}
               source={sourceNode && sourcePosition ? { x: sourcePosition.x + (sourceNode.size ?? card).width / 2, y: sourcePosition.y + (sourceNode.size ?? card).height / 2 } : undefined}
               close={() => setDraft(undefined)} save={async name => {
-                const change = draftNode ? { kind: 'node' as const, id: draftNode.id, name, labels: draftNode.labels, extraPropsJson: formatExtraProps(draftNode.props, 'name') }
+                const change = draftNode ? { ...canvasNodeEdit(draftNode), name }
                   : draft.from ? { kind: 'create-connected-node' as const, from: draft.from, name, position: draft.position }
                   : { kind: 'create-node' as const, name, position: draft.position };
                 await window.workspace.editCanvasItem(root, taskId, file, draft.snapshot.revision, change);

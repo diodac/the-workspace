@@ -1,14 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import * as monaco from 'monaco-editor/editor/editor.api';
-import 'monaco-editor/basic-languages/monaco.contribution';
-import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
+import { monaco, watchMonacoTheme } from './monaco-runtime';
 import type { TextFile } from '../../shared/desktop-api';
 import type { OnReviewTarget, ReviewTarget } from '../ui/review';
 import { fileFindLimit, type FileFindRequest } from './file-find';
-
-(globalThis as typeof globalThis & { MonacoEnvironment: { getWorker(): Worker } }).MonacoEnvironment = {
-  getWorker: () => new EditorWorker(),
-};
 
 export default function CodePreview({ path, text, onReviewTarget, markedTargets, find }: TextFile & {
   onReviewTarget?: OnReviewTarget; markedTargets?: readonly ReviewTarget[]; find?: FileFindRequest;
@@ -21,13 +15,9 @@ export default function CodePreview({ path, text, onReviewTarget, markedTargets,
     const language = monaco.languages.getLanguages().find((entry) =>
       (extension && entry.extensions?.includes(extension)) || (name && entry.filenames?.includes(name)))?.id;
     const model = monaco.editor.createModel(text, language ?? 'plaintext');
-    const scheme = matchMedia('(prefers-color-scheme: dark)');
-    const theme = () => {
-      const choice = document.documentElement.dataset.theme;
-      return choice === 'dark' || (choice !== 'light' && scheme.matches) ? 'vs-dark' : 'vs';
-    };
+    const stopWatchingTheme = watchMonacoTheme();
     const editor = monaco.editor.create(host.current!, {
-      model, theme: theme(), readOnly: true, domReadOnly: true, automaticLayout: true, ariaLabel: 'Code preview',
+      model, readOnly: true, domReadOnly: true, automaticLayout: true, ariaLabel: 'Code preview',
       minimap: { enabled: false }, links: false, contextmenu: false, scrollBeyondLastLine: false,
       fontSize: 13, editContext: false,
     });
@@ -44,13 +34,9 @@ export default function CodePreview({ path, text, onReviewTarget, markedTargets,
         return { left: rect.left + position.left, top, bottom: top + position.height };
       });
     });
-    const update = () => monaco.editor.setTheme(theme());
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    scheme.addEventListener('change', update);
     return () => {
       mounted.current = null;
-      selection?.dispose(); observer.disconnect(); scheme.removeEventListener('change', update); editor.dispose(); model.dispose();
+      selection?.dispose(); stopWatchingTheme(); editor.dispose(); model.dispose();
     };
   }, [path, text, onReviewTarget]);
   useEffect(() => {

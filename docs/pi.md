@@ -229,18 +229,23 @@ Subagents also open views on their lead's task screen, even when their terminal 
 
 The toolbar shows whether the app is loading, waiting for a tool result, or has received a result. Receiving a result does not mean the app has rendered it. If the app is slow to initialize, Workspace shows a notice and keeps it open so it can recover. Once the tool finishes, **Back to Pi** focuses the source terminal (reattaching a detached subagent if needed) without closing the app.
 
-To skip selected views without disabling their tools, add an `mcp.ignoredApps` list to the workspace's `.the-workspace/settings.json`. Entries are exact, case-sensitive `server/tool` names using the original MCP tool name, not Pi's prefixed name:
+To control which views the desktop shows, add these settings under `app.mcpApps` in the workspace's `.the-workspace/settings.json`:
 
 ```json
 {
   "version": 1,
-  "mcp": {
-    "ignoredApps": ["datadog/get_datadog_metric"]
+  "app": {
+    "mcpApps": {
+      "ignoredApps": ["datadog/get_datadog_metric"],
+      "deferredApps": ["datadog/execute_code"]
+    }
   }
 }
 ```
 
-Merge this section into your existing settings. A compatible adapter skips listed views before loading them and still runs the tool. Edits affect new calls, not views already open. An omitted or empty list skips nothing.
+Merge this section into your existing settings. Use exact, case-sensitive `server/tool` names with the original MCP tool name. `ignoredApps` closes the unused view without showing it. `deferredApps` shows the view only after a successful result that does not request closure. If a tool is on both lists, `ignoredApps` wins. Neither setting disables the tool. Use them only for tools that can finish without input from their view.
+
+These are desktop display settings, not Pi extension or adapter settings. The adapter can still create an App session before Workspace decides whether to show it. Changes affect newly discovered views, not views already open.
 
 MCP Apps run in the adapter's sandbox; a view that requests tool access asks for consent inside the module. Sign-in and OAuth are unchanged.
 

@@ -92,7 +92,7 @@ export function usePiAlerts(root: string | undefined, navigate: (id: string) => 
         <Bell size={16} className="app-alert-bell-icon" aria-hidden="true" fill={highest ? 'currentColor' : 'none'} />
       </TitlebarShortcut>
     </PopoverTrigger>
-    <PopoverContent unstyled aria-label="Agent alerts" align="end" sideOffset={5} collisionPadding={8} className="status-popover w-[500px]"
+    <PopoverContent unstyled aria-label="Agent alerts" align="start" sideOffset={5} collisionPadding={8} className="status-popover w-[500px]"
       onCloseAutoFocus={event => { if (navigating.current) event.preventDefault(); }}>
       <section aria-label="Agent alerts" className="space-y-2">
         <header className="flex items-center justify-between gap-2"><h2 className="text-sm font-semibold">Agent alerts</h2>

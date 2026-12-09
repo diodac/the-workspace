@@ -252,8 +252,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   return <WorkspaceLinkNavigation value={root ? openWorkspaceLink : null}>
     <InboxContext value={{ root, ...inboxState, taskTitles: tasks, taskId: activeTask && tasks.has(activeTask.id) ? activeTask.id : undefined, open: openCase, openConversation: openWorkspaceLink }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
       <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab}
-        leadingToolbar={inboxSidebar.shortcut} sidebar={inboxSidebar.panel}
-        toolbar={<div className="ml-auto flex shrink-0 items-center gap-1">{alerts.bell}</div>} afterHeader={alerts.content}
+        toolbar={<>{inboxSidebar.shortcut}{alerts.bell}</>} sidebar={inboxSidebar.panel} afterHeader={alerts.content}
         tabs={screens.map(({ tab, key }) => {
           if (tab.kind === 'dashboard') return { key, title: 'The Workspace', tooltip: 'Dashboard', pinned: true,
             icon: <LayoutDashboard aria-hidden="true" className="size-4" /> };

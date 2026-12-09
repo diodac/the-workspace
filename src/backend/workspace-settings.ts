@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { tagSettingsFromWorkspace } from '../shared/tag-colors';
 import { defaultMarkdownTextWidthCh, defaultPiScrollSensitivity, defaultWorkspaceSettings, type WorkspaceSettings } from '../shared/workspace-settings';
 import { parseAgentDelegationPresets } from './terminal/agent-delegation-presets';
-import { parseIgnoredMcpApps } from './terminal/pi-mcp-settings';
 
 export const workspaceSettingsPath = (root: string) => join(root, '.the-workspace', 'settings.json');
 
@@ -19,6 +18,14 @@ function readNumber(app: Record<string, unknown>, key: string, fallback: number,
   if (value === undefined) return fallback;
   if (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max) return value;
   errors.push(`app.${key} must be a number between ${min} and ${max}.`);
+}
+
+function readMcpAppList(mcp: Record<string, unknown>, key: 'ignoredApps' | 'deferredApps', errors: string[]): readonly string[] {
+  const entries = mcp[key];
+  if (entries === undefined) return [];
+  if (Array.isArray(entries) && entries.every(entry => typeof entry === 'string' && /^[^/\s]+\/[^/\s]+$/.test(entry))) return entries;
+  errors.push(`app.mcpApps.${key} must be a list of exact server/tool names.`);
+  return [];
 }
 
 export async function readWorkspaceSettings(root: string): Promise<WorkspaceSettings> {
@@ -40,12 +47,18 @@ export async function readWorkspaceSettings(root: string): Promise<WorkspaceSett
     }
   }
 
-  const errors: string[] = [];
-  try { parseIgnoredMcpApps(settings.mcp); }
-  catch (error) { errors.push(error instanceof Error ? error.message : String(error)); }
   const app: unknown = settings.app === undefined ? {} : settings.app;
   if (app === null || typeof app !== 'object' || Array.isArray(app)) {
-    return { ...result, appErrors: [...errors, 'The app settings must be an object.'] };
+    return { ...result, appErrors: ['The app settings must be an object.'] };
+  }
+  const errors: string[] = [];
+  const mcp = (app as Record<string, unknown>).mcpApps;
+  if (mcp !== undefined) {
+    if (mcp === null || typeof mcp !== 'object' || Array.isArray(mcp)) errors.push('app.mcpApps must be an object.');
+    else result.mcpApps = {
+      ignoredApps: readMcpAppList(mcp as Record<string, unknown>, 'ignoredApps', errors),
+      deferredApps: readMcpAppList(mcp as Record<string, unknown>, 'deferredApps', errors),
+    };
   }
   result.piScrollSensitivity = readNumber(app as Record<string, unknown>, 'piScrollSensitivity', defaultPiScrollSensitivity, 0.25, 20, errors);
   result.markdownTextWidthCh = readNumber(app as Record<string, unknown>, 'markdownTextWidthCh', defaultMarkdownTextWidthCh, 20, 300, errors);

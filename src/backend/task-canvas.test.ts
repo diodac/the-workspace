@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createCanvasSync, initialCanvasState, type CanvasSyncState } from '../client/workspace/canvas-sync.mts';
-import { addLinked, canonical, card, emptyCanvas, formatExtraProps, move, type CanvasPositions } from '../shared/canvas.mts';
+import { addLinked, canonical, canvasNodeEdit, card, emptyCanvas, move, type CanvasPositions } from '../shared/canvas.mts';
 import { load, save } from './canvas-file.mts';
 import { createTaskCanvas } from './task-canvas';
 import type { WorkspaceReader } from './workspace-cli';
@@ -39,7 +39,7 @@ test('editing graph items preserves the layout and rejects stale or invalid edit
   const base = await create();
   const node = base.diagram.nodes.find(n => n.id === apiId)!;
   const edit = (revision: string, change: unknown) => api.edit(root, 'child', first, revision, change, active);
-  const renamed = await edit(base.revision, { kind: 'node', id: node.id, name: 'Gateway', labels: ['Service', 'Gateway'], extraPropsJson: formatExtraProps(node.props, 'name') });
+  const renamed = await edit(base.revision, { ...canvasNodeEdit(node), name: 'Gateway', labels: ['Service', 'Gateway'] });
   assert.deepEqual(renamed.diagram.nodes.find(n => n.id === node.id)?.props, { ...node.props, name: 'Gateway' });
   const change = { kind: 'edge', id: 'web-to-api', from: apiId, to: webId, label: 'NOTIFIES', description: 'Sends events', extraPropsJson: '{"retries":3,"config":{"enabled":true,"tags":["test"]}}' };
   await assert.rejects(edit(base.revision, change), /changed while editing/);
@@ -53,6 +53,35 @@ test('editing graph items preserves the layout and rejects stale or invalid edit
   const cleared = await edit(updated.revision, { ...change, extraPropsJson: '{}' });
   assert.deepEqual(cleared.diagram.edges.find(e => e.id === change.id)?.props, { description: 'Sends events' });
   assert.deepEqual(updated.diagram.layout, base.diagram.layout);
+});
+
+test('node descriptions round-trip separately from JSON properties without losing older values', async t => {
+  const { root, file, api, read, create } = await fixture(t);
+  const { diagram } = await create();
+  const props = { name: 'API', description: 'First line\nSecond line', settings: { name: 'Nested', description: 'Nested' } };
+  const legacyDescription = { format: 'old', text: 'Keep this' };
+  await writeFile(file, canonical({ ...diagram, nodes: diagram.nodes.map(node => node.id === apiId ? { ...node, props }
+    : node.id === webId ? { ...node, props: { ...node.props, description: legacyDescription } } : node) }));
+  const base = (await read())!;
+  const original = base.diagram.nodes.find(node => node.id === apiId)!;
+  const draft = canvasNodeEdit(original);
+  assert.equal(draft.description, props.description);
+  assert.deepEqual(JSON.parse(draft.extraPropsJson), { settings: props.settings });
+  const edit = (revision: string, change: unknown) => api.edit(root, 'child', first, revision, change, active);
+  for (const key of ['name', 'description']) {
+    await assert.rejects(edit(base.revision, { ...draft, extraPropsJson: JSON.stringify({ [key]: 'duplicate' }) }),
+      new RegExp(`Edit ${key} in its separate field`));
+  }
+  await assert.rejects(edit(base.revision, { ...draft, description: 1 }), /Description must be text/);
+  const renamed = await edit(base.revision, { ...draft, name: 'Gateway' });
+  assert.deepEqual(renamed.diagram.nodes.find(node => node.id === apiId)?.props, { ...props, name: 'Gateway' });
+  const cleared = await edit(renamed.revision, { ...draft, name: 'Gateway', description: '' });
+  assert.deepEqual(cleared.diagram.nodes.find(node => node.id === apiId)?.props, { name: 'Gateway', settings: props.settings });
+  const oldDraft = canvasNodeEdit(cleared.diagram.nodes.find(node => node.id === webId)!);
+  const kept = await edit(cleared.revision, { ...oldDraft, name: 'Web renamed' });
+  assert.deepEqual(kept.diagram.nodes.find(node => node.id === webId)?.props.description, legacyDescription);
+  const replaced = await edit(kept.revision, { ...oldDraft, name: 'Web renamed', description: 'New text' });
+  assert.equal(replaced.diagram.nodes.find(node => node.id === webId)?.props.description, 'New text');
 });
 
 test('connecting cards creates one directed edge, preserving layout and guarding revisions', async t => {

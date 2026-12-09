@@ -1042,8 +1042,10 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     watchBrowserTerminalEnd(endpoint: BrowserPiEndpoint, ended: (reason?: BrowserLaunchEnd) => void) {
       return taskAuthority.watch(endpoint, ended) ?? watchBrowserLaunchEnd(endpoint, ended);
     },
-    piChannelForAttachment(id: string): string {
-      const { piChannel } = view(id);
+    piChannelForAttachment(id: string, root?: string): string {
+      const attached = view(id);
+      if (root !== undefined && attached.root !== root) throw new Error('Invalid workspace selection.');
+      const { piChannel } = attached;
       if (!piChannel) throw new Error('The Pi preview extension is unavailable in this terminal.');
       return piChannel;
     },

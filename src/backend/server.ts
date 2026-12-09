@@ -6,6 +6,7 @@ import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status'
 import { createRepositorySync } from './repository-sync';
 import { createJiraSync } from './jira-sync';
 import { readWorkspaceSettings, watchWorkspaceSettings } from './workspace-settings';
+import { createMcpAppPresentation } from './mcp-app-presentation';
 import { MessageBus } from './message-bus';
 import { createGitChanges } from './git-changes';
 import type { ChangedRepo, PatchRequest } from '../shared/git-changes';
@@ -34,6 +35,7 @@ export { checkHerdrInstallation } from './terminal/herdr-installation';
 export { formatPiSessionReference } from './terminal/pi-launch';
 
 type AttachRequest = { root: string; context: TerminalContext; target: TerminalTarget; size: TerminalSize; colors: TerminalColors };
+const readMcpDisplaySettings = (root: string) => readWorkspaceSettings(root).then(settings => settings.mcpApps, () => undefined);
 
 type Commands = {
   'inbox.get': { request: string; response: InboxSnapshot };
@@ -91,7 +93,9 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   const inboxStorage = inboxFile(options.profile);
   const inboxDirectory = options.profile && hasPiFeature(options.piExtensions, 'preview')
     ? (root: string) => inboxConversationDirectory(options.profile!, root) : undefined;
-  let active: { root: string; inbox: ReturnType<typeof createInbox>; inboxPi: ReturnType<typeof createPiInboxSource>; inboxConversations?: ReturnType<typeof createInboxConversations>; navigationSources: Map<string, AlertSource>; alerts: ReturnType<typeof createPiAlerts>; stopSettings?: () => void; stopTasks?: () => void; jira?: ReturnType<typeof createJiraSync> } | undefined;
+  let active: { root: string; inbox: ReturnType<typeof createInbox>; inboxPi: ReturnType<typeof createPiInboxSource>; inboxConversations?: ReturnType<typeof createInboxConversations>; navigationSources: Map<string, AlertSource>; alerts: ReturnType<typeof createPiAlerts>;
+    mcpPresentation: ReturnType<typeof createMcpAppPresentation>; mcpSettings: ReturnType<typeof readMcpDisplaySettings>;
+    stopSettings?: () => void; stopTasks?: () => void; jira?: ReturnType<typeof createJiraSync> } | undefined;
   const tagWrites = new Map<string, Promise<unknown>>();
 
   async function withTagWrite<T>(root: string, id: string, write: () => Promise<T>): Promise<T> {
@@ -209,14 +213,30 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   });
   bus.register('terminal.end', (id) => terminal.end(id));
   bus.register('pi.preview-response', ({ attachment, ref }) => readPiResponse(terminal.piChannelForAttachment(attachment), ref));
-  bus.register('pi.view-state', (attachment) => readPiViewState(terminal.piChannelForAttachment(attachment)));
+  async function presentedPiView(channel: string, scope: typeof active) {
+    const view = await readPiViewState(channel);
+    if (!scope) return view;
+    const settings = await scope.mcpSettings;
+    if (active !== scope) throw new Error('The active workspace changed.');
+    const apps = await scope.mcpPresentation.visible(view.apps, settings, id => closePiMcpApp(channel, id));
+    if (active !== scope) throw new Error('The active workspace changed.');
+    return { ...view, apps };
+  }
+  bus.register('pi.view-state', (attachment) => {
+    const scope = active;
+    return presentedPiView(terminal.piChannelForAttachment(attachment, scope?.root), scope);
+  });
   bus.register('pi.export-history', ({ attachment, sessionId, directory }) => exportPiHistory(terminal.piChannelForAttachment(attachment), sessionId, directory));
   bus.register('pi.read-history', ({ attachment, sessionId }) => readPiHistory(terminal.piChannelForAttachment(attachment), sessionId));
   bus.register('pi.append-history-draft', ({ attachment, sessionId, text }) => appendPiHistoryDraft(terminal.piChannelForAttachment(attachment), sessionId, text));
   bus.register('pi.close-mcp-app', ({ attachment, id }) => closePiMcpApp(terminal.piChannelForAttachment(attachment), id));
-  bus.register('pi.subagent-mcp-apps', ({ root, taskId }) => Promise.all(terminal.subagentMcpChannels(root, taskId).map(async ({ subagentId, channel }) => ({
-    subagentId, apps: await readPiViewState(channel).then(({ apps }) => apps, () => null),
-  }))));
+  bus.register('pi.subagent-mcp-apps', ({ root, taskId }) => {
+    const scope = active;
+    if (scope?.root !== root) return [];
+    return Promise.all(terminal.subagentMcpChannels(root, taskId).map(async ({ subagentId, channel }) => ({
+      subagentId, apps: await presentedPiView(channel, scope).then(({ apps }) => apps, () => null),
+    })));
+  });
   bus.register('pi.close-subagent-mcp-app', async ({ root, taskId, subagentId, id }) => {
     const source = terminal.subagentMcpChannels(root, taskId).find((child) => child.subagentId === subagentId);
     if (source) await closePiMcpApp(source.channel, id);
@@ -329,6 +349,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     previous?.inboxConversations?.close();
     previous?.inbox.close();
     previous?.stopSettings?.();
+    previous?.mcpPresentation.close();
     previous?.stopTasks?.();
     previous?.jira?.close();
     terminal.stopObserving();
@@ -343,7 +364,8 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       const inbox = createInbox(root, inboxStorage, snapshot => {
         if (active?.inbox === inbox) void bus.publish('inbox.changed', snapshot).catch(console.error);
       });
-      const scope: NonNullable<typeof active> = { root, inbox, inboxPi: createPiInboxSource(), navigationSources: new Map(), alerts: createPiAlerts(root) };
+      const scope: NonNullable<typeof active> = { root, inbox, inboxPi: createPiInboxSource(), navigationSources: new Map(), alerts: createPiAlerts(root),
+        mcpPresentation: createMcpAppPresentation(), mcpSettings: readMcpDisplaySettings(root) };
       active = scope;
       if (inboxDirectory) scope.inboxConversations = createInboxConversations(inboxDirectory(root), facts => inbox.reconcile('pi-conversations', facts));
       let browserCatalogRefresh = false;
@@ -374,7 +396,9 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
         if (active === scope) void bus.publish('canvas.changed', { root, files }).catch((error: unknown) => console.error('Could not deliver canvas changes:', error));
       });
       scope.stopSettings = watchWorkspaceSettings(root, () => {
-        if (active === scope) void bus.publish('workspace.settings-changed', root).catch((error: unknown) => console.error('Could not deliver workspace settings change:', error));
+        if (active !== scope) return;
+        scope.mcpSettings = readMcpDisplaySettings(root);
+        void bus.publish('workspace.settings-changed', root).catch((error: unknown) => console.error('Could not deliver workspace settings change:', error));
       });
       sync = createRepositorySync(root, (status) => {
         if (active === scope) void bus.publish('repositories.changed', status).catch((error: unknown) => console.error('Could not deliver repository status:', error));

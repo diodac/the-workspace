@@ -5,7 +5,6 @@ import { createServer } from 'node:net';
 import { dirname } from 'node:path';
 import { requestWorkspaceHost } from './pi-host-request';
 import { inboxPromptTitle, writeInboxConversation, type InboxConversation } from './pi-inbox-state';
-import { shouldOpenMcpApp } from './pi-mcp-settings';
 
 type Message = { role: string; content?: string | { type: string; text?: string }[] };
 type Entry = { type: string; id: string; message?: Message; customType?: string; data?: { entryId?: string } };
@@ -31,7 +30,6 @@ type Turn = { messageEntryId: string; message: Message; entries: unknown[] };
 type AppView = { url: string; server: string; tool: string; close(): Promise<void> };
 type AppHostRequest = {
   open?: (view: AppView) => (() => void) | undefined;
-  shouldOpen?: (server: string, tool: string) => Promise<boolean>;
 };
 type Pi = {
   events?: {
@@ -65,7 +63,6 @@ export default function installResponsePreview(pi: Pi): void {
   if (!socketPath || !process.stdout.isTTY) return;
   const inbox = process.env.WORKSPACE_DELEGATION_ID ? undefined : process.env.WORKSPACE_INBOX_RESPONSES;
   const taskId = process.env.WORKSPACE_INBOX_TASK || undefined;
-  const settingsFile = process.env.WORKSPACE_SETTINGS_FILE || process.env.WORKSPACE_DELEGATION_SETTINGS;
   const tabId = process.env.WORKSPACE_INBOX_TAB || undefined;
   let latestTitle: string | undefined;
 
@@ -113,7 +110,6 @@ export default function installResponsePreview(pi: Pi): void {
 
   pi.events?.on('workspace:mcp-apps:host:v1', (request) => {
     if (!listening || !session || request.open) return;
-    request.shouldOpen = (server, tool) => shouldOpenMcpApp(settingsFile, server, tool);
     request.open = (view) => {
       if (!listening || !session || apps.size >= 12) return;
       const id = randomUUID();

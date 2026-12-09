@@ -1,4 +1,5 @@
 import workspaceTemplate from '../../tools/workspace-template/settings.json';
+import type { McpAppDisplaySettings } from './mcp-app';
 import { tagSettingsFromWorkspace, type TagColorRule } from './tag-colors';
 
 export const defaultPiScrollSensitivity = workspaceTemplate.app.piScrollSensitivity;
@@ -14,5 +15,6 @@ export type WorkspaceSettings = {
   tagError?: string;
   piScrollSensitivity?: number;
   markdownTextWidthCh?: number;
+  mcpApps?: McpAppDisplaySettings;
   appErrors?: string[];
 };

@@ -516,7 +516,7 @@ export default function workspaceDelegation(pi: Pi) {
     const id = randomUUID();
     const job: Job = { name, endpoint: childSocket(endpoint.socket, id), pending: { id, delivery: delivery ?? 'followUp' } };
     // Read the installed profile at spawn time so an existing lead can pick it up after /reload.
-    const integration = await preparePiIntegration(await readPiLaunchProfile(profileDirectory), { role: 'subagent', task: true, notifyEndpoint, settingsFile: process.env.WORKSPACE_SETTINGS_FILE || settingsFile });
+    const integration = await preparePiIntegration(await readPiLaunchProfile(profileDirectory), { role: 'subagent', task: true, notifyEndpoint });
     try {
       if (closed || current !== mailbox || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
       jobs.set(id, job);

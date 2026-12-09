@@ -196,21 +196,31 @@ export function canvasPositionPatch(saved: CanvasPositions, nodes: readonly { id
   return patch;
 }
 
-export type CanvasItemEdit = { kind: 'node'; id: string; name: string; labels: string[]; extraPropsJson: string }
+type CanvasNodeEdit = { kind: 'node'; id: string; name: string; description: string; labels: string[]; extraPropsJson: string };
+export type CanvasItemEdit = CanvasNodeEdit
   | { kind: 'edge' | 'create-edge'; id: string; from: string; to: string; label: string; description: string; extraPropsJson: string };
 
-export function formatExtraProps(props: Record<string, unknown>, reserved: 'name' | 'description') {
-  return JSON.stringify(Object.fromEntries(Object.entries(props).filter(([key]) => key !== reserved)), null, 2);
+const reservedProps = (kind: CanvasItemEdit['kind']) => kind === 'node' ? ['name', 'description'] : ['description'];
+
+export function formatExtraProps(props: Record<string, unknown>, kind: CanvasItemEdit['kind']) {
+  const reserved = reservedProps(kind);
+  return JSON.stringify(Object.fromEntries(Object.entries(props).filter(([key]) => !reserved.includes(key))), null, 2);
 }
 
-function parseExtraProps(raw: unknown, reserved: 'name' | 'description') {
+export function canvasNodeEdit(node: CanvasNode): CanvasNodeEdit {
+  const { name, description } = node.props;
+  return { kind: 'node', id: node.id, name, description: typeof description === 'string' ? description : '',
+    labels: node.labels, extraPropsJson: formatExtraProps(node.props, 'node') };
+}
+
+export function parseExtraProps(raw: unknown, kind: CanvasItemEdit['kind']) {
   check(typeof raw === 'string', 'Additional properties must be a JSON object.');
   const props: unknown = JSON.parse(raw, (_key, value: unknown) => {
     check(typeof value !== 'number' || Number.isFinite(value), 'Property numbers must be finite.');
     return value;
   });
   check(record(props), 'Additional properties must be a JSON object.');
-  check(!Object.hasOwn(props, reserved), `Edit ${reserved} in its separate field.`);
+  for (const key of reservedProps(kind)) check(!Object.hasOwn(props, key), `Edit ${key} in its separate field.`);
   return props;
 }
 
@@ -291,15 +301,20 @@ export function editCanvasItem(diagram: CanvasDiagram, change: unknown): CanvasD
     return target === 'node' ? { ...diagram, nodes: update(diagram.nodes) } : { ...diagram, edges: update(diagram.edges) };
   }
   if (change.kind === 'node') {
-    shape(change, ['kind', 'id', 'name', 'labels', 'extraPropsJson'], 'Node edit');
+    shape(change, ['kind', 'id', 'name', 'description', 'labels', 'extraPropsJson'], 'Node edit');
     const node = diagram.nodes.find(item => item.id === change.id);
     check(node, 'Node no longer exists');
-    const edited = { ...node, labels: change.labels, props: { ...parseExtraProps(change.extraPropsJson, 'name'), name: change.name } };
+    check(typeof change.description === 'string', 'Description must be text.');
+    const props: Record<string, unknown> = { ...parseExtraProps(change.extraPropsJson, 'node'), name: change.name };
+    if (change.description !== '') props.description = change.description;
+    // Older diagrams allowed any JSON value here. An unrelated edit must not erase it.
+    else if (Object.hasOwn(node.props, 'description') && typeof node.props.description !== 'string') props.description = node.props.description;
+    const edited = { ...node, labels: change.labels, props };
     validateNode(edited);
     return { ...diagram, nodes: diagram.nodes.map(item => item === node ? edited : item) };
   }
   shape(change, ['kind', 'id', 'from', 'to', 'label', 'description', 'extraPropsJson'], 'Edge edit');
-  const props = { ...parseExtraProps(change.extraPropsJson, 'description'), description: change.description };
+  const props = { ...parseExtraProps(change.extraPropsJson, 'edge'), description: change.description };
   if (change.kind === 'create-edge') return insertEdge(diagram, { id: change.id, from: change.from, to: change.to, label: change.label, props });
   check(change.kind === 'edge', 'Invalid edit kind');
   const edge = diagram.edges.find(item => item.id === change.id);

@@ -79,6 +79,17 @@
 
 .canvas-caption strong { font-weight: 600; }
 
+.canvas-description-markdown > * + * { margin-top: 0.375rem; }
+.canvas-description-markdown p { white-space: pre-line; }
+.canvas-description-markdown :is(h1, h2, h3, h4, h5, h6) { font-weight: 600; }
+.canvas-description-markdown :is(ul, ol) { padding-inline-start: 1.15rem; }
+.canvas-description-markdown ul { list-style-type: disc; }
+.canvas-description-markdown ol { list-style-type: decimal; }
+.canvas-description-markdown li.task-list-item { list-style-type: none; }
+.canvas-description-markdown pre { overflow-x: auto; }
+.canvas-description-markdown blockquote { border-inline-start: 2px solid currentColor; padding-inline-start: 0.5rem; }
+.canvas-description-markdown :is(th, td) { border: 1px solid color-mix(in srgb, currentColor 35%, transparent); padding: 0.125rem 0.375rem; }
+
 .canvas-flow .canvas-trace-muted { opacity: 0.25; }
 
 .canvas-caption.canvas-hovered {

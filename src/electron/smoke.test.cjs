@@ -2551,6 +2551,11 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
     await new Promise((resolve, reject) => workerSite.listen(0, '127.0.0.1', resolve).once('error', reject));
     const workerUrl = `http://127.0.0.1:${workerSite.address().port}`;
     await Promise.all([createFixture(root), mkdir(piHome), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
+    const settingsFile = path.join(root, '.the-workspace/settings.json');
+    const settings = JSON.parse(await readFile(settingsFile, 'utf8'));
+    await writeFile(settingsFile, JSON.stringify({ ...settings, app: { ...settings.app, mcpApps: {
+      ignoredApps: ['charts/ignored_chart'], deferredApps: ['charts/deferred_chart'],
+    } } }));
     await writeFile(path.join(piHome, 'settings.json'), JSON.stringify({ packages: [adapterSource], extensions: ['-builtin:mcp'], compaction: { keepRecentTokens: 0 } }));
     await writeFile(path.join(piHome, 'mcp-adapter.json'), JSON.stringify({ mcpServers: { charts: {
       command: process.execPath, args: [path.join(__dirname, 'fixtures', 'mcp-app-server.mjs')],
@@ -2565,7 +2570,9 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
           pi.events.emit('rpiv:ask-user:blocked', { toolCallId: 'worker-fixture-question', active: state === 'open' });
         } });
         async function chart(label) {
-          const request = { version: 1, server: 'charts', tool: label === 'Slow' ? 'slow_chart' : 'chart', args: { label } };
+          const tool = label === 'Slow' ? 'slow_chart' : label === 'Ignored data' ? 'ignored_chart'
+            : label.startsWith('Deferred ') ? 'deferred_chart' : 'chart';
+          const request = { version: 1, server: 'charts', tool, args: { label } };
           pi.events.emit('pi-mcp-adapter:runtime-tool-call:v1', request);
           return await request.result;
         }
@@ -2649,15 +2656,39 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
       await page.keyboard.press('Enter');
     }
     const module = right.getByRole('region', { name: 'MCP Apps', exact: true });
-    const settingsFile = path.join(root, '.the-workspace/settings.json');
-    const settings = await readFile(settingsFile, 'utf8');
-    await writeFile(settingsFile, JSON.stringify({ ...JSON.parse(settings), mcp: { ignoredApps: ['charts/chart'] } }));
-    await chart('Filtered');
     const rows = zones.first().locator('.xterm-rows');
-    await rows.getByText('["Result Filtered"]', { exact: false }).waitFor();
-    assert.equal(await module.count(), 0, 'An ignored chart returns its result without adding an MCP Apps module');
-    await writeFile(settingsFile, settings);
-    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark';
+      globalThis.sawMcpApp = false;
+      globalThis.mcpPolicyObserver = new MutationObserver(records => {
+        const selector = 'section[aria-label="MCP Apps"]';
+        for (const { addedNodes } of records) for (const node of addedNodes) {
+          if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) globalThis.sawMcpApp = true;
+        }
+      });
+      globalThis.mcpPolicyObserver.observe(document.body, { childList: true, subtree: true });
+    });
+    for (const label of ['Ignored data', 'Deferred data']) {
+      await chart(label);
+      await rows.getByText(`Result ${label}`, { exact: false }).waitFor();
+      assert.equal(await module.count(), 0);
+      assert.equal(await input.evaluate(el => document.activeElement === el), true);
+    }
+    assert.equal(await page.evaluate(() => {
+      globalThis.mcpPolicyObserver.disconnect();
+      return globalThis.sawMcpApp;
+    }), false, 'Desktop display rules never mount ignored or immediately dismissed views');
+    await chart('Deferred chart');
+    const deferredHost = module.frameLocator('iframe[title="charts · deferred_chart"]');
+    await deferredHost.frameLocator('#mcp-app').frameLocator('#mcp-app').getByText('Result Deferred chart', { exact: true }).waitFor();
+    await module.getByRole('button', { name: 'Close MCP App 1: charts · deferred_chart' }).click();
+    await module.waitFor({ state: 'hidden' });
+    await chart('Data only');
+    await module.waitFor();
+    assert.equal(await input.evaluate(el => document.activeElement === el), true, 'Opening a view keeps Pi focused');
+    await module.waitFor({ state: 'hidden' });
+    await zones.first().locator('.xterm-rows').getByText('Result Data only', { exact: false }).waitFor();
+    assert.equal(await input.evaluate(el => document.activeElement === el), true, 'A server-requested close keeps Pi focused');
     await chart('Alpha');
     try { await module.waitFor(); } catch (error) {
       throw new Error(`MCP App did not open. Pi terminal:\n${await zones.first().locator('.xterm-rows').innerText()}`, { cause: error });

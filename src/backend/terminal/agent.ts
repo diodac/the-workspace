@@ -14,7 +14,7 @@ export async function prepareLaunch(program: TerminalProgram, taskKey: string | 
   extensions: PiLaunchProfile | undefined, settingsFile: string, notifyEndpoint?: string, inbox?: { directory: string; taskId?: string; tabId?: string }): Promise<LaunchPlan> {
   if (program === 'shell') return { argv: [process.env.SHELL || '/bin/sh'], env: {}, labels: {}, discard: async () => {} };
   const executable = await findPiExecutable();
-  const { args, env, ...integration } = await preparePiIntegration(extensions, { role: 'lead', task: Boolean(taskKey), notifyEndpoint, settingsFile });
+  const { args, env, ...integration } = await preparePiIntegration(extensions, { role: 'lead', task: Boolean(taskKey), notifyEndpoint });
   return {
     ...integration,
     argv: [executable, ...args],

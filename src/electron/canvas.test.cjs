@@ -151,6 +151,8 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await createPopup.waitFor({ state: 'hidden' });
   const api = canvas.getByTestId(`rf__node-${apiId}`);
   await api.waitFor();
+  const descriptionIcon = api.getByRole('button', { name: 'Show description' });
+  assert.equal(await descriptionIcon.count(), 0, 'Cards without a description have no comment icon');
   assert.equal(await canvas.getByRole('button', { name: 'Save canvas' }).count(), 0);
   const original = await readFile(file);
   await drag(page, api, 45, -90, async () => {
@@ -434,5 +436,44 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await assert.rejects(page.evaluate(() => window.workspace.readCanvas('/another/root', 'sample', 'architecture.canvas.json')), /Invalid canvas scope/);
   await assert.rejects(page.evaluate(root => window.workspace.createCanvas(root, '../elsewhere', 'architecture.canvas.json', false), root), /Invalid canvas scope/);
   await assert.rejects(page.evaluate(root => window.workspace.readCanvas(root, 'sample', '../outside.canvas.json'), root), /lowercase letters/);
+
+  await api.click();
+  await canvas.getByRole('button', { name: 'Edit details' }).click();
+  const nodeEditor = page.getByRole('dialog', { name: 'Edit node' });
+  const nodeDescription = '**Routes incoming requests**\nOwned by Platform\n\n- `platform`\n- [Runbook](https://example.invalid/runbook)';
+  await nodeEditor.getByRole('textbox', { name: 'Description (optional)' }).fill(nodeDescription);
+  const json = nodeEditor.getByRole('textbox', { name: 'Additional properties (JSON)' });
+  const replaceJson = async raw => {
+    await json.focus();
+    await json.press('ControlOrMeta+a');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.insertText(raw);
+  };
+  await replaceJson('{"owners":');
+  await nodeEditor.locator('.squiggly-error').first().waitFor();
+  const existingProps = arranged.nodes.find(node => node.id === apiId).props;
+  const { name: cardTitle, description: _description, ...extraProps } = existingProps;
+  await replaceJson(JSON.stringify({ ...extraProps, owners: ['platform'] }));
+  await nodeEditor.getByRole('button', { name: 'Apply' }).click();
+  await nodeEditor.waitFor({ state: 'hidden' });
+  const savedDiagram = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(savedDiagram.nodes.find(node => node.id === apiId).props,
+    { ...extraProps, name: cardTitle, description: nodeDescription, owners: ['platform'] });
+  assert.deepEqual(savedDiagram.layout, arranged.layout);
+  await descriptionIcon.waitFor();
+  const tooltip = page.getByRole('tooltip');
+  assert.equal(await tooltip.count(), 0);
+  await descriptionIcon.hover();
+  await tooltip.waitFor();
+  assert.equal(await tooltip.locator('strong').textContent(), 'Routes incoming requests');
+  assert.equal(await tooltip.locator('li code').textContent(), 'platform');
+  await tooltip.getByText('Runbook', { exact: true }).waitFor();
+  assert.equal(await tooltip.getByRole('link').count(), 0, 'A hover tooltip renders link text without an interactive control');
+  await page.mouse.move(2, 2, { steps: 8 });
+  await tooltip.waitFor({ state: 'hidden' });
+  await descriptionIcon.focus();
+  await tooltip.waitFor();
+  await descriptionIcon.press('Escape');
+  await tooltip.waitFor({ state: 'hidden' });
   assert.deepEqual(errors, []);
 });

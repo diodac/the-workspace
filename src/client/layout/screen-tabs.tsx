@@ -14,14 +14,13 @@ export type ScreenTab = {
   onContextMenu?(x: number, y: number): void;
 };
 
-export function ScreenTabs({ tabs, selected, select, close, move, actions, leadingToolbar, toolbar, afterHeader, sidebar, children }: {
+export function ScreenTabs({ tabs, selected, select, close, move, actions, toolbar, afterHeader, sidebar, children }: {
   tabs: readonly ScreenTab[];
   selected: string;
   select(key: string): void;
   close(key: string): void;
   move(key: string, target: string, after: boolean): void;
   actions?: ReactNode;
-  leadingToolbar?: ReactNode;
   toolbar?: ReactNode;
   afterHeader?: ReactNode;
   sidebar?: ReactNode;
@@ -103,7 +102,6 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, leadi
 
   return <Tabs unstyled value={selected} onValueChange={select} activationMode="manual" className="flex min-h-0 flex-1 flex-col">
     <header className={`window-titlebar ${navigator.userAgent.includes('Macintosh') ? 'window-titlebar-mac' : ''}`}>
-      {leadingToolbar}
       {toolbar}
     </header>
     <div className="screen-layout">

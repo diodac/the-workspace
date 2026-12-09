@@ -315,8 +315,8 @@ export function InboxView() {
               if (next) setBucket(next);
             }}>
             {buckets.map(([id, label, Icon]) => <ToggleGroupItem key={id} value={id} title={label} aria-label={`${label} ${rows[id].length}`}
-              className="h-7 cursor-pointer gap-1.5 rounded-md border border-transparent text-xs text-muted-foreground data-[state=on]:border-border data-[state=on]:bg-background data-[state=on]:font-semibold data-[state=on]:text-foreground">
-              <Icon aria-hidden="true" /><Badge variant="secondary" className="h-auto min-w-4 rounded bg-muted px-1 py-px text-[10px] leading-none text-inherit tabular-nums">{rows[id].length}</Badge>
+              className="h-7 cursor-pointer gap-1 rounded-md border border-transparent text-xs text-muted-foreground data-[state=on]:border-border data-[state=on]:bg-background data-[state=on]:font-semibold data-[state=on]:text-foreground">
+              <Icon aria-hidden="true" /><span className="text-[10px] leading-none tabular-nums">{rows[id].length}</span>
             </ToggleGroupItem>)}
           </ToggleGroup>
         </div>

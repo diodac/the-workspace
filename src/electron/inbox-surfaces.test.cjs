@@ -328,6 +328,7 @@ test('Inbox uses semantic cards and keeps a single keyboard-accessible status wi
   for (const [filter, label, count] of [[active, 'Needs attention', '3'], [snoozed, 'Snoozed', '1'], [done, 'Done', '1']]) {
     assert.equal(await filter.getAttribute('title'), label);
     assert.equal(await filter.locator('svg[aria-hidden="true"]').count(), 1);
+    assert.equal(await filter.locator('[data-slot="badge"]').count(), 0);
     assert.equal(await filter.textContent(), count);
   }
 

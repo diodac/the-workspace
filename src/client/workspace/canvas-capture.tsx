@@ -2,6 +2,7 @@ import { Background, ConnectionMode, ReactFlow, getNodesBounds, getViewportForBo
 import { useMemo, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { inferLayoutDirection, type CanvasFileName, type CanvasSnapshot } from '../../shared/canvas.mts';
+import { TooltipProvider } from '../ui/shadcn/tooltip';
 import { canvasEdgePorts, canvasRoutingKey, edgeTypes, flowEdges, flowNodes, nodeTypes, readCanvasRouting, type CanvasNode } from './canvas';
 import { useCanvasCaptionLayout } from './canvas-caption-layout';
 import { CanvasEdgePresentation, type CanvasFlowEdge } from './canvas-edge';
@@ -21,13 +22,13 @@ function CaptureView({ nodes, edges, direction, routing, ready }: {
   const ports = useMemo(() => routing === 'orthogonal' ? canvasEdgePorts(nodes, edges, direction) : undefined, [nodes, edges, direction, routing]);
   const viewport = getViewportForBounds(getNodesBounds(nodes), innerWidth, innerHeight, minZoom, maxZoom, padding);
   return <div ref={area} className="h-screen w-screen bg-background text-foreground">
-    {nodes.length ? <CanvasEdgePresentation value={{ routing, direction, captions, ports }}>
+    {nodes.length ? <TooltipProvider><CanvasEdgePresentation value={{ routing, direction, captions, ports }}>
       <ReactFlow className="canvas-flow" nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionMode={ConnectionMode.Loose} onInit={ready}
         minZoom={minZoom} maxZoom={maxZoom} defaultViewport={viewport} nodesDraggable={false} nodesConnectable={false} nodesFocusable={false}
         edgesFocusable={false} elementsSelectable={false} panOnDrag={false} zoomOnScroll={false}>
         <Background color="var(--border)" />
       </ReactFlow>
-    </CanvasEdgePresentation> : <p className="p-4 text-sm text-muted-foreground">This canvas is empty.</p>}
+    </CanvasEdgePresentation></TooltipProvider> : <p className="p-4 text-sm text-muted-foreground">This canvas is empty.</p>}
   </div>;
 }
 
