@@ -11,6 +11,8 @@ bash tools/run-with-node.sh npm ci
 bash tools/run-with-node.sh npm run dev
 ```
 
+`npm run dev` uses `tools/dev.mjs` to supervise Electron under Electron Vite. After you confirm `app_restart`, Electron quits normally and the launcher replaces it without stopping the Vite server or the running Pi/Shell sessions. An ordinary quit, crash, or stop of the dev command does not relaunch the app. Calling `electron-vite dev` directly does not provide this restart path. The launcher uses Electron Vite’s executable and entry overrides; rerun the dev restart test when upgrading Electron Vite.
+
 ## Build the macOS app
 
 Run `bash tools/run-with-node.sh npm run package:mac` on a Mac. It builds `The Workspace.app` for the current architecture under `out/macos/The Workspace-darwin-<arch>/`. The bundle has a local ad-hoc signature, not a Developer ID signature or notarization.
@@ -34,6 +36,8 @@ bash tools/run-with-node.sh npm run test:electron
 ```
 
 `test:electron` builds once and runs `src/electron/*.test.cjs` sequentially in separate Node processes. Node expands the quoted glob, not the shell. Fixtures use disposable workspaces and Electron profiles, hidden windows, and intercept any test notifications. The existing build and fixtures still need Bash, `cp`, Git, and an Electron-capable desktop session (on Linux, provide a display such as Xvfb). The glob works without POSIX shell expansion; this does not imply native Windows support for the fixtures.
+
+From a **disposable checkout**, run `WORKSPACE_TEST_DEV_RESTART=1 bash tools/run-with-node.sh node --test src/electron/dev-restart.test.cjs` to exercise the real dev command and confirm that it reuses Vite after a canceled or approved restart. The fixture takes a temporary profile, replaces the confirmation dialog, and keeps both Electron windows hidden.
 
 After a build, use `node --test src/electron/<suite>.test.cjs` through the wrapper for a single suite, or add `--test-name-pattern` to focus on one case. Set `WORKSPACE_TEST_HC_BIN` and `WORKSPACE_TEST_PI_BIN` to the installed executables for the opt-in isolated Herdr and offline Pi integrations. The Browser picker and live screen-tab fixtures only need `WORKSPACE_TEST_HC_BIN`; the live MCP Apps smoke test additionally needs `WORKSPACE_TEST_MCP_ADAPTER` set to a local adapter fork checkout with dependencies installed. Protected Jira credential coverage is macOS-only.
 

@@ -271,6 +271,8 @@ Start a new Pi terminal to get the tool after updating Workspace; `/reload` alon
 
 ## Restart the app from Pi
 
-In a built app started with `npm start`, ask Pi to restart The Workspace. If you changed the app, build it first with `bash tools/run-with-node.sh npm run build`. The `app_restart` tool asks for confirmation after Pi finishes responding. It does not build, commit, or publish anything. If Pi was already open when you installed this update, run `/reload` in that terminal to load the tool.
+Ask Pi to restart The Workspace from either `npm start` or `npm run dev`. The `app_restart` tool asks for confirmation after Pi finishes responding; it does not stop Pi or Shell sessions. In dev it replaces Electron without restarting the Vite server. In a built app, run `bash tools/run-with-node.sh npm run build` first if you changed the app. The tool does not build, commit, or publish anything.
+
+If you are switching from an older dev launcher, stop it and start `npm run dev` once with the updated checkout. Run `/reload` in an existing Pi terminal to load the restart tool.
 
 Only Electron restarts. Pi and Shell keep running in Herdr. If a task or general tab was selected, the app returns to it and reconnects to its terminals. The tool is not available in `npm run dev`.

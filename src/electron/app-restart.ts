@@ -5,7 +5,19 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { maxRestartBodyBytes, restartEndpointFile, validRestartReason } from '../backend/terminal/pi-app-restart';
 
-export async function startAppRestartEndpoint(profile: string, confirm: (reason: string) => Promise<boolean>, restart: () => void): Promise<() => void> {
+export function hasDevRestartSupervisor(): boolean {
+  return process.env.WORKSPACE_DEV_SUPERVISOR === '1' && process.connected === true && typeof process.send === 'function';
+}
+
+export async function requestDevRestart(): Promise<void> {
+  if (!hasDevRestartSupervisor()) throw new Error('The Workspace dev launcher is no longer connected.');
+  // tools/dev.mjs will wait for this Electron process to exit before replacing it.
+  await new Promise<void>((resolve, reject) => {
+    process.send!('workspace:restart-approved', error => error ? reject(error) : resolve());
+  });
+}
+
+export async function startAppRestartEndpoint(profile: string, confirm: (reason: string) => Promise<boolean>, restart: () => void | Promise<void>): Promise<() => void> {
   const endpoint = join(profile, restartEndpointFile);
   const token = randomBytes(32).toString('hex');
   let pending = false;
@@ -29,7 +41,7 @@ export async function startAppRestartEndpoint(profile: string, confirm: (reason:
     if (pending) { end(409); return; }
     pending = true;
     end(202);
-    try { if (await confirm(reason.trim())) restart(); }
+    try { if (await confirm(reason.trim())) await restart(); }
     catch (error) { console.error('Could not restart The Workspace:', error); }
     finally { pending = false; }
   });

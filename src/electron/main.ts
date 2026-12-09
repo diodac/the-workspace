@@ -18,7 +18,7 @@ import { createOpenTabsStore } from './open-tabs';
 import { samplePerformance } from './performance';
 import { createLastWorkspaceStore } from './last-workspace';
 import { installPiExtensions } from './pi-extensions';
-import { startAppRestartEndpoint } from './app-restart';
+import { hasDevRestartSupervisor, requestDevRestart, startAppRestartEndpoint } from './app-restart';
 import { readWindowState, saveWindowState } from './window-state';
 import { createJiraCredentialStore } from './jira-credentials';
 import { installApplicationMenu, updateApplicationMenu } from './application-menu';
@@ -292,7 +292,7 @@ app.whenReady().then(async () => {
   const profile = app.getPath('userData');
   const terminalProfileId = await readTerminalProfileId(profile);
   const piExtensions = await installPiExtensions(profile);
-  const stopAppRestart = !devUrl ? await startAppRestartEndpoint(profile, async (reason) => {
+  const stopAppRestart = !devUrl || hasDevRestartSupervisor() ? await startAppRestartEndpoint(profile, async (reason) => {
     const current = window;
     if (!current || current.isDestroyed()) return false;
     const { response } = await dialog.showMessageBox(current, {
@@ -301,7 +301,11 @@ app.whenReady().then(async () => {
       buttons: ['Cancel', 'Restart'], cancelId: 0, defaultId: 0,
     });
     return response === 1;
-  }, () => { app.relaunch(); app.quit(); }).catch((error) => {
+  }, async () => {
+    if (devUrl) await requestDevRestart();
+    else app.relaunch();
+    app.quit();
+  }).catch((error) => {
     console.error('Could not enable app_restart:', error);
     return undefined;
   }) : undefined;

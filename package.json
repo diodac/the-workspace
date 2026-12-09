@@ -7,7 +7,7 @@
     "build:git-viewer": "vite build src/git-viewer --base ./ --outDir ../../out/git-viewer --emptyOutDir && cp node_modules/@pierre/trees/NOTICE.md out/git-viewer/Trees-NOTICE.md && cp node_modules/@pierre/trees/LICENSE.md out/git-viewer/Trees-LICENSE.md && cp node_modules/@pierre/diffs/LICENSE.md out/git-viewer/Diffs-LICENSE.md",
     "predev": "npm run build:git-viewer",
     "prebuild": "npm run build:git-viewer",
-    "dev": "electron-vite dev",
+    "dev": "node tools/dev.mjs",
     "start": "electron .",
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "test": "tsx --test src/backend/*.test.ts src/client/workspace/browser-address-bar.test.ts src/client/workspace/task-layout.test.ts src/client/workspace/canvas-*.test.ts src/client/ui/use-native-surface.test.ts src/electron/browser-find.test.ts src/electron/browser-external.test.ts src/electron/browser-popups.test.ts src/electron/canvas-source.test.ts",
