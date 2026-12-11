@@ -3,11 +3,12 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isTerminalKey } from '../shared/desktop-api';
-import { isScreenTitle, screenTabKey } from '../shared/screen-tabs';
-import type { OpenTab, OpenTabsState } from '../shared/screen-tabs';
+import { dashboardTabKey, isScreenTabColor, isScreenTitle, screenTabKey } from '../shared/screen-tabs';
+import type { OpenTab, OpenTabsState, ScreenTabColors } from '../shared/screen-tabs';
 
 const maxBytes = 512 * 1024;
 const filename = 'open-tabs.json';
+const isTaskId = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,254}$/.test(id) && !id.includes('..');
 
 function validateTabs(value: unknown): OpenTab[] {
   if (!Array.isArray(value) || value.length > 2000) throw new Error('Invalid open tabs.');
@@ -16,13 +17,21 @@ function validateTabs(value: unknown): OpenTab[] {
     if (!entry || typeof entry !== 'object') throw new Error('Invalid open tab.');
     const { kind, id, title } = entry;
     let tab: OpenTab;
-    if (kind === 'task' && typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,254}$/.test(id) && !id.includes('..')) tab = { kind, id };
+    if (kind === 'task' && isTaskId(id)) tab = { kind, id };
     else if (kind === 'general' && isTerminalKey(id) && isScreenTitle(title)) tab = { kind, id, title };
     else throw new Error('Invalid open tab.');
     const key = screenTabKey(tab);
     if (!result.has(key)) result.set(key, tab);
   }
   return [...result.values()];
+}
+
+function validateColors(value: unknown, tabs: OpenTab[]): ScreenTabColors | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const generalKeys = new Set(tabs.filter(tab => tab.kind === 'general').map(screenTabKey));
+  const colors = Object.fromEntries(Object.entries(value).filter(([key, color]) => isScreenTabColor(color)
+    && (key === dashboardTabKey || (key.startsWith('task:') && isTaskId(key.slice(5))) || generalKeys.has(key))));
+  return Object.keys(colors).length ? colors : undefined;
 }
 
 async function stateDirectory(root: string, create: boolean) {
@@ -62,20 +71,22 @@ export function createOpenTabsStore() {
           const openTabs = validateTabs(legacy && Array.isArray(saved.taskIds)
             ? saved.taskIds.map((id: unknown) => ({ kind: 'task', id })) : legacy ? undefined : saved.tabs);
           const selected = legacy && typeof saved.selectedTaskId === 'string' ? screenTabKey({ kind: 'task', id: saved.selectedTaskId }) : saved.selectedTab;
-          return { openTabs, selectedTab: openTabs.some((tab) => screenTabKey(tab) === selected) ? selected : null };
+          const colors = legacy ? undefined : validateColors(saved.colors, openTabs);
+          return { openTabs, selectedTab: openTabs.some((tab) => screenTabKey(tab) === selected) ? selected : null, ...(colors && { colors }) };
         } finally { await file.close(); }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { openTabs: [], selectedTab: null };
         throw error;
       }
     },
-    async save(root: string, value: unknown, selectedTab: unknown): Promise<void> {
+    async save(root: string, value: unknown, selectedTab: unknown, tabColors?: unknown): Promise<void> {
       const tabs = validateTabs(value);
       const selected = tabs.find((tab) => screenTabKey(tab) === selectedTab);
       if (selectedTab !== null && !selected) throw new Error('The selected tab must be open.');
-      // Keep task-only workspaces readable by older builds.
-      const content = JSON.stringify(tabs.some(({ kind }) => kind !== 'task')
-        ? { version: 2, tabs, selectedTab }
+      const colors = validateColors(tabColors, tabs);
+      // Keep workspaces without general tabs or colors readable by older builds.
+      const content = JSON.stringify(colors || tabs.some(({ kind }) => kind !== 'task')
+        ? { version: 2, tabs, selectedTab, colors }
         : { version: 1, taskIds: tabs.map(({ id }) => id), selectedTaskId: selected?.id ?? null }) + '\n';
       if (Buffer.byteLength(content) > maxBytes) throw new Error('Open-tabs file is too large.');
       const next = queue.then(async () => {

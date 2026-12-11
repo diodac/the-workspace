@@ -1,6 +1,9 @@
 import { useRef, useState } from 'react';
 import type { DragEvent, ReactNode } from 'react';
+import type { ScreenTabColor } from '../../shared/screen-tabs';
 import { Button } from '../ui/shadcn/button';
+import { Popover, PopoverAnchor } from '../ui/shadcn/popover';
+import { ScreenTabColorPicker } from './screen-tab-color-picker';
 import { Tabs, TabsList, TabsTrigger } from '../ui/shadcn/tabs';
 import { SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 
@@ -11,15 +14,17 @@ export type ScreenTab = {
   icon?: ReactNode;
   pinned?: boolean;
   signals?: readonly ViewSignal[];
-  onContextMenu?(x: number, y: number): void;
+  color?: ScreenTabColor;
+  onContextMenu?(x: number, y: number): Promise<'set-color' | undefined>;
 };
 
-export function ScreenTabs({ tabs, selected, select, close, move, actions, toolbar, afterHeader, sidebar, children }: {
+export function ScreenTabs({ tabs, selected, select, close, move, setColor, actions, toolbar, afterHeader, sidebar, children }: {
   tabs: readonly ScreenTab[];
   selected: string;
   select(key: string): void;
   close(key: string): void;
   move(key: string, target: string, after: boolean): void;
+  setColor(key: string, color?: ScreenTabColor): void;
   actions?: ReactNode;
   toolbar?: ReactNode;
   afterHeader?: ReactNode;
@@ -30,8 +35,21 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
   const [drop, setDrop] = useState<{ key: string; after: boolean }>();
   const tabList = useRef<HTMLDivElement>(null);
   const pinnedTab = useRef<HTMLButtonElement>(null);
+  const [colorPicker, setColorPicker] = useState<string>();
+  const latestMenu = useRef(0);
+
+  function triggerFor(key: string) {
+    return tabList.current?.querySelector<HTMLButtonElement>(`[data-screen-key="${CSS.escape(key)}"]`);
+  }
+
+  async function showMenu(key: string, action: NonNullable<ScreenTab['onContextMenu']>, x: number, y: number) {
+    const request = ++latestMenu.current;
+    setColorPicker(undefined);
+    if (await action(x, y) === 'set-color' && request === latestMenu.current && triggerFor(key)) setColorPicker(key);
+  }
 
   function closeTab(key: string) {
+    setColorPicker(current => current === key ? undefined : current);
     if (selected === key) pinnedTab.current?.focus();
     else tabList.current?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus();
     close(key);
@@ -47,9 +65,9 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
   const tabBar = (
     <div className="screen-tabbar col-start-2 row-start-1">
       <TabsList unstyled ref={tabList} aria-label="Workspace screens" className="screen-tabs">
-        {tabs.map(({ key, title, tooltip, icon, pinned, signals, onContextMenu }, index) => (
-          <div key={key} role="presentation" className={pinned ? 'shrink-0' : 'closable-screen-tab'} data-drop={drop?.key === key ? (drop.after ? 'after' : 'before') : undefined}
-            onContextMenu={onContextMenu && ((event) => { event.preventDefault(); onContextMenu(event.clientX, event.clientY); })}
+        {tabs.map(({ key, title, tooltip, icon, pinned, signals, color, onContextMenu }, index) => {
+          const tab = <div role="presentation" className={pinned ? 'shrink-0' : 'closable-screen-tab'} data-drop={drop?.key === key ? (drop.after ? 'after' : 'before') : undefined}
+            onContextMenu={onContextMenu && ((event) => { event.preventDefault(); void showMenu(key, onContextMenu, event.clientX, event.clientY); })}
             onDragOver={(event) => {
               if (pinned || !dragged || dragged === key) return;
               event.preventDefault();
@@ -64,6 +82,7 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
               clearDrag();
             }}>
             <TabsTrigger unstyled ref={pinned ? pinnedTab : undefined} value={key} title={tooltip ?? title} draggable={!pinned}
+              data-screen-key={key} data-tab-color={color}
               className={`screen-tab flex w-full items-center gap-2${pinned ? '' : ' pr-8'}`}
               aria-haspopup={onContextMenu ? 'menu' : undefined} onDragStart={(event) => {
                 if (pinned) return;
@@ -77,7 +96,7 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
                 } else if (onContextMenu && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
                   event.preventDefault();
                   const bounds = event.currentTarget.getBoundingClientRect();
-                  onContextMenu(bounds.left, bounds.bottom);
+                  void showMenu(key, onContextMenu, bounds.left, bounds.bottom);
                 } else if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
                   event.preventDefault();
                   const after = event.key === 'ArrowRight';
@@ -93,8 +112,15 @@ export function ScreenTabs({ tabs, selected, select, close, move, actions, toolb
               className="close-screen-tab grid size-5 rounded-sm border-0 text-base leading-none font-normal hover:text-accent-foreground focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:-translate-y-1/2">
               <span aria-hidden="true">×</span>
             </Button>}
-          </div>
-        ))}
+          </div>;
+          return <Popover key={key} open={colorPicker === key} onOpenChange={open => {
+            if (!open) setColorPicker(current => current === key ? undefined : current);
+          }}>
+            <PopoverAnchor asChild>{tab}</PopoverAnchor>
+            <ScreenTabColorPicker title={title} color={color} focusTab={() => triggerFor(key)?.focus()}
+              pick={value => { setColor(key, value); setColorPicker(undefined); }} />
+          </Popover>;
+        })}
       </TabsList>
       {actions}
     </div>

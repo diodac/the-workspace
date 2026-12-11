@@ -392,26 +392,33 @@ app.whenReady().then(async () => {
       choosing = false;
     }
   });
-  ipcMain.handle(channels.saveOpenTabs, async (event, root: unknown, entries: unknown, selectedTab: unknown) => {
+  ipcMain.handle(channels.saveOpenTabs, async (event, root: unknown, entries: unknown, selectedTab: unknown, colors?: unknown) => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
     tabWrites++;
-    try { await tabs.save(activeRoot, entries, selectedTab); }
+    try { await tabs.save(activeRoot, entries, selectedTab, colors); }
     finally { tabWrites--; }
   });
-  ipcMain.handle(channels.tabMenu, async (event, root: unknown, x: unknown, y: unknown, canDetach: unknown, attachment: unknown, canvasFiles?: unknown): Promise<TabMenuAction | null> => {
+  ipcMain.handle(channels.tabMenu, async (event, root: unknown, x: unknown, y: unknown, canDetach: unknown, attachment: unknown, canvasFiles?: unknown, screenKind?: unknown): Promise<TabMenuAction | null> => {
     const owner = requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)
       || typeof canDetach !== 'boolean' || (attachment !== undefined && !isTerminalKey(attachment))) {
       throw new Error('Invalid tab menu request.');
     }
     if (canvasFiles !== undefined && !(Array.isArray(canvasFiles) && canvasFiles.every(isCanvasFileName))) throw new Error('Invalid canvas menu.');
+    if (screenKind !== undefined && ((screenKind !== 'dashboard' && screenKind !== 'task' && screenKind !== 'general')
+      || canDetach || attachment !== undefined || canvasFiles !== undefined)) throw new Error('Invalid screen tab menu.');
     const livePiReference = () => attachment && root === activeRoot ? server.terminal.livePiReference(root, attachment) : undefined;
     const action = await new Promise<TabMenuAction | 'open-pi-history' | null>((resolve) => {
-      const items: MenuItemConstructorOptions[] = [{
+      const items: MenuItemConstructorOptions[] = [];
+      if (!screenKind || screenKind === 'general') items.push({
         label: 'Rename Tab…', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('pencil') : undefined,
         click: () => resolve('rename'),
-      }];
+      });
+      if (screenKind) items.push({
+        label: 'Set Tab Color…', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('paintpalette') : undefined,
+        click: () => resolve('set-color'),
+      });
       if (Array.isArray(canvasFiles)) items.unshift({
         label: 'Choose Canvas', enabled: canvasFiles.length > 0,
         submenu: canvasFiles.map(file => ({ label: file, click: () => resolve({ kind: 'choose-canvas', file }) })),

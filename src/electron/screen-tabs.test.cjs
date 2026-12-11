@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { createServer } = require('node:http');
-const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, realpath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -82,6 +82,9 @@ async function openFixture(t, tabs, { terminal = false } = {}) {
     // The window stays hidden: record the native menu without showing an OS popup.
     Menu.prototype.popup = function ({ x, y, callback }) {
       globalThis.screenTabMenu = { x, y, labels: this.items.map(item => item.label) };
+      const choice = globalThis.screenTabMenuChoice;
+      globalThis.screenTabMenuChoice = undefined;
+      this.items.find(item => item.label === choice)?.click();
       callback();
     };
   }, root);
@@ -264,6 +267,93 @@ test('screen tabs keep manual activation, close focus, context menu, overflow an
   await page.keyboard.press('Home');
   await expectFocus(dashboard);
   await page.waitForFunction(el => el.scrollLeft === 0, await list.elementHandle());
+});
+
+test('screen tab color picker stays near its tab, follows the theme and persists per workspace', { timeout: 30_000 }, async t => {
+  const [planning, ...others] = general('Planning', 'Release checklist', 'Notes and scratchpad', 'End of the tab list');
+  const { desktop, page, root, list, resize, tab } = await openFixture(t, [{ kind: 'task', id: taskId }, planning, ...others]);
+  const dashboard = tab('The Workspace');
+  const task = list.getByRole('tab').and(page.getByTitle(taskId, { exact: true }));
+  const plan = tab(planning.title);
+  const last = tab(others.at(-1).title);
+  const picker = title => page.getByRole('dialog', { name: `Set tab color: ${title}`, exact: true });
+  const chooseColorMenu = () => desktop.evaluate(() => { globalThis.screenTabMenuChoice = 'Set Tab Color…'; });
+  const openPicker = async (target, title, keyboard = false) => {
+    await chooseColorMenu();
+    if (keyboard) await target.press('Shift+F10');
+    else await target.click({ button: 'right' });
+    const popover = picker(title);
+    await popover.waitFor();
+    await popover.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+    return popover;
+  };
+  const changeTheme = async theme => {
+    await clickAppMenu(desktop, `theme-${theme}`);
+    await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
+  };
+  const gradient = tab => tab.evaluate(el => getComputedStyle(el).backgroundImage);
+  const stableColors = async expected => {
+    const file = path.join(root, '.the-workspace/app/open-tabs.json');
+    const deadline = Date.now() + 3000;
+    for (;;) {
+      const saved = JSON.parse(await readFile(file, 'utf8'));
+      if (JSON.stringify(saved.colors ?? {}) === JSON.stringify(expected)) return;
+      if (Date.now() >= deadline) assert.deepEqual(saved.colors, expected);
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
+
+  await resize(664, 600);
+  const edgePicker = await openPicker(last, others.at(-1).title);
+  const edgeBounds = await edgePicker.boundingBox();
+  const lastBounds = await last.boundingBox();
+  assert.ok(edgeBounds.x + edgeBounds.width <= 664 - 7, 'The palette stays inside the window');
+  assert.ok(Math.abs(edgeBounds.y - lastBounds.y - lastBounds.height) < 10, 'The palette opens just below the tab');
+  assert.ok(edgeBounds.x + edgeBounds.width > lastBounds.x && edgeBounds.x < lastBounds.x + lastBounds.width);
+  await page.keyboard.press('Escape');
+  await edgePicker.waitFor({ state: 'hidden' });
+  await expectFocus(last);
+  assert.equal(await gradient(last), 'none');
+
+  await changeTheme('light');
+  const planPicker = await openPicker(plan, planning.title, true);
+  assert.equal(await dashboard.getAttribute('aria-selected'), 'true', 'Opening a palette does not activate its tab');
+  const swatches = planPicker.getByRole('group', { name: 'Tailwind colors' }).getByRole('button');
+  assert.equal(await swatches.count(), 26);
+  const swatchColors = await swatches.evaluateAll(els => els.map(el => getComputedStyle(el).backgroundColor));
+  assert.equal(new Set(swatchColors).size, 26, 'Every palette color resolves to a distinct nontransparent token');
+  assert.ok(swatchColors.every(color => color !== 'rgba(0, 0, 0, 0)'));
+  await planPicker.getByRole('button', { name: 'Sky', exact: true }).click();
+  await planPicker.waitFor({ state: 'hidden' });
+  await expectFocus(plan);
+  const light = await gradient(plan);
+  assert.match(light, /linear-gradient\(.*4px, .* 80%\)/);
+  await changeTheme('dark');
+  assert.notEqual(await gradient(plan), light);
+  assert.equal(await plan.getAttribute('data-tab-color'), 'sky');
+
+  const taskPicker = await openPicker(task, taskTitle);
+  assert.deepEqual((await desktop.evaluate(() => globalThis.screenTabMenu)).labels, ['Set Tab Color…']);
+  await taskPicker.getByRole('button', { name: 'Amber', exact: true }).click();
+  await taskPicker.waitFor({ state: 'hidden' });
+  await list.getByRole('button', { name: `Close tab: ${taskTitle}`, exact: true }).click();
+  await task.waitFor({ state: 'detached' });
+  const dashPicker = await openPicker(dashboard, 'The Workspace');
+  await dashPicker.getByRole('button', { name: 'Emerald', exact: true }).click();
+  await stableColors({ [`general:${planning.id}`]: 'sky', [`task:${taskId}`]: 'amber', dashboard: 'emerald' });
+
+  await page.reload();
+  await page.getByRole('searchbox', { name: 'Find tasks' }).waitFor();
+  assert.equal(await dashboard.getAttribute('data-tab-color'), 'emerald');
+  assert.equal(await plan.getAttribute('data-tab-color'), 'sky');
+  await page.getByRole('button', { name: taskTitle, exact: true }).click();
+  assert.equal(await task.getAttribute('data-tab-color'), 'amber', 'The color remains when a task is reopened');
+  const restored = await openPicker(plan, planning.title);
+  await expectFocus(restored.getByRole('button', { name: 'Sky', pressed: true }));
+  await restored.getByRole('button', { name: 'No color' }).click();
+  await restored.waitFor({ state: 'hidden' });
+  assert.equal(await gradient(plan), 'none');
+  await stableColors({ [`task:${taskId}`]: 'amber', dashboard: 'emerald' });
 });
 
 test('switching screen tabs retains the xterm and native Browser page', { timeout: 30_000, skip: !hcBinary }, async t => {

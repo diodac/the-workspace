@@ -45,8 +45,8 @@ const api: DesktopApi = {
   getBackendStatus: () => ipcRenderer.invoke(channels.backendStatus),
   chooseWorkspace: () => ipcRenderer.invoke(channels.chooseWorkspace),
   restoreWorkspace: () => ipcRenderer.invoke(channels.restoreWorkspace),
-  saveOpenTabs: (root, tabs, selectedTab) => ipcRenderer.invoke(channels.saveOpenTabs, root, tabs, selectedTab),
-  showTabMenu: (root, x, y, canDetach = false, attachment, canvasFiles) => ipcRenderer.invoke(channels.tabMenu, root, x, y, canDetach, attachment, canvasFiles),
+  saveOpenTabs: (root, tabs, selectedTab, colors) => ipcRenderer.invoke(channels.saveOpenTabs, root, tabs, selectedTab, colors),
+  showTabMenu: (root, x, y, canDetach = false, attachment, canvasFiles, screenKind) => ipcRenderer.invoke(channels.tabMenu, root, x, y, canDetach, attachment, canvasFiles, screenKind),
   listTasks: (root) => ipcRenderer.invoke(channels.listTasks, root),
   onTasksChanged: (listener) => {
     if (!taskListeners.size) ipcRenderer.on(channels.tasksChanged, deliverTaskChange);

@@ -123,6 +123,41 @@ html[data-theme='dark'] { color-scheme: dark; }
     @apply h-full shrink-0 cursor-pointer border-x border-transparent bg-clip-padding px-3 text-xs font-medium text-muted-foreground hover:text-accent-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[state=active]:border-border data-[state=active]:bg-background data-[state=active]:font-semibold data-[state=active]:text-foreground;
   }
 
+  /* Use the same Tailwind shades on the tab and in its picker. */
+  [data-tab-color='red'] { --screen-tab-color: light-dark(var(--color-red-300), var(--color-red-700)); }
+  [data-tab-color='orange'] { --screen-tab-color: light-dark(var(--color-orange-300), var(--color-orange-700)); }
+  [data-tab-color='amber'] { --screen-tab-color: light-dark(var(--color-amber-300), var(--color-amber-700)); }
+  [data-tab-color='yellow'] { --screen-tab-color: light-dark(var(--color-yellow-300), var(--color-yellow-700)); }
+  [data-tab-color='lime'] { --screen-tab-color: light-dark(var(--color-lime-300), var(--color-lime-700)); }
+  [data-tab-color='green'] { --screen-tab-color: light-dark(var(--color-green-300), var(--color-green-700)); }
+  [data-tab-color='emerald'] { --screen-tab-color: light-dark(var(--color-emerald-300), var(--color-emerald-700)); }
+  [data-tab-color='teal'] { --screen-tab-color: light-dark(var(--color-teal-300), var(--color-teal-700)); }
+  [data-tab-color='cyan'] { --screen-tab-color: light-dark(var(--color-cyan-300), var(--color-cyan-700)); }
+  [data-tab-color='sky'] { --screen-tab-color: light-dark(var(--color-sky-300), var(--color-sky-700)); }
+  [data-tab-color='blue'] { --screen-tab-color: light-dark(var(--color-blue-300), var(--color-blue-700)); }
+  [data-tab-color='indigo'] { --screen-tab-color: light-dark(var(--color-indigo-300), var(--color-indigo-700)); }
+  [data-tab-color='violet'] { --screen-tab-color: light-dark(var(--color-violet-300), var(--color-violet-700)); }
+  [data-tab-color='purple'] { --screen-tab-color: light-dark(var(--color-purple-300), var(--color-purple-700)); }
+  [data-tab-color='fuchsia'] { --screen-tab-color: light-dark(var(--color-fuchsia-300), var(--color-fuchsia-700)); }
+  [data-tab-color='pink'] { --screen-tab-color: light-dark(var(--color-pink-300), var(--color-pink-700)); }
+  [data-tab-color='rose'] { --screen-tab-color: light-dark(var(--color-rose-300), var(--color-rose-700)); }
+  [data-tab-color='slate'] { --screen-tab-color: light-dark(var(--color-slate-300), var(--color-slate-700)); }
+  [data-tab-color='gray'] { --screen-tab-color: light-dark(var(--color-gray-300), var(--color-gray-700)); }
+  [data-tab-color='zinc'] { --screen-tab-color: light-dark(var(--color-zinc-300), var(--color-zinc-700)); }
+  [data-tab-color='neutral'] { --screen-tab-color: light-dark(var(--color-neutral-300), var(--color-neutral-700)); }
+  [data-tab-color='stone'] { --screen-tab-color: light-dark(var(--color-stone-300), var(--color-stone-700)); }
+  [data-tab-color='mauve'] { --screen-tab-color: light-dark(var(--color-mauve-300), var(--color-mauve-700)); }
+  [data-tab-color='olive'] { --screen-tab-color: light-dark(var(--color-olive-300), var(--color-olive-700)); }
+  [data-tab-color='mist'] { --screen-tab-color: light-dark(var(--color-mist-300), var(--color-mist-700)); }
+  [data-tab-color='taupe'] { --screen-tab-color: light-dark(var(--color-taupe-300), var(--color-taupe-700)); }
+
+  .screen-tab[data-tab-color] {
+    @apply text-foreground;
+    background-image: linear-gradient(to bottom, var(--screen-tab-color) 4px, transparent 80%);
+  }
+
+  .screen-tab-swatch { background-color: var(--screen-tab-color); }
+
   .closable-screen-tab {
     @apply relative max-w-60 shrink-0;
   }

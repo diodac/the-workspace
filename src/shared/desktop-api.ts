@@ -6,7 +6,7 @@ import { isTerminalLink, type TerminalLink } from './workspace-links';
 import type { WorkshopChange } from './canvas-workshop.mts';
 import type { CanvasBatch } from './canvas-batch.mts';
 import type { CanvasCreateNode, CanvasResize, CanvasDelete, CanvasSelectionStyle, CanvasStyleEdit, CanvasItemEdit, CanvasFileName, CanvasesChanged, CanvasPositions, CanvasSnapshot } from './canvas.mts';
-import type { OpenTabsState, OpenTab } from './screen-tabs';
+import type { OpenTabsState, OpenTab, ScreenTabColors } from './screen-tabs';
 import type { McpApp } from './mcp-app';
 import type { PiHistory, PiHistoryRef } from './pi-history';
 import type { ChangedRepo, PatchRequest } from './git-changes';
@@ -104,7 +104,8 @@ export interface TerminalApi {
   endTerminal(id: string): Promise<void>;
 }
 
-export type TabMenuAction = 'rename' | 'detach' | 'new-canvas' | { kind: 'choose-canvas'; file: CanvasFileName } | { kind: 'open-pi-history'; ref: PiHistoryRef };
+export type TabMenuAction = 'rename' | 'set-color' | 'detach' | 'new-canvas' | { kind: 'choose-canvas'; file: CanvasFileName } | { kind: 'open-pi-history'; ref: PiHistoryRef };
+export type ScreenTabKind = OpenTab['kind'] | 'dashboard';
 
 export const appThemes = ['system', 'light', 'dark'] as const;
 export type AppTheme = typeof appThemes[number];
@@ -171,8 +172,8 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   getFileVersion(root: string, path: string): Promise<string | null>;
   chooseWorkspace(): Promise<OpenedWorkspace | null>;
   restoreWorkspace(): Promise<OpenedWorkspace | null>;
-  saveOpenTabs(root: string, tabs: OpenTab[], selectedTab: string | null): Promise<void>;
-  showTabMenu(root: string, x: number, y: number, canDetach?: boolean, attachment?: string, canvasFiles?: CanvasFileName[]): Promise<TabMenuAction | null>;
+  saveOpenTabs(root: string, tabs: OpenTab[], selectedTab: string | null, colors?: ScreenTabColors): Promise<void>;
+  showTabMenu(root: string, x: number, y: number, canDetach?: boolean, attachment?: string, canvasFiles?: CanvasFileName[], screenKind?: ScreenTabKind): Promise<TabMenuAction | null>;
   getRepositoryStatus(root: string): Promise<RepositoryStatus | null>;
   refreshRepositories(root: string): Promise<void>;
   onRepositoryStatusChanged(listener: (status: RepositoryStatus) => void): () => void;

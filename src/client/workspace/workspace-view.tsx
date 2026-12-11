@@ -12,8 +12,8 @@ import { TaskScreen } from './task-screen';
 import { DashboardScreen } from './dashboard-screen';
 import { useWorkspaceSettings } from './use-workspace-settings';
 import { ScreenTabs } from '../layout/screen-tabs';
-import { screenTabKey } from '../../shared/screen-tabs';
-import type { OpenTab } from '../../shared/screen-tabs';
+import { dashboardTabKey as dashboardId, screenTabKey } from '../../shared/screen-tabs';
+import type { OpenTab, ScreenTabColor, ScreenTabColors } from '../../shared/screen-tabs';
 import { GeneralScreen, forgetGeneralLayout } from './general-screen';
 import { Button } from '../ui/shadcn/button';
 import { TabsContent } from '../ui/shadcn/tabs';
@@ -24,7 +24,6 @@ import type { InboxRef } from '../../shared/inbox';
 import { InboxContext, useInboxSnapshot } from './inbox';
 import { useInboxSidebar } from './inbox-sidebar';
 
-const dashboardId = 'dashboard';
 const dashboardTab = { kind: 'dashboard', id: dashboardId } as const;
 type NameEditor = { kind: 'create' } | Extract<OpenTab, { kind: 'general' }>;
 
@@ -48,20 +47,22 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   useLayoutEffect(() => { currentOpened.current = opened; }, [opened]);
   const screens = [dashboardTab, ...opened].map((tab) => ({ tab, key: tab.kind === 'dashboard' ? tab.id : screenTabKey(tab) }));
   const selectedKey = selected === dashboardId ? null : selected;
-  const lastWrite = useRef({ opened, selectedKey });
+  const [colors, setColors] = useState<ScreenTabColors>(() => catalog?.colors ?? {});
+  const lastWrite = useRef({ opened, selectedKey, colors });
   const [tabsWarning, setTabsWarning] = useState(catalog?.tabsWarning);
   const [nameEditor, setNameEditor] = useState<NameEditor>();
   useLayoutEffect(() => {
-    if (!catalog?.root || (lastWrite.current.opened === opened && lastWrite.current.selectedKey === selectedKey)) return;
-    lastWrite.current = { opened, selectedKey };
+    const previous = lastWrite.current;
+    if (!catalog?.root || (previous.opened === opened && previous.selectedKey === selectedKey && previous.colors === colors)) return;
+    lastWrite.current = { opened, selectedKey, colors };
     let current = true;
-    void window.workspace.saveOpenTabs(catalog.root, opened, selectedKey).then(() => {
+    void window.workspace.saveOpenTabs(catalog.root, opened, selectedKey, colors).then(() => {
       if (current) setTabsWarning(undefined);
     }, () => {
       if (current) setTabsWarning('Could not save open tabs in this workspace.');
     });
     return () => { current = false; };
-  }, [catalog?.root, opened, selectedKey]);
+  }, [catalog?.root, opened, selectedKey, colors]);
   const reported = useAgentActivity(catalog?.root);
   const { activity, acknowledge } = useSeenActivity(catalog?.root, reported);
   const settings = useWorkspaceSettings(catalog?.root);
@@ -218,7 +219,10 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     const tab = opened.find((entry) => screenTabKey(entry) === key);
     if (!tab) return;
     if (piFor(tab.kind === 'general' ? 'workspace' : 'task', tab.id)) setPiDestination(undefined);
-    if (tab.kind === 'general' && catalog?.root) forgetGeneralLayout(catalog.root, tab.id);
+    if (tab.kind === 'general' && catalog?.root) {
+      forgetGeneralLayout(catalog.root, tab.id);
+      setTabColor(key, undefined);
+    }
     if (tab.kind === 'task' && startedPi.has(tab.id)) setStartedPi(current => {
       const next = new Map(current);
       next.delete(tab.id);
@@ -236,10 +240,22 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     setVisited((current) => new Set([...current].filter((tab) => tab !== key)));
   }
 
-  async function showGeneralTabMenu(tab: Extract<OpenTab, { kind: 'general' }>, x: number, y: number) {
+  function setTabColor(key: string, color: ScreenTabColor | undefined) {
+    setColors(current => {
+      if (current[key] === color) return current;
+      const next = { ...current };
+      if (color) next[key] = color;
+      else delete next[key];
+      return next;
+    });
+  }
+
+  async function showScreenTabMenu(tab: OpenTab | typeof dashboardTab, x: number, y: number) {
     if (!catalog) return;
     try {
-      if (await window.workspace.showTabMenu(catalog.root, x, y) === 'rename') setNameEditor(tab);
+      const action = await window.workspace.showTabMenu(catalog.root, x, y, false, undefined, undefined, tab.kind);
+      if (action === 'rename' && tab.kind === 'general') setNameEditor(tab);
+      if (action === 'set-color') return action;
     } catch { /* A workspace change may invalidate the menu. */ }
   }
 
@@ -251,15 +267,16 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
 
   return <WorkspaceLinkNavigation value={root ? openWorkspaceLink : null}>
     <InboxContext value={{ root, ...inboxState, taskTitles: tasks, taskId: activeTask && tasks.has(activeTask.id) ? activeTask.id : undefined, open: openCase, openConversation: openWorkspaceLink }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
-      <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab}
+      <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab} setColor={setTabColor}
         toolbar={<>{inboxSidebar.shortcut}{alerts.bell}</>} sidebar={inboxSidebar.panel} afterHeader={alerts.content}
         tabs={screens.map(({ tab, key }) => {
-          if (tab.kind === 'dashboard') return { key, title: 'The Workspace', tooltip: 'Dashboard', pinned: true,
+          const common = { key, color: colors[key], onContextMenu: catalog ? (x: number, y: number) => showScreenTabMenu(tab, x, y) : undefined };
+          if (tab.kind === 'dashboard') return { ...common, title: 'The Workspace', tooltip: 'Dashboard', pinned: true,
             icon: <LayoutDashboard aria-hidden="true" className="size-4" /> };
           const signals = screenAgentSignals(activity.get(key));
           return tab.kind === 'general'
-            ? { key, signals, title: tab.title, onContextMenu: (x, y) => void showGeneralTabMenu(tab, x, y) }
-            : { key, signals, title: tasks.get(tab.id)?.title || tab.id, tooltip: tab.id };
+            ? { ...common, signals, title: tab.title }
+            : { ...common, signals, title: tasks.get(tab.id)?.title || tab.id, tooltip: tab.id };
         })}
         actions={catalog && <Button type="button" variant="compact-ghost" size="icon-sm" title="New general tab" aria-label="New general tab"
           className="screen-tab h-full w-auto rounded-none border-y-0 px-3 text-xs hover:bg-transparent hover:text-accent-foreground focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
