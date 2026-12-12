@@ -149,6 +149,10 @@ test('screen tabs occupy a separate row below the draggable title bar in both th
       assert.equal(active.x, tabs.x + 8, 'Dashboard starts the row at its left inset');
       assert.equal(active.y, tabs.y, 'The active tab reaches the title bar separator');
       assert.equal(active.height, tabs.height, 'The active tab fills the row and meets its view');
+      const next = await planning.boundingBox();
+      const third = await tab('Release checklist').boundingBox();
+      assert.equal(next.x, active.x + active.width, 'The dashboard and the next tab share an edge');
+      assert.equal(third.x, next.x + next.width, 'Adjacent closable tabs have no gap');
       assert.equal(add.x + add.width, tabs.x + tabs.width - 8, 'Add stays at the right inset');
       assert.equal(add.width, 42);
       assert.equal(add.height, tabs.height);

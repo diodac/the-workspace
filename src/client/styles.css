@@ -71,7 +71,7 @@ html[data-theme='dark'] { color-scheme: dark; }
   }
 
   .screen-tabs {
-    @apply flex min-w-0 flex-1 gap-1 overflow-x-auto;
+    @apply flex min-w-0 flex-1 overflow-x-auto;
     scrollbar-width: none;
     -webkit-app-region: no-drag;
   }
