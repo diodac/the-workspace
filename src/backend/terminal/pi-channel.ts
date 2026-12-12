@@ -1,6 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { createConnection } from 'node:net';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { isPiLinkId, type PiResponseRef } from '../../shared/workspace-links';
 import { readMcpApps } from '../../shared/mcp-app';
 import { readPiSleepPoint, type PiSleepPoint } from './pi-sleep-store';
@@ -41,6 +41,13 @@ async function request(path: string, input: PiRequest, maxReplyBytes: number, ti
       catch { fail('Invalid response from the Workspace extension in Pi.'); }
     });
   });
+}
+
+export async function hasPiPeerEndpoint(channel: string): Promise<boolean> {
+  const directory = dirname(channel);
+  const [folder, endpoint] = await Promise.all([lstat(directory), lstat(join(directory, 'peer.sock'))]).catch(() => []);
+  return !!folder?.isDirectory() && folder.uid === process.getuid?.() && (folder.mode & 0o077) === 0
+    && !!endpoint?.isSocket() && endpoint.uid === folder.uid;
 }
 
 export async function currentPiConversation(path: string) {

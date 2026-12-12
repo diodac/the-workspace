@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { NodeChangeset, Position } from '@xyflow/react';
 import { canvasCardRadius, distributePorts, floatingEdgeEndpoints, orthogonalEdgeGeometry } from '../../src/client/workspace/canvas-edge-geometry.mts';
-import { addLinked, arrangeCanvas, canonical, canvasPositionPatch, card, inferLayoutDirection, inspect, move, validate } from '../../src/shared/canvas.mts';
+import { addLinked, arrangeCanvas, arrangeCanvasSelection, canonical, canvasPositionPatch, card, inferLayoutDirection, inspect, maxCoordinate, move, validate } from '../../src/shared/canvas.mts';
 import { load, save } from '../../src/backend/canvas-file.mts';
 
 const apiId = '01a23c3b-348c-7b46-9400-e2397f738716';
@@ -142,6 +142,30 @@ test('explicit Dagre layout follows relations, separates siblings and ignores in
   assert.deepEqual(arrangeCanvas({ ...diagram, nodes: [...diagram.nodes].reverse(), edges: [...diagram.edges].reverse() }), layout);
   assert.deepEqual(arrangeCanvas(move(diagram, layout)), layout);
   assert.deepEqual(diagram.layout[apiId], { x: 45, y: 680 });
+});
+
+test('auto-layout anchors the selected subgraph and preserves the rest of the diagram', () => {
+  const diagram = addLinked(example(), operation);
+  const selection = new Set([webId, apiId]);
+  const measured = [];
+  const positions = arrangeCanvasSelection(diagram, selection, edge => { measured.push(edge.id); }, 'TB');
+  assert.deepEqual(measured, ['web-to-api'], 'Edges outside the selected subgraph do not affect layout');
+  assert.deepEqual(Object.keys(positions).sort(), [apiId, webId].sort());
+  assert.deepEqual(positions[webId], diagram.layout[webId], 'The first card stays at the selection anchor');
+  assert.equal(positions[apiId].x, positions[webId].x);
+  assert.ok(positions[apiId].y > positions[webId].y);
+  const updated = move(diagram, positions);
+  assert.deepEqual(updated, { ...diagram, layout: { ...diagram.layout, ...positions } });
+  assert.deepEqual(arrangeCanvasSelection(updated, selection, undefined, 'TB'), positions);
+  assert.deepEqual(arrangeCanvasSelection(diagram, new Set([apiId, 'absent'])), {});
+});
+
+test('auto-layout keeps a selection within coordinate limits without collapsing its spacing', () => {
+  const diagram = move(example(), { [webId]: { x: maxCoordinate, y: 0 }, [apiId]: { x: maxCoordinate, y: 10 } });
+  const positions = arrangeCanvasSelection(diagram, new Set([webId, apiId]));
+  assert.equal(positions[apiId].x, maxCoordinate);
+  assert.ok(positions[apiId].x - positions[webId].x > card.width);
+  assert.doesNotThrow(() => move(diagram, positions));
 });
 
 test('React Flow selection and measurements do not save; moving a card saves only rounded coordinates', t => {

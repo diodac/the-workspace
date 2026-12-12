@@ -29,6 +29,11 @@ const api: DesktopApi = {
     ipcRenderer.on(channels.taskPiStarted, started);
     return () => { ipcRenderer.removeListener(channels.taskPiStarted, started); };
   },
+  onPiConversationOpened: listener => {
+    const opened = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
+    ipcRenderer.on(channels.piConversationOpened, opened);
+    return () => { ipcRenderer.removeListener(channels.piConversationOpened, opened); };
+  },
   onInboxChanged: listener => {
     const changed = (_event: unknown, update: Parameters<typeof listener>[0]) => listener(update);
     ipcRenderer.on(channels.inboxChanged, changed);

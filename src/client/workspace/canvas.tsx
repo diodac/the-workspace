@@ -2,9 +2,11 @@ import { Background, ConnectionMode, Controls, Handle, MarkerType, NodeResizeCon
 import '@xyflow/react/dist/style.css';
 import './canvas.css';
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { defaultCanvasNodeLabel, defaultCanvasRelation, arrangeCanvas, canvasFileNameError, canvasNodeEdit, canvasPositionPatch, canvasSuffix, card, formatExtraProps, inferLayoutDirection, isCanvasFileName, maxCoordinate, minCardSize, maxCardSize, type CanvasFileName, type CanvasPosition, type CanvasSnapshot, type LayoutDirection } from '../../shared/canvas.mts';
+import { defaultCanvasNodeLabel, defaultCanvasRelation, arrangeCanvas, arrangeCanvasSelection, canvasFileNameError, canvasNodeEdit, canvasPositionPatch, canvasSuffix, card, formatExtraProps, inferLayoutDirection, isCanvasFileName, maxCoordinate, minCardSize, maxCardSize, type CanvasFileName, type CanvasPosition, type CanvasSnapshot, type LayoutDirection } from '../../shared/canvas.mts';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/shadcn/dialog';
 import { Lightbulb, ListPlus, MessageSquare, Plus, Search, Undo2 } from 'lucide-react';
+import { BrowserLinkNavigation } from '../browser-link-navigation';
+import { BrandMark } from '../ui/brand-marks';
 import { Button } from '../ui/shadcn/button';
 import { NativeSelect, NativeSelectOption } from '../ui/shadcn/native-select';
 import { Input } from '../ui/shadcn/input';
@@ -22,6 +24,7 @@ import { CanvasWorkshop } from './canvas-workshop';
 import { CanvasFind } from './canvas-find';
 import { CanvasInlineName } from './canvas-inline-name';
 import { CanvasDescriptionTooltipBody } from './canvas-description';
+import { canvasNodeLink } from './canvas-node-link';
 import { CanvasItemEditor, type CanvasEditTarget } from './canvas-item-editor';
 import { displayError } from './display-error';
 import { useCanvasCaptionLayout } from './canvas-caption-layout';
@@ -55,6 +58,31 @@ function CardDescription({ value }: { value: unknown }) {
       <CanvasDescriptionTooltipBody text={description} />
     </TooltipContent>
   </Tooltip>;
+}
+
+function CardFooter({ link, labels }: { link: ReturnType<typeof canvasNodeLink>; labels: string[] }) {
+  const followBrowserLink = useContext(BrowserLinkNavigation);
+  const [failedHref, setFailedHref] = useState<string>();
+  const tags = labels.filter(label => label !== defaultCanvasNodeLabel).join(' · ');
+  if (!link && !tags) return null;
+  const failed = !!link && failedHref === link.href;
+  return <div className="canvas-card-footer flex min-w-0 shrink-0 flex-col items-start text-xs">
+    {tags && <span className="canvas-card-tags max-w-full truncate text-muted-foreground" title={tags}>{tags}</span>}
+    {link && <a href={link.href} aria-label={link.accessibleLabel}
+      title={failed ? `Could not open link: ${link.href}` : link.href} draggable={false}
+      className="canvas-card-link nodrag nopan inline-flex min-w-0 max-w-full items-center gap-1 rounded-xs text-primary-action underline underline-offset-2 focus-visible:outline-ring"
+      onAuxClick={event => event.preventDefault()} onDoubleClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
+      onClick={event => {
+        event.preventDefault(); event.stopPropagation();
+        if (!event.isTrusted || event.detail > 1) return;
+        setFailedHref(undefined);
+        if (followBrowserLink?.(event.nativeEvent, event.currentTarget, link.href)) return;
+        void window.workspace?.openWebLink(link.href).catch(() => setFailedHref(link.href));
+      }}>
+      {link.brand && <BrandMark brand={link.brand} />}<span className="min-w-0 truncate">{link.label}</span>
+    </a>}
+    {failed && <span role="alert" className="sr-only">Could not open Canvas link.</span>}
+  </div>;
 }
 
 export const nodeTypes = { card: FlowCard };
@@ -165,24 +193,28 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
 }
 
 export function flowNodes(canvas: CanvasSnapshot | null): CanvasNode[] {
-  return canvas?.diagram.nodes.map(({ id, labels, props, style, size = card }) => ({
-    id,
-    position: canvas.diagram.layout[id],
-    ...size, type: 'card', sourcePosition: Position.Right, targetPosition: Position.Left,
-    ariaLabel: `${props.name}, ${labels.join(', ')}`,
-    data: { label: <><div className="flex max-h-full min-w-0 flex-col overflow-hidden text-left">
-      <div className="flex min-h-0 items-start gap-1 overflow-hidden">
-        <span className="min-w-0 text-sm leading-4 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]" title={props.name}>{props.name}</span>
-        <CardDescription value={props.description} />
-      </div>
-      {labels.some(label => label !== defaultCanvasNodeLabel) && <div className="shrink-0 truncate text-xs text-muted-foreground">{labels.filter(label => label !== defaultCanvasNodeLabel).join(' · ')}</div>}
-    </div>{isNote(props.workshop) && !!props.workshop.ink?.length && <div className="ml-auto w-2/5 shrink-0" title={props.workshop.body}><SketchThumbnail ink={props.workshop.ink}/></div>}</> },
-    style: {
-      display: 'flex', alignItems: 'center', boxSizing: 'border-box',
-      border: `${style?.width ?? 1}px solid ${paint(style?.stroke) ?? 'var(--border)'}`,  borderRadius: canvasCardRadius, padding: '8px 14px',
-      background: paint(style?.fill, true) ?? 'var(--card)', color: 'var(--foreground)',
-    },
-  })) ?? [];
+  return canvas?.diagram.nodes.map(({ id, labels, props, style, size = card }) => {
+    const link = canvasNodeLink(props.url);
+    return {
+      id,
+      position: canvas.diagram.layout[id],
+      ...size, type: 'card', sourcePosition: Position.Right, targetPosition: Position.Left,
+      ariaLabel: `${props.name}, ${labels.join(', ')}`,
+      data: { label: <><div className="canvas-card-content flex max-h-full min-w-0 flex-col overflow-hidden text-left">
+        <div className="flex min-h-0 items-start gap-1 overflow-hidden">
+          <span className="canvas-card-title min-w-0 text-sm font-medium whitespace-pre-wrap [overflow-wrap:anywhere]" title={props.name}>{props.name}</span>
+          <CardDescription value={props.description} />
+        </div>
+        <CardFooter link={link} labels={labels} />
+      </div>{isNote(props.workshop) && !!props.workshop.ink?.length && <div className="ml-auto w-2/5 shrink-0" title={props.workshop.body}><SketchThumbnail ink={props.workshop.ink}/></div>}</> },
+      style: {
+        display: 'flex', alignItems: 'center', boxSizing: 'border-box',
+        border: `${style?.width ?? 1}px solid ${paint(style?.stroke) ?? 'var(--border)'}`, borderRadius: canvasCardRadius,
+        paddingInline: 14,
+        background: paint(style?.fill, true) ?? 'var(--card)', color: 'var(--foreground)',
+      },
+    };
+  }) ?? [];
 }
 
 export function flowEdges(canvas: CanvasSnapshot | null): CanvasFlowEdge[] {
@@ -357,14 +389,16 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
   }
 
   function autoLayout(nextDirection: LayoutDirection) {
-    if (traced) return;
+    if (autoLayoutDisabled) return;
     const { canvas, loading, dragging } = live.current.state;
     if (!canvas || loading || dragging) return;
     try {
       // Layout dimensions, unlike boundingClientRect, do not include viewport zoom.
       const sizes = new Map(Array.from(section.current!.querySelectorAll<HTMLElement>('[data-canvas-caption]'),
         el => [el.dataset.canvasCaption, { width: el.offsetWidth, height: el.offsetHeight }] as const));
-      const arranged = arrangeCanvas(canvas.diagram, edge => sizes.get(edge.id), nextDirection);
+      const measure = (edge: { id: string }) => sizes.get(edge.id);
+      const arranged = hasLayoutSelection ? arrangeCanvasSelection(canvas.diagram, selectedNodes, measure, nextDirection)
+        : arrangeCanvas(canvas.diagram, measure, nextDirection);
       sync.current?.move(arranged);
       setLayoutError('');
       setConfirmRefresh(false);
@@ -390,6 +424,9 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
   const selectedNodes = new Set(nodes.filter(n=>n.selected).map(n=>n.id));
   const selectedEdges = new Set(edges.filter(e=>e.selected).map(e=>e.id));
   const selectedItems = [...(diagramNodes ?? []).filter(n=>selectedNodes.has(n.id)), ...(diagramEdges ?? []).filter(e=>selectedEdges.has(e.id))];
+  const hasLayoutSelection = selectedItems.length > 0;
+  const autoLayoutDisabled = !!traced || unavailable || !nodes.length || (hasLayoutSelection && selectedNodes.size < 2);
+  const layoutScope = hasLayoutSelection ? 'selected cards' : 'all cards';
   const single = selectedItems.length === 1 ? { kind: selectedNodes.size ? 'node' as const : 'edge' as const, id:selectedItems[0].id } : undefined;
   const idle = !!canvas && visible && !workshop && !batch && !traced && !finding && !draft && !newCard && !editing && !deletion && !styling && !unavailable && !saving && !unsaved;
   function openBatch(initial: string) {
@@ -561,10 +598,12 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
         <Button type="button" size="sm" variant="compact-outline" aria-label="Idea workshop" title="Brainstorm, sketch and collect decisions" disabled={!idle} onClick={()=>setWorkshop(true)}><Lightbulb/>Workshop</Button>
         <Button type="button" size="icon-sm" variant="compact-outline" aria-label="Build from list" title="Build from list · paste multiple lines onto the canvas" disabled={!idle} onClick={() => openBatch('')}><ListPlus aria-hidden="true" /></Button>
         <Button type="button" size="icon-sm" variant="compact-outline" aria-label="Find card" title="Find card (⌘F / Ctrl+F)" disabled={!idle} onClick={() => setFinding(true)}><Search aria-hidden="true" /></Button>
-        <Button type="button" size="sm" variant="compact-outline" disabled={!!traced || unavailable || !nodes.length}
-          title="Arrange all cards and save the positions automatically" onClick={() => autoLayout(direction)}>Auto-layout</Button>
-        <NativeSelect size="sm" aria-label="Auto-layout direction" title="Change direction and arrange all cards" value={direction}
-          disabled={!!traced || unavailable || !nodes.length}
+        <Button type="button" size="sm" variant="compact-outline" disabled={autoLayoutDisabled}
+          aria-label={hasLayoutSelection ? 'Auto-layout selection' : undefined}
+          title={hasLayoutSelection && selectedNodes.size < 2 ? 'Select at least two cards to arrange a selection' : `Arrange ${layoutScope} and save the positions automatically`}
+          onClick={() => autoLayout(direction)}>Auto-layout</Button>
+        <NativeSelect size="sm" aria-label="Auto-layout direction" title={`Change direction and arrange ${layoutScope}`} value={direction}
+          disabled={autoLayoutDisabled}
           onChange={event => {
             const next = event.target.value === 'TB' ? 'TB' : 'LR';
             setDirection(next);

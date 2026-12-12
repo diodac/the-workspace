@@ -797,6 +797,11 @@ app.whenReady().then(async () => {
       window.webContents.send(channels.taskPiStarted, event);
     }
   });
+  server.onPiConversationOpened(event => {
+    if (activeRoot === event.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
+      window.webContents.send(channels.piConversationOpened, event);
+    }
+  });
   server.onInboxChanged(snapshot => {
     if (activeRoot === snapshot.root && rendererReady && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
       window.webContents.send(channels.inboxChanged, snapshot);

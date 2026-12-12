@@ -5,7 +5,7 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { readAlertInput, type AlertInput } from '../../shared/pi-alerts';
 import { isTerminalKey } from '../../shared/desktop-api';
-import type { WorkspaceLinkResult } from '../../shared/workspace-links';
+import type { PiConversationResult, WorkspaceLinkResult } from '../../shared/workspace-links';
 
 export const notifyLocator = (profile: string) => join(profile, 'workspace-notify.json');
 
@@ -14,6 +14,7 @@ export async function startNotifyEndpoint(locator: string, handlers: {
   addInboxCase(token: string, input: unknown): Promise<void>;
   buildWorkspaceLink(token: string, input: unknown): Promise<WorkspaceLinkResult>;
   startTaskPi(token: string, input: unknown, signal: AbortSignal): Promise<WorkspaceLinkResult>;
+  resumePi(token: string, sessionId: unknown, signal: AbortSignal): Promise<PiConversationResult>;
   capturePiCanvas(token: string, file: unknown, signal: AbortSignal): Promise<string>;
   isPiAttended(token: string): boolean;
 }) {
@@ -43,13 +44,14 @@ export async function startNotifyEndpoint(locator: string, handlers: {
     const request = JSON.parse(input);
     if (!isTerminalKey(request?.token)) throw new Error('The source is not a Workspace Pi terminal.');
     if (request.attention === true) return { attended: handlers.isPiAttended(request.token) };
-    if (Object.hasOwn(request, 'startTaskPi') || Object.hasOwn(request, 'canvasScreenshot')) {
+    if (Object.hasOwn(request, 'startTaskPi') || Object.hasOwn(request, 'resumePi') || Object.hasOwn(request, 'canvasScreenshot')) {
       socket.setTimeout(30_000);
       const cancellation = new AbortController();
       socket.once('close', () => cancellation.abort());
       if (Object.hasOwn(request, 'canvasScreenshot')) {
         return { image: await handlers.capturePiCanvas(request.token, request.canvasScreenshot, cancellation.signal) };
       }
+      if (Object.hasOwn(request, 'resumePi')) return handlers.resumePi(request.token, request.resumePi, cancellation.signal);
       return { link: await handlers.startTaskPi(request.token, request.startTaskPi, cancellation.signal) };
     }
     if (Object.hasOwn(request, 'workspaceLink')) return { link: await handlers.buildWorkspaceLink(request.token, request.workspaceLink) };

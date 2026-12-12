@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { browserUrl } from '../shared/browser';
+import { githubPullRequest } from '../shared/web-url';
 import { inboxDeadlinePhase, lastInboxDeadlineThreshold } from '../shared/inbox-deadline';
 import { inboxSnoozeError, isInboxSnoozeTime } from '../shared/inbox-snooze';
 import { defaultInboxNowLimit, inboxNoteMaxLength, maxInboxNowLimit } from '../shared/inbox';
@@ -96,11 +97,12 @@ export function inboxFile(profile?: string) {
 
 function savedItem({ url, ...saved }: FileState['links'][number]): Item {
   if (!url) return { ...saved, provider: 'manual', editable: {} };
-  const { hostname, pathname } = new URL(url);
-  const provider: InboxProvider = hostname === 'slack.com' || hostname.endsWith('.slack.com') ? 'slack'
-    : hostname === 'github.com' && /^\/[^/]+\/[^/]+\/pull\/\d+(?:\/|$)/.test(pathname) ? 'github' : 'link';
-  return { ...saved, title: saved.title || (provider === 'slack' ? 'Follow up on Slack' : provider === 'github'
-    ? `Review ${pathname.split('/')[2]} #${pathname.split('/')[4]}` : `Follow up on ${hostname}`), provider, context: hostname,
+  const parsed = new URL(url);
+  const { hostname } = parsed;
+  const pr = githubPullRequest(parsed);
+  const provider: InboxProvider = hostname === 'slack.com' || hostname.endsWith('.slack.com') ? 'slack' : pr ? 'github' : 'link';
+  return { ...saved, title: saved.title || (provider === 'slack' ? 'Follow up on Slack' : pr
+    ? `Review ${pr.repository} #${pr.number}` : `Follow up on ${hostname}`), provider, context: hostname,
     editable: { url }, destination: { kind: 'web', url } };
 }
 

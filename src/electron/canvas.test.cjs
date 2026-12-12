@@ -208,7 +208,7 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
           });
           return { nodes: nodes.length, captions: captions.length, edges: paths.length, fits, hasWriter: !!window.workspace };
         })()`);
-        globalThis.canvasCaptures.push({ ...summary, visible: win.isVisible() });
+        globalThis.canvasCaptures.push({ ...summary, visible: win.isVisible(), cropped: !!args[0] });
         return capture(...args);
       };
     });
@@ -218,17 +218,42 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   const wideGraph = structuredClone(moved);
   wideGraph.layout[apiId] = { x: 100_000, y: 80_000 };
   wideGraph.layout[webId] = { x: -100_000, y: -80_000 };
+  wideGraph.nodes.find(node => node.id === webId).style = { fill: 'amber' };
   const wideBytes = JSON.stringify(wideGraph);
   await writeFile(wideFile, wideBytes);
-  for (const canvasScreenshot of [name, wideName]) {
+  async function capturePng(canvasScreenshot) {
     const reply = await requestHost(endpoint, token, { canvasScreenshot });
     assert.equal(reply.ok, true, reply.ok ? undefined : `${reply.error} ${JSON.stringify(await desktop.evaluate(() => globalThis.captureFailures))}`);
     const png = Buffer.from(reply.image, 'base64');
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-    assert.ok(png.readUInt32BE(16) > 500 && png.readUInt32BE(20) > 500);
+    return { image: reply.image, width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+  }
+  const all = await capturePng(name);
+  const wide = await capturePng({ file: wideName });
+  assert.ok(all.width > 500 && all.height > 500);
+  assert.deepEqual([wide.width, wide.height], [all.width, all.height]);
+  const at = wideGraph.layout[webId];
+  const region = { x: at.x - 32, y: at.y - 32, width: 172 + 64, height: 68 + 64 };
+  assert.match((await requestHost(endpoint, token, { canvasScreenshot: { file: wideName, nodeIds: [webId], region } })).error, /either region or nodeIds/);
+  assert.match((await requestHost(endpoint, token, { canvasScreenshot: { file: wideName, nodeIds: ['01a23c3b-348c-7996-9611-9fe7ab5b8b0c'] } })).error, /does not exist/);
+  const explicit = await capturePng({ file: wideName, region });
+  const byCard = await capturePng({ file: wideName, nodeIds: [webId] });
+  assert.ok(explicit.width < wide.width && explicit.height < wide.height, 'Fragment returns a cropped PNG, not a full viewport');
+  assert.deepEqual([explicit.width, explicit.height], [byCard.width, byCard.height]);
+  for (const { image } of [explicit, byCard]) {
+    const amberPixels = await desktop.evaluate(({ nativeImage }, data) => {
+      const bitmap = nativeImage.createFromBuffer(Buffer.from(data, 'base64')).toBitmap();
+      let count = 0;
+      for (let i = 0; i < bitmap.length; i += 4) {
+        const [blue, green, red] = [bitmap[i], bitmap[i + 1], bitmap[i + 2]];
+        if (red > blue + 20 && red > green + 2) count++;
+      }
+      return count;
+    }, image);
+    assert.ok(amberPixels > 2000, 'The distant card is actually visible and enlarged in the cropped PNG');
   }
   assert.deepEqual(await desktop.evaluate(({ BrowserWindow }) => ({ captures: globalThis.canvasCaptures, shown: globalThis.captureWindowShown, windows: BrowserWindow.getAllWindows().length })), {
-    captures: Array.from({ length: 2 }, () => ({ nodes: 2, captions: 1, edges: 1, fits: true, hasWriter: false, visible: false })), shown: false, windows: 1,
+    captures: [false, false, true, true].map(cropped => ({ nodes: 2, captions: 1, edges: 1, fits: !cropped, hasWriter: false, visible: false, cropped })), shown: false, windows: 1,
   });
   assert.equal(await transform(), view, 'Capturing must not change the live viewport');
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), moved);
@@ -264,7 +289,7 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await caption.getByText('READS_WRITES', { exact: true }).waitFor();
   const description = caption.getByText('Czyta i zapisuje dane', { exact: true });
   await description.waitFor();
-  await canvas.getByRole('button', { name: 'Auto-layout' }).hover();
+  await canvas.getByRole('combobox', { name: 'Connection style' }).hover();
   const captionContrast = await caption.evaluate(label => {
     const card = label.closest('.canvas-flow').querySelector('.react-flow__node');
     const theme = document.documentElement.dataset;
@@ -407,10 +432,42 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   assert.equal(await canvas.getByRole('button', { name: 'Retry autosave' }).count(), 0);
   await pending.waitFor({ state: 'hidden' });
 
-  await canvas.getByRole('button', { name: 'Auto-layout' }).click();
+  const fitDiagram = canvas.getByTestId('rf__controls').getByRole('button', { name: 'Fit diagram (0)', exact: true });
+  const blankCanvas = () => canvas.locator('.react-flow__pane').click({ position: { x: 8, y: 8 } });
+  await fitDiagram.click();
+  await blankCanvas();
+  await web.click();
+  const layoutSelection = canvas.getByRole('button', { name: 'Auto-layout selection', exact: true });
+  assert.ok(await layoutSelection.isDisabled(), 'One selected card must not fall back to arranging everything');
+  await page.keyboard.down(modifier);
+  try { await api.click(); } finally { await page.keyboard.up(modifier); }
+  await layoutSelection.click();
+  await canvas.getByText('Autosaved.', { exact: true }).waitFor();
+  const partialLayout = JSON.parse(await readFile(file, 'utf8')).layout;
+  assert.deepEqual(partialLayout[dbId], conflict.layout[dbId], 'Auto-layout selection leaves other cards where they are');
+  assert.notDeepEqual(partialLayout[apiId], conflict.layout[apiId]);
+  for (const axis of ['x', 'y']) {
+    assert.equal(Math.min(partialLayout[apiId][axis], partialLayout[webId][axis]), Math.min(conflict.layout[apiId][axis], conflict.layout[webId][axis]));
+  }
+  const otherDirection = await direction.inputValue() === 'LR' ? 'TB' : 'LR';
+  await direction.selectOption(otherDirection);
+  await page.waitForFunction(({ testId, previous }) => {
+    const node = document.querySelector(`[data-testid="${testId}"]`);
+    if (!node) return false;
+    const position = new DOMMatrix(node.style.transform);
+    return Math.round(position.e) !== previous.x || Math.round(position.f) !== previous.y;
+  }, { testId: `rf__node-${apiId}`, previous: partialLayout[apiId] });
+  await canvas.getByText('Autosaved.', { exact: true }).waitFor();
+  const rotated = JSON.parse(await readFile(file, 'utf8')).layout;
+  assert.deepEqual(rotated[dbId], conflict.layout[dbId], 'Changing auto-layout direction still respects the selection');
+  assert.equal(rotated[apiId][otherDirection === 'TB' ? 'x' : 'y'], rotated[webId][otherDirection === 'TB' ? 'x' : 'y']);
+
+  await fitDiagram.click();
+  await blankCanvas();
+  await canvas.getByRole('button', { name: 'Auto-layout', exact: true }).click();
   await canvas.getByText('Autosaved.', { exact: true }).waitFor();
   const arranged = JSON.parse(await readFile(file, 'utf8'));
-  assert.notDeepEqual(arranged.layout, conflict.layout);
+  assert.notDeepEqual(arranged.layout[dbId], conflict.layout[dbId], 'Without a selection, auto-layout still arranges the whole diagram');
   assert.deepEqual(arranged.layout, { [apiId]: await position(api), [webId]: await position(web), [dbId]: await position(db) });
   const left = piZone.getByRole('region', { name: 'Canvas' });
   await piZone.getByRole('button', { name: 'Add module' }).click();
@@ -475,5 +532,79 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await tooltip.waitFor();
   await descriptionIcon.press('Escape');
   await tooltip.waitFor({ state: 'hidden' });
+
+  await desktop.evaluate(({ shell }) => {
+    globalThis.canvasNodeOpenedLinks = [];
+    shell.openExternal = async href => { globalThis.canvasNodeOpenedLinks.push(href); };
+  });
+  const prUrl = 'https://github.com/acme/platform/pull/42/files';
+  const jiraUrl = 'https://acme.atlassian.net/browse/OPS-314';
+  const genericUrl = `https://example.com/runbooks/${'postgresql-'.repeat(12)}`;
+  const linkedGraph = structuredClone(savedDiagram);
+  const urlByNode = { [apiId]: prUrl, [webId]: jiraUrl, [dbId]: genericUrl };
+  const longTitle = 'PostgreSQL database migrations and audit logging across all environments';
+  for (const node of linkedGraph.nodes) {
+    node.props.url = urlByNode[node.id];
+    if (node.id === dbId) {
+      node.size = { width: 112, height: 48 };
+      node.style = { ...node.style, width: 4 };
+      node.props.name = longTitle;
+    }
+  }
+  await writeFile(`${file}.tmp`, JSON.stringify(linkedGraph));
+  await rename(`${file}.tmp`, file);
+  const pr = api.getByRole('link', { name: 'GitHub pull request #42' });
+  const jira = web.getByRole('link', { name: 'Jira issue OPS-314' });
+  const generic = db.getByRole('link', { name: genericUrl, exact: true });
+  await pr.locator('[data-brand="github"]').waitFor();
+  await jira.locator('[data-brand="jira"]').waitFor();
+  assert.equal(await pr.textContent(), '#42');
+  assert.equal(await jira.textContent(), 'OPS-314');
+  assert.equal(await generic.getAttribute('title'), genericUrl);
+  const title = db.getByText(longTitle, { exact: true });
+  assert.equal(await title.getAttribute('title'), longTitle);
+  const titleRows = await title.evaluate(element => {
+    const card = element.closest('.react-flow__node');
+    const measure = () => {
+      const style = getComputedStyle(element);
+      const titleBox = element.getBoundingClientRect();
+      const tags = card.querySelector('.canvas-card-tags').getBoundingClientRect();
+      return { limit: Number(style.webkitLineClamp), lines: element.offsetHeight / parseFloat(style.lineHeight),
+        aboveTags: titleBox.bottom <= tags.top + 0.1 };
+    };
+    const compact = measure();
+    const before = card.style.height;
+    try {
+      card.style.height = '90px';
+      return { compact, taller: measure() };
+    } finally { card.style.height = before; }
+  });
+  assert.deepEqual(titleRows.compact, { limit: 1, lines: 1, aboveTags: true });
+  assert.ok(titleRows.taller.limit > 1 && titleRows.taller.lines === titleRows.taller.limit && titleRows.taller.aboveTags,
+    'The title grows by complete lines while staying above the footer');
+  assert.equal(await generic.evaluate(link => {
+    const tag = link.previousElementSibling;
+    const card = link.closest('.react-flow__node');
+    const linkBox = link.getBoundingClientRect();
+    const tagBox = tag?.getBoundingClientRect();
+    const cardBox = card.getBoundingClientRect();
+    return tag?.textContent === 'Database' && tagBox.bottom <= linkBox.top + 0.1
+      && tagBox.top > cardBox.top && linkBox.bottom <= cardBox.bottom;
+  }), true, 'Even on a compact card the tag row precedes a separate, visible link row');
+  assert.equal(await generic.locator('span').evaluate(span => {
+    const style = getComputedStyle(span);
+    return style.whiteSpace === 'nowrap' && style.textOverflow === 'ellipsis' && span.scrollWidth > span.clientWidth;
+  }), true, 'A long URL is clipped to one visible line');
+  await canvas.getByTestId('rf__controls').getByRole('button', { name: 'Fit diagram (0)', exact: true }).click();
+  await pr.click();
+  await jira.press('Enter');
+  await generic.click();
+  const openedLinks = await desktop.evaluate(async () => {
+    const deadline = Date.now() + 2000;
+    while (globalThis.canvasNodeOpenedLinks.length < 3 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    return globalThis.canvasNodeOpenedLinks;
+  });
+  assert.deepEqual(openedLinks, [prUrl, jiraUrl, genericUrl]);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), linkedGraph, 'Opening links does not change the Canvas');
   assert.deepEqual(errors, []);
 });

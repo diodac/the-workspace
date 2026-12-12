@@ -16,7 +16,7 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
   signal?.throwIfAborted();
 
   const maxReply = Object.hasOwn(fields, 'canvasScreenshot') ? 2 * 1024 * 1024 : 4096;
-  return new Promise<{ attended: boolean; link?: { href: string; label: string }; image?: string }>((resolve, reject) => {
+  return new Promise<{ attended: boolean; link?: { href: string; label: string }; reference?: string; image?: string }>((resolve, reject) => {
     const socket = createConnection(endpoint);
     const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
     const notConfirmed = `The Workspace did not confirm the ${subject} request.`;
@@ -38,6 +38,7 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
         if (reply?.ok === true) {
           const { href, label } = reply.link ?? {};
           resolve({ attended: reply.attended === true, link: typeof href === 'string' && typeof label === 'string' ? { href, label } : undefined,
+            reference: Object.hasOwn(fields, 'resumePi') && typeof reply.reference === 'string' ? reply.reference : undefined,
             image: typeof reply.image === 'string' && Object.hasOwn(fields, 'canvasScreenshot') ? reply.image : undefined });
         }
         else fail(typeof reply?.error === 'string' ? reply.error : notConfirmed);

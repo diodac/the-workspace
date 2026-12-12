@@ -10,7 +10,7 @@ import type { WorkspaceInventory, WorkspaceReader } from '../workspace-cli';
 import { workspaceSettingsPath } from '../workspace-settings';
 import type { PiProcess } from '../../shared/runtime-status';
 import type { AlertSource } from '../../shared/pi-alerts';
-import { currentPiConversation, preparePiSleep, requestPiSleep } from './pi-channel';
+import { currentPiConversation, hasPiPeerEndpoint, preparePiSleep, requestPiSleep } from './pi-channel';
 import { createPiSleepStore, verifyPiSleepPoint, type SleepingPi } from './pi-sleep-store';
 import type { InboxConversation } from './pi-inbox-state';
 import { trackCompletedTurn } from './completed-turn';
@@ -24,6 +24,8 @@ const sessionLabel = 'workspace-app-session';
 const piTaskLabel = 'workspace-app-pi-task';
 const generalTabLabel = 'workspace-app-general-tab';
 const moduleLabel = 'workspace-app-terminal-key';
+const conversationLabel = 'workspace-app-resumed-conversation';
+const conversationMarker = (root: string, id: string) => createHash('sha256').update(JSON.stringify([root, id])).digest('hex');
 const sessionName = (key: string) => `ws-${key.slice(0, 29)}`;
 const headlessSize: TerminalSize = { cols: 100, rows: 30 };
 const headlessColors: TerminalColors = { foreground: '#fafafa', background: '#0a0a0a', cursor: '#fafafa' };
@@ -542,7 +544,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
   }
 
   async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, colors: TerminalColors, terminalKey: string,
-    launch?: { sessionFile: string } | { prompt: string; checkScope(): void }): Promise<OpenSession> {
+    launch?: { sessionFile: string; marker: string; checkScope(): void } | { prompt: string; checkScope(): void }): Promise<OpenSession> {
     let sessionFile = launch && 'sessionFile' in launch ? launch.sessionFile : undefined;
     const cwd = context.kind === 'task' ? await taskDirectory(root, context.id) : await realpath(root);
     // Keep task session keys stable; workspace sessions have their own namespace.
@@ -562,6 +564,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     const [taskKey] = taskKeys;
     if (program === 'pi') {
       labels[moduleLabel] = terminalKey;
+      if (launch && 'marker' in launch) labels[conversationLabel] = launch.marker;
       if (context.kind === 'workspace') labels[generalTabLabel] = context.id;
       else if (taskKey) labels[piTaskLabel] = taskKey;
     }
@@ -599,7 +602,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     });
     try {
       const startup = launch && 'prompt' in launch ? launch : undefined;
-      startup?.checkScope();
+      launch?.checkScope();
       // A leading slash in the assignment must not become a Pi command.
       const args = sessionFile ? ['--session', sessionFile] : startup ? ['--', `Task assignment:\n\n${startup.prompt}`] : [];
       const address = await peer.launch({ argv: [...plan.argv, ...args], cwd, size, colors, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
@@ -623,52 +626,80 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
   }
 
   const conversationOpens = new Map<string, Promise<AlertSource>>();
-  async function openConversation(root: string, record: InboxConversation): Promise<AlertSource> {
+  async function confirmConversation(channel: string | undefined, sessionId: string, checkScope: () => void, requirePeer = false) {
+    if (!channel) throw new Error('The Workspace Pi integration is unavailable.');
+    const deadline = Date.now() + 10_000;
+    do {
+      checkScope();
+      const activeId = await currentPiConversation(channel).catch(() => undefined);
+      checkScope();
+      if (activeId && activeId !== sessionId) throw new Error('The terminal is no longer displaying the requested Pi conversation.');
+      if (activeId === sessionId && (!requirePeer || await hasPiPeerEndpoint(channel))) { checkScope(); return; }
+      await delay(50);
+    } while (Date.now() < deadline);
+    throw new Error('The requested Pi conversation did not become ready. Check its terminal before retrying.');
+  }
+
+  async function openConversation(root: string, sessionId: string, record?: InboxConversation, signal?: AbortSignal): Promise<AlertSource> {
     const scope = observation;
     if (!scope || scope.root !== root) throw new Error('The active workspace changed.');
+    const checkScope = () => {
+      signal?.throwIfAborted();
+      if (observation !== scope) throw new Error('The active workspace changed.');
+    };
+    checkScope();
     await restoreActivity(scope);
     const peer = await provider.connect();
+    const marker = conversationMarker(root, sessionId);
     try {
-      if (observation !== scope) throw new Error('The active workspace changed.');
+      checkScope();
       const terminals = await peer.list();
       const byAddress = new Map(terminals.map(terminal => [terminal.address, terminal]));
       const candidates = [...scope.screens.values()].flatMap(({ context, sessions }) => [...sessions].flatMap(([address, agent]) => {
         const terminal = byAddress.get(address);
         const channel = terminal && terminal.activity.state !== 'exited' && piChannelFromLabels(terminal.labels);
         return agent.coreId === peer.coreId && agent.session.kind === 'pi-session' && channel
-          ? [{ channel, source: { context, address, coreId: peer.coreId, session: agent.session } }] : [];
+          ? [{ channel, resuming: terminal.labels[conversationLabel] === marker, source: { context, address, coreId: peer.coreId, session: agent.session } }] : [];
       }));
-      const live = (await Promise.all(candidates.map(async ({ channel, source }) =>
-        await currentPiConversation(channel).catch(() => undefined) === record.sessionId ? source : undefined))).find(Boolean);
-      if (observation !== scope) throw new Error('The active workspace changed.');
-      if (live) return live;
+      const conversations = await Promise.all(candidates.map(async candidate => ({ ...candidate,
+        id: await currentPiConversation(candidate.channel).catch(() => undefined),
+      })));
+      checkScope();
+      const live = conversations.find(candidate => candidate.id === sessionId);
+      if (live) return live.source;
+      // A launch may outlive a timed-out request or an app restart. Do not start a second Pi while its channel is coming up.
+      const starting = conversations.find(candidate => candidate.resuming && !candidate.id);
+      if (starting) {
+        await confirmConversation(starting.channel, sessionId, checkScope);
+        return starting.source;
+      }
 
       await scope.sleep?.ready;
-      if (observation !== scope) throw new Error('The active workspace changed.');
-      const saved = [...scope.sleep?.records.values() ?? []].find(entry => entry.sessionId === record.sessionId && entry.taskId === record.taskId);
-      if (saved) {
-        const context: TerminalContext = { kind: 'task', id: saved.taskId };
-        const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, saved.terminalKey, { sessionFile: record.sessionFile });
-        if (!opened.session) throw new Error('Could not resume the Pi conversation.');
-        observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank, undefined, browserEndpoint(peer.coreId, opened, opened.session));
-        return { context, address: opened.address, coreId: peer.coreId, session: opened.session };
-      }
-      const file = await openFile(record.sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
+      checkScope();
+      const sleeping = [...scope.sleep?.records.values() ?? []].find(entry => entry.sessionId === sessionId && (!record || entry.taskId === record.taskId));
+      const sessionFile = sleeping?.sessionFile ?? record?.sessionFile;
+      if (!sessionFile) throw new Error('This saved Pi conversation is not recorded in the active workspace.');
+      const file = await openFile(sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
       if (!file) throw new Error('The original Pi conversation file is no longer available.');
       try {
         const buffer = Buffer.alloc(16 * 1024);
         const { bytesRead } = (await file.stat()).isFile() ? await file.read(buffer, 0, buffer.length, 0) : { bytesRead: 0 };
         const newline = buffer.subarray(0, bytesRead).indexOf(10);
         const header = newline > 0 ? JSON.parse(buffer.toString('utf8', 0, newline)) : null;
-        if (header?.type !== 'session' || header.id !== record.sessionId) throw new Error('Mismatched conversation.');
+        if (header?.type !== 'session' || header.id !== sessionId) throw new Error('Mismatched conversation.');
       } catch { throw new Error('The original Pi conversation file could not be verified.'); }
       finally { await file.close(); }
-      if (observation !== scope) throw new Error('The active workspace changed.');
-      const context: TerminalContext = record.taskId ? { kind: 'task', id: record.taskId } : { kind: 'workspace', id: record.tabId ?? randomUUID() };
-      const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, randomUUID(), { sessionFile: record.sessionFile });
-      if (!opened.session) throw new Error('Could not resume the Pi conversation.');
-      observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank, undefined, browserEndpoint(peer.coreId, opened, opened.session));
-      return { context, address: opened.address, coreId: peer.coreId, session: opened.session };
+      checkScope();
+      const taskId = sleeping?.taskId ?? record?.taskId;
+      const context: TerminalContext = taskId ? { kind: 'task', id: taskId } : { kind: 'workspace', id: record?.tabId ?? randomUUID() };
+      return await withContext(root, context, async () => {
+        checkScope();
+        const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, sleeping?.terminalKey ?? randomUUID(), { sessionFile, marker, checkScope });
+        if (!opened.session) throw new Error('Could not resume the Pi conversation.');
+        observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank, undefined, browserEndpoint(peer.coreId, opened, opened.session));
+        await confirmConversation(opened.piChannel, sessionId, checkScope);
+        return { context, address: opened.address, coreId: peer.coreId, session: opened.session };
+      }, true);
     } finally { peer.close(); }
   }
 
@@ -762,14 +793,26 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       return [...views.values()].some(view => view.root === root && view.visible
         && view.session?.kind === 'pi-session' && view.notifyToken === token);
     },
-    openConversation(root: string, record: InboxConversation) {
-      const key = JSON.stringify([root, record.sessionId]);
+    openConversation(root: string, sessionId: string, record?: InboxConversation, signal?: AbortSignal) {
+      const key = JSON.stringify([root, sessionId]);
       const existing = conversationOpens.get(key);
       if (existing) return existing;
-      const pending = (record.taskId ? withContext(root, { kind: 'task', id: record.taskId }, () => openConversation(root, record), true)
-        : openConversation(root, record)).finally(() => conversationOpens.delete(key));
+      const pending = openConversation(root, sessionId, record, signal).finally(() => conversationOpens.delete(key));
       conversationOpens.set(key, pending);
       return pending;
+    },
+    async confirmConversationPeer(root: string, source: AlertSource, sessionId: string, signal: AbortSignal) {
+      const scope = observation;
+      const checkScope = () => {
+        signal.throwIfAborted();
+        if (!scope || scope.root !== root || observation !== scope) throw new Error('The active workspace changed.');
+      };
+      checkScope();
+      const peer = await provider.connect();
+      try {
+        const terminal = await findAlertTerminal(peer, source);
+        await confirmConversation(terminal && piChannelFromLabels(terminal.labels), sessionId, checkScope, true);
+      } finally { peer.close(); }
     },
     async identifyAlertSource(root: string, token: string): Promise<AlertSource | undefined> {
       const scope = observation;

@@ -57,6 +57,6 @@ layout=$(cv read-layout) || exit 1
 cv move-nodes "$(jq -nc --arg revision "$(jq -er '.revision' <<<"$layout")" --arg id "$redis" '{revision:$revision,positions:{($id):{x:320,y:480}}}')" && cv read-layout
 ```
 
-If the revision is stale, re-read and recompute the move. For a visual check, use `workspace_canvas_screenshot` when available; it renders the saved diagram without changing the open view.
+If the revision is stale, re-read and recompute the move. For a visual check, use `workspace_canvas_screenshot` when available; it renders the saved diagram without changing the open view. If the full diagram is too dense, pass a group of `nodeIds` resolved with `cv read`, or a `region` in Canvas coordinates based on `cv read-layout`. Use only one of these framing options at a time.
 
 Other supported writes: `add-edge` (`id`, `from`, `to`, `label`, optional `description`), `set-edge-description` (`id`, `description`), and `set-style` for edges as well as nodes. Do not promise GUI-only operations such as undo through this CLI. See the app checkout's `prototypes/canvas/README.md` for palette values and examples.

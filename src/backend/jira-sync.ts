@@ -1,5 +1,6 @@
 import type { JiraSyncUpdate, TaskSummary } from '../shared/desktop-api';
 import type { JiraCredentials } from '../shared/jira-config';
+import { jiraBrowseIssueKey } from '../shared/jira-links';
 import type { JiraSyncStatus } from '../shared/runtime-status';
 import { webUrl } from '../shared/web-url';
 import type { TagEdits, WorkspaceReader } from './workspace-cli';
@@ -14,7 +15,7 @@ function issueKey(task: TaskSummary, site: string): string | undefined {
   const link = task.jiraLinks?.find(({ kind }) => kind === 'Task');
   if (task.archived || task.error !== null || !link) return;
   const url = webUrl(link.href);
-  if (url?.origin === site) return /^\/browse\/([A-Z][A-Z0-9]*-\d+)\/?$/i.exec(url.pathname)?.[1].toUpperCase();
+  if (url?.origin === site) return jiraBrowseIssueKey(url);
 }
 
 function statusEdit(tags: string[], status: string): TagEdits | undefined {

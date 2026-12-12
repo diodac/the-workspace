@@ -38,6 +38,47 @@
   pointer-events: none;
 }
 
+.canvas-flow .react-flow__node-card {
+  container: canvas-card / size;
+}
+
+.canvas-card-content {
+  --canvas-title-line: 1rem;
+  --canvas-footer-line: 1rem;
+  --canvas-footer-rows: 0;
+  --canvas-footer-height: calc(var(--canvas-footer-line) * var(--canvas-footer-rows));
+  --canvas-max-inset: 8px;
+  --canvas-inset: clamp(0px, calc((100cqh - var(--canvas-title-line) - var(--canvas-footer-height)) / 2), var(--canvas-max-inset));
+  padding-block: var(--canvas-inset);
+}
+
+.canvas-card-content:has(.canvas-card-tags, .canvas-card-link) { --canvas-footer-rows: 1; }
+.canvas-card-content:has(.canvas-card-link) {
+  --canvas-max-inset: 1px;
+  --canvas-footer-line: 0.875rem;
+}
+.canvas-card-content:has(.canvas-card-tags):has(.canvas-card-link) { --canvas-footer-rows: 2; }
+
+/* A thick border on the shortest card leaves room for a title and two compact footer rows. */
+@container canvas-card (height < 2.75rem) {
+  .canvas-card-content:has(.canvas-card-tags):has(.canvas-card-link) { --canvas-footer-line: 0.75rem; }
+}
+
+.canvas-card-footer { line-height: var(--canvas-footer-line); }
+.canvas-card-footer svg[data-brand] { width: var(--canvas-footer-line); height: var(--canvas-footer-line); }
+/* Keep the link clickable where a bottom port overlaps the interior of a short card. */
+.canvas-card-link { position: relative; z-index: 1; }
+
+.canvas-card-title {
+  --canvas-title-space: calc(100cqh - 2 * var(--canvas-inset) - var(--canvas-footer-height));
+  display: -webkit-box;
+  overflow: hidden;
+  line-height: var(--canvas-title-line);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  -webkit-line-clamp: max(1, round(down, calc(var(--canvas-title-space) / var(--canvas-title-line)), 1));
+}
+
 .canvas-flow .react-flow__node-card.selected {
   box-shadow: var(--xy-node-boxshadow-selected);
 }

@@ -193,6 +193,12 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     openTab({ kind: 'task', id: task.id });
   }, [openTab, refreshCatalog]);
 
+  useLayoutEffect(() => window.workspace.onPiConversationOpened(({ root: eventRoot, source, key }) => {
+    if (eventRoot !== root) return;
+    const request = ++navigation.current;
+    void openPiSource(request, source, { kind: 'navigation-source', key }).catch(console.error);
+  }), [openPiSource, root]);
+
   const openWorkspaceLink = useCallback(async (href: string, signal?: AbortSignal) => {
     if (!root || signal?.aborted) return;
     const link = parseWorkspaceNavigationLink(href);

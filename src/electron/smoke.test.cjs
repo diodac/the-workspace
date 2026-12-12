@@ -29,6 +29,14 @@ const hcBinary = process.env.WORKSPACE_TEST_HC_BIN;
 const piBinary = process.env.WORKSPACE_TEST_PI_BIN;
 const adapterSource = process.env.WORKSPACE_TEST_MCP_ADAPTER && path.resolve(process.env.WORKSPACE_TEST_MCP_ADAPTER);
 
+async function offlinePiHome(scratch) {
+  const directory = path.join(scratch, 'pi-home');
+  await mkdir(directory, { mode: 0o700 });
+  // The first-run animation intercepts input during startup in newer Pi versions.
+  await writeFile(path.join(directory, 'settings.json'), JSON.stringify({ radiusIntroShown: true }));
+  return directory;
+}
+
 async function launchDesktop(profile, env) {
   const desktop = await _electron.launch({
     executablePath: electron,
@@ -567,7 +575,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listCanvases', 'listFiles',
       'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
       'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onInboxChanged', 'onJiraSyncUpdate',
-      'onOpenSettings', 'onPiAlertsChanged', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
+      'onOpenSettings', 'onPiAlertsChanged', 'onPiConversationOpened', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
       'openBrowserExternally', 'openInboxItem', 'openMcpAppLink', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
       'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories',
       'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow',
@@ -1739,7 +1747,7 @@ async function withWorkspaceLinkFixture(run, { general = false } = {}) {
         });
       }
     `);
-    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(path.join(scratch, 'pi-home'))}\nexec ${quote(piBinary)} --offline --no-approve --model fixture/terminal-link-test --no-extensions --no-skills --no-themes --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(await offlinePiHome(scratch))}\nexec ${quote(piBinary)} --offline --no-approve --model fixture/terminal-link-test --no-extensions --no-skills --no-themes --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
     const core = await get('server', 'start', '--json');
     started = true;
     assert.equal(core.live, 0, 'Only use an isolated test core');
@@ -2890,7 +2898,7 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
   }
 });
 
-test('Pi alerts return to the source and Pi can add a follow-up to the Inbox', { timeout: 45_000, skip: !hcBinary || !piBinary || process.platform === 'win32' }, async () => {
+test('Pi alerts, saved conversations and authorized peer follow-ups work in Workspace', { timeout: 65_000, skip: !hcBinary || !piBinary || process.platform === 'win32' }, async () => {
   const scratch = await mkdtemp('/tmp/ws-alerts-');
   const root = await realpath(scratch).then(dir => path.join(dir, 'workspace'));
   const profile = path.join(scratch, 'profile');
@@ -2906,18 +2914,29 @@ test('Pi alerts return to the source and Pi can add a follow-up to the Inbox', {
   try {
     await Promise.all([createFixture(root), mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 })]);
     await writeFile(extension, `
+      import { writeFileSync } from 'node:fs';
+      import { join } from 'node:path';
       import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
       export default function(pi) {
+        pi.on('tool_result', event => {
+          if (event.toolName === 'workspace_resume_pi') {
+            writeFileSync(join(${JSON.stringify(scratch)}, event.toolCallId + '.json'), JSON.stringify(event));
+          }
+        });
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         pi.registerProvider('fixture', {
           baseUrl: 'http://127.0.0.1', apiKey: 'fixture', api: 'fixture-alerts',
           models: [{ id: 'offline-test', name: 'Offline Test', reasoning: false, input: ['text'], cost, contextWindow: 32000, maxTokens: 2048 }],
           streamSimple(model, context) {
             const stream = createAssistantMessageEventStream();
+            const messages = JSON.stringify(context.messages);
+            const received = process.cwd().endsWith('/first') && messages.includes('Resume fixture peer request');
             const user = context.messages.findLast(({ role }) => role === 'user');
-            const { id, tool = 'workspace_notify', ...args } = JSON.parse(typeof user.content === 'string' ? user.content : user.content[0].text);
-            const replied = context.messages.some(({ toolCallId }) => toolCallId === id);
-            const content = replied ? [{ type: 'text', text: 'Alert fixture done ' + id }] : [{ type: 'toolCall', id, name: tool, arguments: args }];
+            const { id, tool = 'workspace_notify', ...args } = received ? { id: 'peer-received' }
+              : JSON.parse(typeof user.content === 'string' ? user.content : user.content[0].text);
+            const replied = received || context.messages.some(({ toolCallId }) => toolCallId === id);
+            const answer = received && messages.includes('Alert fixture done add-case') ? 'Original conversation received the follow-up' : 'Alert fixture done ' + id;
+            const content = replied ? [{ type: 'text', text: answer }] : [{ type: 'toolCall', id, name: tool, arguments: args }];
             const stopReason = replied ? 'stop' : 'toolUse';
             const message = { role: 'assistant', content, stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
               usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { ...cost, total: 0 } } };
@@ -2937,7 +2956,7 @@ test('Pi alerts return to the source and Pi can add a follow-up to the Inbox', {
         });
       }
     `);
-    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(path.join(scratch, 'pi-home'))}\nexec ${quote(piBinary)} --offline --no-approve --no-extensions --no-skills --no-prompt-templates --model fixture/offline-test -e ${quote(extension)} "$@"\n`, { mode: 0o700 });
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(await offlinePiHome(scratch))}\nexec ${quote(piBinary)} --offline --no-approve --no-extensions --no-skills --no-prompt-templates --model fixture/offline-test -e ${quote(extension)} "$@"\n`, { mode: 0o700 });
     const core = await hc('server', 'start', '--json');
     coreStarted = true;
     assert.equal(core.live, 0);
@@ -3167,6 +3186,42 @@ test('Pi alerts return to the source and Pi can add a follow-up to the Inbox', {
     await hc('send', '--wait', '--timeout', '6', '--json', resumed.address,
       JSON.stringify({ id: 'hidden-turn', title: 'Hidden turn', message: 'Check hidden terminal attention.' }));
     await expectCompletion(background, 'ready');
+    await hc('kill', resumed.address, '--json');
+    await page.getByRole('button', { name: /^Second task/ }).click();
+    const callerPanel = page.getByRole('tabpanel', { name: /^Second task/ });
+    await callerPanel.locator('.xterm-rows').getByText('offline-test', { exact: false }).waitFor();
+    const [caller] = await running();
+    async function requestResume(id, sessionId) {
+      await hc('send', '--wait', '--timeout', '6', '--json', caller.address, JSON.stringify({ id, tool: 'workspace_resume_pi', sessionId }));
+      const marker = path.join(scratch, `${id}.json`);
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const reply = await readFile(marker, 'utf8').then(JSON.parse, () => undefined);
+        if (reply) return reply;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.fail('The resume tool did not return a result');
+    }
+    const unknown = await requestResume('resume-unknown', 'not-in-this-workspace');
+    assert.equal(unknown.isError, true);
+    assert.equal((await running()).length, 1);
+    const opened = await requestResume('resume-saved', conversationId);
+    assert.equal(opened.isError, false);
+    const output = opened.content.map(({ text }) => text).join('\n');
+    assert.ok(output.includes(originalHref));
+    const reference = output.match(/Pi session: Herdr terminal (t[a-z0-9]+) \(core ID: [a-f0-9]{32}\)/);
+    assert.ok(reference);
+    assert.notEqual(reference[1], resumed.address);
+    await first.and(page.locator('[aria-selected="true"]')).waitFor();
+    const reopenedRows = page.getByRole('tabpanel', { name: /^First task/ }).locator('.xterm-rows');
+    await reopenedRows.getByText('Alert fixture done hidden-turn', { exact: false }).waitFor();
+    const reopened = await requestResume('resume-live', conversationId);
+    assert.equal(reopened.isError, false);
+    assert.ok(reopened.content.some(({ text }) => text.includes(reference[0])));
+    assert.deepEqual((await running()).map(({ address }) => address).sort(), [caller.address, reference[1]].sort());
+    await hc('send', '--wait', '--timeout', '6', '--json', caller.address, JSON.stringify({ id: 'resume-peer', tool: 'workspace_delegate',
+      mode: 'peer', target: reference[0], task: 'Resume fixture peer request' }));
+    await page.getByRole('tabpanel', { name: /^First task/ }).locator('.xterm-rows').getByText('Original conversation received the follow-up', { exact: false }).waitFor();
   } finally {
     try { await desktop?.close(); }
     finally {

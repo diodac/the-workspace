@@ -23,6 +23,7 @@ export const isTerminalLink = (href: unknown): href is TerminalLink => !!parseTe
 export type PiNavigationLink = { kind: 'live-pi'; ref: TerminalLinkRef } | { kind: 'pi-conversation'; sessionId: string };
 export type WorkspaceNavigationLink = { kind: 'task'; id: string } | PiNavigationLink;
 export type WorkspaceLinkResult = { href: string; label: string };
+export type PiConversationResult = { link: WorkspaceLinkResult; reference: string };
 
 export function parsePiNavigationLink(href: string): PiNavigationLink | undefined {
   const prefix = 'workspace://pi/live/';

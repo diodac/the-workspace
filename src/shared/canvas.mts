@@ -185,6 +185,23 @@ export function arrangeCanvas(diagram: CanvasDiagram, measure?: (edge: CanvasEdg
   return dagrePositions(diagram, measure, direction);
 }
 
+export function arrangeCanvasSelection(diagram: CanvasDiagram, selected: ReadonlySet<string>,
+  measure?: (edge: CanvasEdge) => LabelSize | undefined, direction: LayoutDirection = 'LR'): CanvasPositions {
+  const nodes = diagram.nodes.filter(({ id }) => selected.has(id));
+  if (nodes.length < 2) return {};
+  const edges = diagram.edges.filter(({ from, to }) => selected.has(from) && selected.has(to));
+  const positions = Object.entries(dagrePositions({ nodes, edges }, measure, direction));
+  // Anchor the new layout to the selection, translating it as a block at coordinate limits.
+  const offset = (axis: keyof CanvasPosition) => {
+    const oldStart = Math.min(...nodes.map(({ id }) => diagram.layout[id][axis]));
+    const coordinates = positions.map(([, position]) => position[axis]);
+    const start = Math.min(...coordinates), end = Math.max(...coordinates);
+    return Math.max(-maxCoordinate - start, Math.min(maxCoordinate - end, oldStart - start));
+  };
+  const dx = offset('x'), dy = offset('y');
+  return Object.fromEntries(positions.map(([id, { x, y }]) => [id, { x: x + dx, y: y + dy }]));
+}
+
 export function canvasPositionPatch(saved: CanvasPositions, nodes: readonly { id: string; position: CanvasPosition }[]): CanvasPositions {
   const quantize = (value: number) => Math.min(maxCoordinate, Math.max(-maxCoordinate, Math.round(value)));
   const patch: CanvasPositions = {};
