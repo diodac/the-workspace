@@ -1,8 +1,8 @@
-import { isCanvasFileName } from '../../shared/canvas.mts';
+import { isCanvasPath, type CanvasFileName } from '../../shared/canvas.mts';
 import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
 import { readBrowserUrls, restoreBrowserLayout } from './browser-layout';
 import { isTerminalLink, type TerminalLink } from '../../shared/workspace-links';
-import { addModule, createZone, findZone } from '../layout/zone-tree';
+import { activateModule, addModule, createZone, findZone, setModuleState } from '../layout/zone-tree';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { isMcpAppsModule, type McpAppsModule } from './mcp-apps';
@@ -20,7 +20,7 @@ export type TaskLayout = PreviewLayout<TaskModule> & { seenSubagents: string[]; 
 
 export function canvasDocument(state: unknown) {
   const file = state && typeof state === 'object' && 'file' in state ? state.file : undefined;
-  return isCanvasFileName(file) ? file : undefined;
+  return isCanvasPath(file) ? file : undefined;
 }
 
 export function taskLayoutKey(root: string, taskId: string, archived: boolean) {
@@ -44,6 +44,19 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
   } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
   return { seenSubagents: [], browserUrls: {}, filePreviews: {}, tree: createZone(crypto.randomUUID(),
     { id: (startWithPi ? firstPiKey : undefined) ?? crypto.randomUUID(), value: startWithPi ? 'pi' : 'briefing' }) };
+}
+
+export function placeCanvas(layout: TaskLayout, file: CanvasFileName, newId: string): TaskLayout {
+  const matches = (module: { value: TaskModule; state?: unknown }) => module.value === 'canvas' && canvasDocument(module.state) === file;
+  const empty = (module: { value: TaskModule; state?: unknown }) => module.value === 'canvas' && !canvasDocument(module.state);
+  const preferred = findZone(layout.tree, zone => zone.id === layout.maximizedZone) ?? findZone(layout.tree, () => true)!;
+  const existingZone = findZone(layout.tree, zone => zone.modules.some(matches));
+  const zone = existingZone ?? preferred;
+  const existing = zone.modules.find(existingZone ? matches : empty);
+  const moduleId = existing?.id ?? newId;
+  const tree = existing ? activateModule(setModuleState(layout.tree, moduleId, { file }), zone.id, moduleId)
+    : addModule<TaskModule>(layout.tree, zone.id, { id: moduleId, value: 'canvas', state: { file } });
+  return { ...layout, tree, maximizedZone: layout.maximizedZone ? zone.id : undefined };
 }
 
 export function addStartedPi(layout: TaskLayout, keys: string[], select: boolean): TaskLayout {

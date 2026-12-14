@@ -2,7 +2,7 @@ import { Background, ConnectionMode, Controls, Handle, MarkerType, NodeResizeCon
 import '@xyflow/react/dist/style.css';
 import './canvas.css';
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { defaultCanvasNodeLabel, defaultCanvasRelation, arrangeCanvas, arrangeCanvasSelection, canvasFileNameError, canvasNodeEdit, canvasPositionPatch, canvasSuffix, card, formatExtraProps, inferLayoutDirection, isCanvasFileName, maxCoordinate, minCardSize, maxCardSize, type CanvasFileName, type CanvasPosition, type CanvasSnapshot, type LayoutDirection } from '../../shared/canvas.mts';
+import { defaultCanvasNodeLabel, defaultCanvasRelation, arrangeCanvas, arrangeCanvasSelection, canvasPathError, canvasNodeEdit, canvasPositionPatch, canvasSuffix, card, formatExtraProps, inferLayoutDirection, isCanvasPath, maxCanvasPathLength, maxCoordinate, minCardSize, maxCardSize, type CanvasFileName, type CanvasPosition, type CanvasSnapshot, type LayoutDirection } from '../../shared/canvas.mts';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../ui/shadcn/dialog';
 import { Lightbulb, ListPlus, MessageSquare, Plus, Search, Undo2 } from 'lucide-react';
 import { BrowserLinkNavigation } from '../browser-link-navigation';
@@ -100,8 +100,10 @@ const sessions = createCanvasSessions((root, taskId, file) => ({
 }));
 
 type TaskScope = { root: string; taskId: string };
+type CanvasOpenRequest = import('../../shared/canvas-inspection').CanvasOpenRequest;
+type FitRequest = { fitRequest?: CanvasOpenRequest; onFit?(request: CanvasOpenRequest): void };
 
-export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setShowCreate, visible }: TaskScope & {
+export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setShowCreate, visible, fitRequest, onFit }: TaskScope & FitRequest & {
   selectedFile?: CanvasFileName; onSelect(file: CanvasFileName): void;
   showCreate: boolean; setShowCreate(open: boolean): void;
   visible: boolean;
@@ -135,7 +137,7 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
     event.preventDefault();
     if (creating) return;
     const file = `${name.trim()}${canvasSuffix}`;
-    if (!isCanvasFileName(file)) { setCreateError(canvasFileNameError); return; }
+    if (!isCanvasPath(file)) { setCreateError(canvasPathError); return; }
     setCreating(true);
     setCreateError('');
     try {
@@ -153,7 +155,7 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
   return <TooltipProvider delayDuration={250}><section aria-label="Canvas" className="flex min-h-0 min-w-0 flex-1 flex-col">
     {(!selectedFile || showCreate || listError || (files && !files.includes(selectedFile))) && <header className="flex flex-wrap items-center gap-2 border-b border-border p-2">
       <select aria-label="Canvas document" value={selectedFile ?? ''} disabled={creating} className="min-w-0 max-w-full rounded border border-border bg-background px-1 text-xs"
-        onChange={event => { if (isCanvasFileName(event.target.value)) onSelect(event.target.value); }}>
+        onChange={event => { if (isCanvasPath(event.target.value)) onSelect(event.target.value); }}>
         <option value="" disabled>{files ? 'Choose a canvas' : listError ? 'Canvas list unavailable' : 'Loading canvases…'}</option>
         {selectedFile && !files?.includes(selectedFile) && <option value={selectedFile}>{selectedFile}</option>}
         {files?.map(file => <option key={file} value={file}>{file}</option>)}
@@ -167,9 +169,9 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
         <PopoverContent align="start" collisionPadding={8} aria-label="New canvas" className="w-72 max-w-[calc(100vw-1rem)] p-3">
           <PopoverTitle>New canvas</PopoverTitle>
           <form onSubmit={event => void create(event)} className="grid gap-3 text-xs">
-            <label className="grid gap-1">Canvas name
+            <label className="grid gap-1">Canvas name or task-relative path
               <span className="flex items-center gap-1.5">
-                <Input aria-label="Canvas name" placeholder="e.g. architecture" title={canvasFileNameError} value={name} maxLength={80} required
+                <Input aria-label="Canvas name" placeholder="e.g. artefacts/design/architecture" title={canvasPathError} value={name} maxLength={maxCanvasPathLength - canvasSuffix.length} required
                   onChange={event => { setName(event.target.value); setCreateError(''); }} disabled={creating} className="min-w-0 flex-1" />
                 <code className="text-muted-foreground">{canvasSuffix}</code>
               </span>
@@ -187,7 +189,7 @@ export function Canvas({ root, taskId, selectedFile, onSelect, showCreate, setSh
       {listError && <Button size="xs" variant="compact-outline" onClick={() => refreshList.current?.()}>Retry list</Button>}
     </header>}
     {listError && <p role="alert" className="border-b border-border px-2 py-1 text-xs text-destructive">Could not list canvases: {listError}</p>}
-    {selectedFile ? <CanvasEditor key={JSON.stringify([root, taskId, selectedFile])} root={root} taskId={taskId} file={selectedFile} visible={visible} />
+    {selectedFile ? <CanvasEditor key={JSON.stringify([root, taskId, selectedFile])} root={root} taskId={taskId} file={selectedFile} visible={visible} fitRequest={fitRequest} onFit={onFit} />
       : files && <p className="p-3 text-sm text-muted-foreground">{files.length ? 'Choose a canvas or create a new one.' : 'No canvases in this task yet.'}</p>}
   </section></TooltipProvider>;
 }
@@ -239,7 +241,7 @@ export function canvasEdgePorts(nodes: CanvasNode[], edges: CanvasFlowEdge[], di
   }])), edges, direction);
 }
 
-function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: CanvasFileName; visible: boolean }) {
+function CanvasEditor({ root, taskId, file, visible, fitRequest, onFit }: TaskScope & FitRequest & { file: CanvasFileName; visible: boolean }) {
   const section = useRef<HTMLDivElement>(null);
   const flowId = useId(); // React Flow uses this ID to scope SVG arrow markers.
   const [state, setState] = useState(initialCanvasState);
@@ -277,27 +279,31 @@ function CanvasEditor({ root, taskId, file, visible }: TaskScope & { file: Canva
   const pane = useRef<HTMLDivElement>(null);
   const [flow, setFlow] = useState<ReactFlowInstance<CanvasNode, CanvasFlowEdge>>();
   const fitted = useRef(false);
+  const appliedFit = useRef<FitRequest['fitRequest']>(undefined);
   useLayoutEffect(() => {
     const area = pane.current;
-    if (!area || !flow || !visible || !initialFit || fitted.current) return;
+    const explicit = fitRequest && appliedFit.current !== fitRequest;
+    if (!area || !flow || !visible || (!explicit && (!initialFit || fitted.current))) return;
+    if (explicit && canvas && !canvas.diagram.nodes.length) { appliedFit.current = fitRequest; onFit?.(fitRequest); return; }
     let frame = 0;
     function schedule() {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        if (!area || !flow || fitted.current || !area.clientWidth || !area.clientHeight) return;
+        if (!area || !flow || (explicit ? appliedFit.current === fitRequest : fitted.current) || !area.clientWidth || !area.clientHeight) return;
         const bounds = flow.getNodesBounds(flow.getNodes());
         if (!bounds.width || !bounds.height) return;
         // During session restoration the tab can mount before its split pane has a size.
         const view = getViewportForBounds(bounds, area.clientWidth, area.clientHeight, 0.05, fitViewOptions.maxZoom, fitViewOptions.padding);
         fitted.current = true;
         void flow.setViewport(view);
+        if (explicit && fitRequest) { appliedFit.current = fitRequest; onFit?.(fitRequest); }
       });
     }
     const observer = new ResizeObserver(schedule);
     observer.observe(area);
     schedule();
     return () => { observer.disconnect(); cancelAnimationFrame(frame); };
-  }, [flow, visible, initialFit]);
+  }, [flow, visible, initialFit, canvas, fitRequest, onFit]);
   const [direction, setDirection] = useState<LayoutDirection>('LR');
   const routingKey = canvasRoutingKey(root, taskId, file);
   const [routing, setRouting] = useState(() => readCanvasRouting(routingKey));

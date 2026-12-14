@@ -2,9 +2,26 @@ import { Graph, layout } from '@dagrejs/dagre';
 
 export const canvasSuffix = '.canvas.json';
 export const canvasFileNameError = 'Use 1–80 lowercase letters, digits, hyphens or underscores, starting with a letter or digit, followed by .canvas.json.';
+export const canvasArtifactRoot = 'artefacts';
+export const maxCanvasPathLength = 1024;
+export const canvasPathError = `Use a Canvas filename or a path under artefacts/ in this task, with no symbolic links or parent traversal. ${canvasFileNameError}`;
+// A document reference is either a basename in the task root or a task-relative path.
 export type CanvasFileName = `${string}.canvas.json`;
 export const isCanvasFileName = (value: unknown): value is CanvasFileName =>
-  typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}\.canvas\.json$/.test(value);
+  typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,79}\.canvas\.json$/.exec(value)?.[0] === value;
+
+export function isCanvasArtifactFolder(value: string) {
+  const [base, ...parts] = value.split('/');
+  return value.length + 1 + ('a' + canvasSuffix).length <= maxCanvasPathLength && base === canvasArtifactRoot
+    && parts.every(part => part.length > 0 && part.length <= 255 && !/[\\:\p{Cc}\p{Cf}]/u.test(part) && !/[ .]$/.test(part)
+      && part.toLowerCase() !== '.git');
+}
+
+export function isCanvasPath(value: unknown): value is CanvasFileName {
+  if (typeof value !== 'string' || value.length > maxCanvasPathLength) return false;
+  const slash = value.lastIndexOf('/');
+  return isCanvasFileName(value.slice(slash + 1)) && (slash < 0 || isCanvasArtifactFolder(value.slice(0, slash)));
+}
 
 export type CanvasFileChange = { taskId: string; file: CanvasFileName | null };
 export type CanvasesChanged = { root: string; files: CanvasFileChange[] };
@@ -30,7 +47,7 @@ export type CanvasStyle = { fill?: CanvasColor; stroke?: CanvasColor; width?: 1 
 export type CanvasDelete = { kind: 'delete'; target: 'node' | 'edge'; id: string };
 export type CanvasSelectionStyle = { kind: 'selection-style'; nodes: string[]; edges: string[]; key: keyof CanvasStyle; value: CanvasStyle[keyof CanvasStyle] | null };
 export type CanvasStyleEdit = { kind: 'style'; target: 'node' | 'edge'; id: string; style: CanvasStyle };
-function validateStyle(style: unknown): asserts style is CanvasStyle {
+export function validateStyle(style: unknown): asserts style is CanvasStyle {
   check(record(style) && Object.entries(style).every(([k, v]) => k === 'width' ? [1, 2, 4].includes(v as number)
     : (k === 'fill' || k === 'stroke') && canvasColors.includes(v as CanvasColor)), 'Invalid canvas style');
 }
@@ -65,7 +82,7 @@ function validateNode(node: unknown): asserts node is CanvasNode {
     && record(node.props) && text(node.props.name), 'Node requires a UUIDv7 ID, labels and props.name');
 }
 
-function validateSize(size: unknown): asserts size is typeof card {
+export function validateSize(size: unknown): asserts size is typeof card {
   shape(size, ['width', 'height'], 'Node size');
   for (const key of ['width', 'height'] as const) {
     const n = size[key];
@@ -82,7 +99,7 @@ function validateEdge(edge: unknown, nodeIds: Set<string>): asserts edge is Canv
     'Edge requires a label; description must be text if supplied');
 }
 
-function validatePosition(position: unknown): asserts position is CanvasPosition {
+export function validatePosition(position: unknown): asserts position is CanvasPosition {
   shape(position, ['x', 'y'], 'Position');
   check(coordinate(position.x) && coordinate(position.y), `Position requires integer x and y between -${maxCoordinate} and ${maxCoordinate}`);
 }

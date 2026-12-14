@@ -46,20 +46,20 @@ test('legacy manual tabs keep their placement but start blank and become normal 
   assert.deepEqual(restoreTaskLayout('layout', true), restored);
 });
 
-test('two side-by-side Canvas modules restore independently and reject invalid stored filenames', t => {
+test('Canvas modules restore root and artifact paths with the same basename independently', t => {
   const disk = useMemoryStorage(t);
   const left = randomUUID(), right = randomUUID(), first = randomUUID(), second = randomUUID();
   const split = splitZone(createZone<TaskModule>(left, { id: first, value: 'canvas' }), left, 'side-by-side', right);
   let tree = addModule<TaskModule>(split, right, { id: second, value: 'canvas' });
   tree = setModuleState(tree, first, { file: 'architecture.canvas.json' });
-  tree = setModuleState(tree, second, { file: 'dependencies.canvas.json' });
+  tree = setModuleState(tree, second, { file: 'artefacts/design/architecture.canvas.json' });
   saveTaskLayout('canvas', { tree, seenSubagents: [], browserUrls: {}, filePreviews: {}, maximizedZone: undefined });
   assert.deepEqual(restoreTaskLayout('canvas', true).tree, tree);
 
-  const invalid = disk.get('canvas')!.replace('architecture.canvas.json', '../outside.canvas.json');
+  const invalid = disk.get('canvas')!.replace('"architecture.canvas.json"', '"artefacts/../outside.canvas.json"');
   disk.set('canvas', invalid);
   const restored = restoreTaskLayout('canvas', true).tree;
   const selectedFile = (id: string) => canvasDocument(findZone(restored, zone => zone.id === id)?.modules[0].state);
   assert.equal(selectedFile(left), undefined);
-  assert.equal(selectedFile(right), 'dependencies.canvas.json');
+  assert.equal(selectedFile(right), 'artefacts/design/architecture.canvas.json');
 });

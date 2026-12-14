@@ -1,12 +1,13 @@
 const assert = require('node:assert/strict');
-const { mkdir, mkdtemp, realpath, rm, writeFile } = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
+const { mkdir, mkdtemp, readFile, realpath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const electron = require('electron');
 const { _electron } = require('playwright');
 
-const appDir = path.resolve(__dirname, '../..');
+const appDir = process.env.WORKSPACE_TEST_APP_DIR || path.resolve(__dirname, '../..');
 const screenshots = process.env.WORKSPACE_TEST_ZONE_POPOVER_SCREENSHOTS;
 
 async function clickAppMenu(desktop, id) {
@@ -38,7 +39,7 @@ async function openDashboard(t) {
   await Promise.all([scripts, path.join(root, 'tools'), task.path].map(dir => mkdir(dir, { recursive: true })));
   await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
   await writeFile(path.join(root, 'dashboard-notes.md'), '# Dashboard notes\n');
-  await writeFile(path.join(scripts, 'task.mjs'), `console.log(JSON.stringify({ tasks: [${JSON.stringify(task)}] }));\n`);
+  await writeFile(path.join(scripts, 'task.mjs'), `const task = ${JSON.stringify(task)};\nconsole.log(JSON.stringify(process.argv[2] === 'show' ? { ...task, markdown: '# Sample task' } : { tasks: [task] }));\n`);
   desktop = await _electron.launch({
     executablePath: electron,
     args: [appDir, `--user-data-dir=${path.join(scratch, 'profile')}`, '--workspace-hidden-test-window'],
@@ -51,7 +52,7 @@ async function openDashboard(t) {
   }, root);
   await clickAppMenu(desktop, 'open-workspace');
   await page.getByRole('searchbox', { name: 'Find tasks' }).waitFor();
-  return { desktop, page, window: await desktop.browserWindow(page) };
+  return { desktop, page, root, scratch, window: await desktop.browserWindow(page) };
 }
 
 test('Dashboard Files opens at the workspace root and restores its preview', { timeout: 25_000 }, async t => {
@@ -77,6 +78,103 @@ test('Dashboard Files opens at the workspace root and restores its preview', { t
   await target.getByRole('button', { name: 'Recent previews' }).click();
   await page.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: /File\s+dashboard-notes\.md/ }).click();
   await heading.waitFor();
+});
+
+test('native file drops copy files into the displayed folder without overwrite', { timeout: 25_000 }, async t => {
+  const { page, window, root, scratch } = await openDashboard(t);
+  assert.equal(await window.evaluate(view => view.isVisible()), false);
+  const destination = path.join(root, 'uploads');
+  const source = path.join(scratch, 'new-note.md');
+  const duplicate = path.join(scratch, 'existing.txt');
+  await mkdir(destination);
+  await Promise.all([writeFile(source, '# Dropped note\n'), writeFile(duplicate, 'Do not replace'), writeFile(path.join(destination, 'existing.txt'), 'Keep')]);
+  const zones = page.getByRole('region', { name: 'Zone', exact: true });
+  await zones.first().getByRole('button', { name: 'Split side by side' }).click();
+  const zone = zones.last();
+  await zone.getByRole('button', { name: 'Browse files' }).click();
+  await zone.getByRole('button', { name: 'uploads', exact: true }).click();
+  const list = zone.getByRole('group', { name: 'Directory entries' });
+  await list.getByRole('button', { name: 'existing.txt', exact: true }).waitFor();
+  const rect = await list.boundingBox();
+  assert.ok(rect);
+  await assert.rejects(page.evaluate(root => window.workspace.copyDroppedFiles(root, 'uploads'), root), /requires a file drop/);
+  await list.evaluate(element => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['fake'], 'fake.txt'));
+    element.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+  });
+  const cdp = await page.context().newCDPSession(page);
+  const data = { items: [], files: [source, duplicate], dragOperationsMask: 1 };
+  const point = { x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.5 };
+  for (const type of ['dragEnter', 'dragOver']) await cdp.send('Input.dispatchDragEvent', { type, ...point, data });
+  await page.waitForFunction(() => document.querySelector('[data-file-drop-directory="uploads"]')?.dataset.dropHighlighted === 'true');
+  await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...point, data });
+  await list.getByRole('status').filter({ hasText: 'Copied 1 file. Skipped 1.' }).waitFor();
+  await list.getByText('existing.txt — already exists', { exact: true }).waitFor();
+  await list.getByRole('button', { name: 'new-note.md', exact: true }).click();
+  await zone.getByRole('heading', { name: 'Dropped note', exact: true }).waitFor();
+  assert.equal(await readFile(source, 'utf8'), '# Dropped note\n');
+  assert.equal(await readFile(path.join(destination, 'new-note.md'), 'utf8'), '# Dropped note\n');
+  assert.equal(await readFile(path.join(destination, 'existing.txt'), 'utf8'), 'Keep');
+  await assert.rejects(readFile(path.join(destination, 'fake.txt')), { code: 'ENOENT' });
+  await assert.rejects(readFile(path.join(root, 'new-note.md')), { code: 'ENOENT' });
+});
+
+test('file menu attaches to the chosen Pi draft without sending terminal input', { timeout: 25_000 }, async t => {
+  const { desktop, page, root } = await openDashboard(t);
+  const taskId = 'sample';
+  const file = 'sample notes.md';
+  await writeFile(path.join(root, 'tasks', taskId, file), 'notes');
+  const ids = { files: randomUUID(), author: randomUUID(), reviewer: randomUUID() };
+  const calls = await desktop.evaluateHandle(({ ipcMain }, ids) => {
+    const received = { fileDrafts: [], terminalInput: [], observed: [] };
+    function mock(name, handler) { ipcMain.removeHandler(name); ipcMain.handle(name, handler); }
+    mock('terminal:attach', (_event, _root, _context, target) => ({ attachment: target.key, browserAvailable: false }));
+    mock('terminal:read', () => new Promise(() => {}));
+    for (const name of ['visibility', 'resize', 'colors', 'detach']) mock(`terminal:${name}`, () => {});
+    mock('terminal:write', (_event, ...args) => { received.terminalInput.push(args); });
+    mock('pi:view-state', (_event, id) => {
+      if (!received.observed.includes(id)) received.observed.push(id);
+      return { sessionId: id === ids.reviewer ? 'reviewer-conversation' : 'author-conversation', historySessionId: null, apps: [] };
+    });
+    mock('pi:append-file-draft', (_event, root, context, ref, path) => {
+      received.fileDrafts.push({ root, context, ref, path });
+      return 'reference';
+    });
+    return received;
+  }, ids);
+  await page.evaluate(({ root, taskId, ids }) => {
+    const files = { id: ids.files, value: 'files' };
+    const author = { id: ids.author, value: 'pi', title: 'Author Pi' };
+    const reviewer = { id: ids.reviewer, value: 'pi', title: 'Reviewer Pi' };
+    const zone = (selected, ...others) => ({ kind: 'zone', id: crypto.randomUUID(), modules: [selected, ...others], activeId: selected.id });
+    localStorage.setItem(`workspace-task-layout:v1:${JSON.stringify([root, taskId, false])}`, JSON.stringify({
+      tree: { kind: 'split', id: crypto.randomUUID(), direction: 'side-by-side', ratio: 0.5, first: zone(files), second: zone(author, reviewer) },
+    }));
+  }, { root, taskId, ids });
+  await page.getByRole('button', { name: /^Sample task/ }).click();
+  const row = page.getByRole('group', { name: 'Directory entries' }).getByRole('button', { name: file, exact: true });
+  const deadline = Date.now() + 5000;
+  while ((await calls.jsonValue()).observed.length < 2) {
+    assert.ok(Date.now() < deadline, 'Both fixture Pi conversations must connect');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  await row.click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: `Actions for ${file}`, exact: true });
+  const attach = menu.getByRole('menuitem').first();
+  assert.equal(await attach.textContent(), 'Attach to Pi draft');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  assert.deepEqual((await calls.jsonValue()).fileDrafts, []);
+  await row.click({ button: 'right' });
+  await attach.hover();
+  await page.getByRole('menuitem', { name: /^Reviewer Pi/ }).click();
+  await page.getByRole('tab', { name: 'Reviewer Pi', exact: true, selected: true }).waitFor();
+  await page.getByText('File reference added to the Pi draft.', { exact: true }).waitFor();
+  const received = await calls.jsonValue();
+  assert.deepEqual(received.fileDrafts, [{ root, context: { kind: 'task', id: taskId },
+    ref: { attachment: ids.reviewer, sessionId: 'reviewer-conversation' }, path: `tasks/${taskId}/${file}` }]);
+  assert.deepEqual(received.terminalInput, []);
 });
 
 for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and-bottom', 'Split top and bottom']]) {

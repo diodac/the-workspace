@@ -406,7 +406,8 @@ test('task and diagram path cannot escape the active task scope through links or
   await assert.rejects(read(), /symbolic link/);
   await assert.rejects(create(), /symbolic link/);
   assert.deepEqual(await api.list(root, 'child', active), [], 'Symlinks are not offered in the picker');
-  for (const name of ['', '../architecture.canvas.json', other, 'nested/a.canvas.json', 'nested\\a.canvas.json', '.canvas.json', 'Foo.canvas.json', 'task.md', 'a.canvas.json.lock']) {
+  for (const name of ['', '../architecture.canvas.json', other, 'nested/a.canvas.json', 'nested\\a.canvas.json', '.canvas.json', 'Foo.canvas.json', 'task.md', 'a.canvas.json.lock',
+    'artefacts/../a.canvas.json', '/artefacts/a.canvas.json', 'artefacts//a.canvas.json', 'artefacts/./a.canvas.json', 'artefacts/a\\b.canvas.json', 'a.canvas.json\n']) {
     await assert.rejects(api.create(root, 'child', name, true, active), /lowercase letters/);
     await assert.rejects(api.read(root, 'child', name, active), /lowercase letters/);
   }
@@ -423,6 +424,49 @@ test('malformed, oversized and non-regular canvas files are not replaced with th
   await rm(file);
   await mkdir(file);
   await assert.rejects(read(), /regular file/);
+});
+
+test('nested canvases keep their own revisions and positions without replacing a root document with the same basename', async t => {
+  const { root, directory, file, api, create } = await fixture(t);
+  const original = await create();
+  const nested = `artefacts/Design notes/Iteration 1/${first}`;
+  const readNested = () => api.read(root, 'child', nested, active);
+  assert.equal(await readNested(), null);
+  const nestedCanvas = await api.create(root, 'child', nested, true, active);
+  assert.deepEqual(await api.list(root, 'child', active), [first, nested]);
+  await assert.rejects(api.create(root, 'child', nested, false, active), /changed on disk/);
+  const position = { x: -40, y: 120 };
+  const updated = await api.move(root, 'child', nested, nestedCanvas.revision, { [apiId]: position }, active);
+  assert.deepEqual(updated.diagram.layout[apiId], position);
+  assert.deepEqual(await readNested(), updated);
+  assert.equal(load(file).etag, original.revision);
+  await assert.rejects(api.move(root, 'child', nested, nestedCanvas.revision, { [apiId]: { x: 0, y: 0 } }, active), /changed on disk/);
+  const afterEdit = await api.edit(root, 'child', nested, updated.revision,
+    { ...canvasNodeEdit(updated.diagram.nodes.find(({ id }) => id === apiId)!), name: 'Updated artifact' }, active);
+  assert.deepEqual(afterEdit.diagram.layout[apiId], position);
+  await rm(join(directory, 'artefacts/Design notes'), { recursive: true });
+  assert.equal(await readNested(), null);
+  assert.deepEqual(await api.list(root, 'child', active), [first]);
+});
+
+test('artifact listing and creation do not follow directory or file links', async t => {
+  const { root, directory, file, api, create } = await fixture(t);
+  await create();
+  const outside = join(root, 'outside');
+  await mkdir(outside);
+  await writeFile(join(outside, first), await readFile(file));
+  await symlink(outside, join(directory, 'artefacts'));
+  const linkedRoot = `artefacts/${first}`;
+  await assert.rejects(api.read(root, 'child', linkedRoot, active), /symbolic links/);
+  assert.deepEqual(await api.list(root, 'child', active), [first]);
+  await rm(join(directory, 'artefacts'));
+  await mkdir(join(directory, 'artefacts'));
+  await symlink(outside, join(directory, 'artefacts/linked'));
+  await symlink(file, join(directory, `artefacts/${first}`));
+  await assert.rejects(api.read(root, 'child', linkedRoot, active), /symbolic link/);
+  await assert.rejects(api.create(root, 'child', 'artefacts/linked/new.canvas.json', false, active), /symbolic links/);
+  assert.deepEqual(await api.list(root, 'child', active), [first]);
+  await assert.rejects(readFile(join(outside, 'new.canvas.json')), { code: 'ENOENT' });
 });
 
 test('lists named direct regular files without reading or rewriting them', async t => {

@@ -27,12 +27,13 @@ export function CanvasEdge({ id, source, target, label, style, markerEnd, intera
   const to = useInternalNode(target);
   const straight = routing === 'straight' && from && to && floatingEdgeEndpoints(bounds(from), bounds(to));
   const orthogonal = routing === 'orthogonal' && from && to && orthogonalEdgeGeometry(bounds(from), bounds(to), direction, ports?.get(id));
-  const { x, y } = captions?.[id] ?? (orthogonal ? orthogonal.caption : { x: straight ? (straight.sourceX + straight.targetX) / 2 : 0, y: straight ? (straight.sourceY + straight.targetY) / 2 : 0 });
+  const placement = captions?.[id];
+  const { x, y } = placement ?? (orthogonal ? orthogonal.caption : { x: straight ? (straight.sourceX + straight.targetX) / 2 : 0, y: straight ? (straight.sourceY + straight.targetY) / 2 : 0 });
   return <>
     {straight && <StraightEdge {...straight} style={style} markerEnd={markerEnd} interactionWidth={interactionWidth} />}
     {orthogonal && <BaseEdge path={orthogonal.path} style={style} markerEnd={markerEnd} interactionWidth={interactionWidth} />}
     {tools.id === id && <EdgeToolbar edgeId={id} x={x} y={y} isVisible alignY="bottom"><div className="-translate-y-6">{tools.toolbar}</div></EdgeToolbar>}
-    {label && <EdgeLabelRenderer><div data-canvas-caption={id} className={data?.hovered ? 'canvas-caption canvas-hovered' : data?.muted ? 'canvas-caption canvas-trace-muted' : 'canvas-caption'}
+    {label && <EdgeLabelRenderer><div data-canvas-caption={id} data-canvas-caption-placed={placement ? '' : undefined} className={data?.hovered ? 'canvas-caption canvas-hovered' : data?.muted ? 'canvas-caption canvas-trace-muted' : 'canvas-caption'}
       onClick={event => { event.stopPropagation(); tools.select?.(id, event.metaKey || event.ctrlKey); }} style={{ background: data?.fill,
         maxWidth: captionMaxWidth, visibility: straight || orthogonal ? 'visible' : 'hidden', transform: `translate(-50%, -50%) translate(${x}px, ${y}px)`,
       }}>{label}</div></EdgeLabelRenderer>}

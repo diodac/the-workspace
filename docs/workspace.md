@@ -6,7 +6,7 @@ For installation, see the [README](../README.md#set-up-on-macos). For agent tool
 
 Select a task card in **Tasks** to open or activate its tab. New active task tabs start Pi in the task directory through herdr-core. Choose **+** in a zone header to see the modules available on that screen. To view modules side by side instead, split the zone first. Each new Pi or Shell module starts its own process. A subagent module attaches to the existing child instead.
 
-On a connected terminal module, **×** (**End session**) stops the process and closes the module after you confirm. If the connection is lost, **×** (**Close terminal tab**) removes only the module. **Reconnect** can start a replacement for a regular Pi or Shell module, but never reruns a subagent. To remove a connected module without stopping its process, right-click its tab and choose **Detach Session**. Closing the whole screen tab also leaves its terminal processes running.
+On a connected terminal module, **×** (**End session**) stops the process and closes the module after you confirm. On macOS, **⌘+click** the **×** on the tab or in the zone's overflow list to skip confirmation and stop the process immediately. If the connection is lost, **×** (**Close terminal tab**) removes only the module. **Reconnect** can start a replacement for a regular Pi or Shell module, but never reruns a subagent. To remove a connected module without stopping its process, right-click its tab and choose **Detach Session**. Closing the whole screen tab also leaves its terminal processes running.
 
 Use **+** at the right end of the tab bar to create a named general tab without a task. It starts Pi in the workspace root, and you can add Shell or Files from the zone menu. There is no briefing, tag editor, or Jira toolbar. As on a task tab, each Pi module shows its own status and the general tab shows one icon per distinct status. On screen tabs, idle appears only when there is no other status to show. To change the name, right-click the tab and choose **Rename Tab…** from the native context menu. Closing a general tab removes it from the list without ending its terminal processes.
 
@@ -32,7 +32,11 @@ The dashboard and open briefings refresh when active tasks or their briefings ch
 
 Choose **View Git changes** in an active task to inspect its checkouts and those of any active nested tasks, including `worktrees/<space>/<repo>` in each task. The checkout selector shows paths relative to the open task (for example, `tasks/<child>/<repo>`), so checkouts with the same name stay separate. Select a staged, unstaged, or untracked file to see its local patch; use **Refresh** after editing. The tree and formatted patch run in a sandboxed frame with local assets, no network access and no desktop bridge; **Text view** switches back to the plain list and raw patch. In either view, select patch text to comment in the task’s review notes or add just the quote to a Pi draft. The note identifies the checkout, path, staged or working-tree change, and old/new file lines (patch lines for headers). Selecting text never sends it to Pi. This view does not stage, discard, or commit anything.
 
-Use **Browse files** for a read-only preview. It starts in the task directory on a task tab, or at the workspace root on the dashboard and on general tabs. Markdown opens rendered; **Source** and other text files open in Monaco. The selected file reloads when it changes on disk, except for files in the archive. The directory list still uses **Refresh files**. Symlinks, Git metadata, binary files, and files over 512 KiB are excluded from preview.
+Use **Browse files** for a read-only preview. It starts in the task directory on a task tab, or at the workspace root on the dashboard and on general tabs. Markdown opens rendered; **Source** and other text files open in Monaco. The selected file reloads when it changes on disk, except for files in the archive. Use **Refresh files** to reload the directory list after changes made outside the app. Symlinks, Git metadata, binary files, and files over 512 KiB are excluded from preview.
+
+To copy files into the current folder, drag one or more files from Finder or your system file manager onto the directory list in **Files**. The original files stay in place, existing names are skipped rather than overwritten, and the list refreshes when copying finishes. Folder and symlink drops are skipped; binary files can be copied even though they cannot be previewed.
+
+Right-click a file and choose **Attach to Pi draft**. If the task or General tab has several live Pi conversations, choose the destination from the submenu. The action appends to the existing draft and never submits it. PNG, JPEG, GIF, and WebP files become image markers; keep a marker in the draft to send its image, or delete it to leave the image out. You can attach up to four images, 8 MiB each and 16 MiB total. Other files are inserted as local paths, not as file contents. Reload or reopen an existing Pi after updating The Workspace; unsent image markers must be reattached after a Pi reload.
 
 Use **Find in file** (or **⌘F** on macOS, **Ctrl+F** elsewhere, with focus in **Files**) to highlight case-insensitive matches in the current preview. Markdown searches the rendered text, not the content of diagram images; **Source** and other text files search the text shown in Monaco. **Enter** and **Shift+Enter** cycle through matches; **Esc** closes the search.
 
@@ -44,7 +48,9 @@ Review is opt-in per view. Select text or click a Markdown block, or select a co
 
 ## Canvas
 
-Choose **Open Canvas** in an active task, then pick a document or use **New canvas** to create one, optionally starting with an example. Each document is a named `*.canvas.json` file directly inside the task directory. Use 1–80 lowercase ASCII letters, digits, hyphens or underscores for the name, starting with a letter or digit. Creating a document never replaces an existing file.
+Choose **Open Canvas** in an active task, then pick a document or use **New canvas** to create one, optionally starting with an example. Canvas files can live directly in the task directory or anywhere under its `artefacts/` folder. The picker shows task-relative paths, so `architecture.canvas.json` and `artefacts/design/architecture.canvas.json` are separate documents. To create the latter, enter `artefacts/design/architecture` in the name field; missing folders are created as needed. Use 1–80 lowercase ASCII letters, digits, hyphens or underscores for the filename before `.canvas.json`, starting with a letter or digit. Absolute paths, parent traversal and symlinks are not supported. Creating a document never replaces an existing file.
+
+If the document is already open as JSON in **Files**, click **Open in Canvas** in the preview toolbar. This opens the exact document in its task, or selects its existing Canvas tab without resetting the viewport.
 
 To compare two documents, split the zone, add another Canvas and choose a different document there. Each module remembers its selected file when the task layout is restored. If a selected file disappears, the module keeps the selection and waits for that file to return or for you to choose another.
 
@@ -52,7 +58,32 @@ Card positions are saved to the selected document automatically when you release
 
 To add a clickable link to a card, set its `url` in **Edit details → Additional properties (JSON)**. The link appears on its own line below any card labels and shows the full address on hover. Long card titles use only the complete lines that fit above the labels and link, ending in an ellipsis when truncated. GitHub pull requests show the GitHub mark and `#number`; Jira Cloud issue links show the Jira mark and issue key. A regular click opens the link in your default browser.
 
-Ask Pi in the task to inspect a named Canvas. `workspace_canvas_screenshot` renders the saved diagram in a hidden window of the running app and returns an image to Pi. For dense diagrams, Pi can zoom in on a group of cards (`nodeIds`, with a margin) or crop an explicit rectangle (`region: { x, y, width, height }` in Canvas coordinates). With neither option, it captures the whole diagram. It doesn't change your zoom, switch tabs, or save anything. Unsaved moves aren't included. Run `/reload` in an existing Workspace Pi terminal to load the tool after updating the app.
+Pi in a task can use `workspace_canvas` with the exact task-relative path from `list`, e.g. `architecture.canvas.json` or `artefacts/design/architecture.canvas.json`. No app checkout or CLI is needed. The calling Pi terminal's task determines the scope; General tabs cannot access task Canvas files. On Pi with `tool_search` (verified on 1.10), the Canvas tools load when needed, not at the start of every conversation. Older Pi versions or sessions without `tool_search` expose them directly.
+
+| Action | Use |
+| --- | --- |
+| `list` | List saved documents by task-relative path, including subfolders under `artefacts/`. |
+| `read` | The default `view: "layout"` returns the revision, card IDs, shortened titles, positions, effective sizes and relation IDs/endpoints. Use `view: "full"` for native data (including descriptions, labels, URLs and styles); give `nodeIds` to read only specific cards, without relations. In the full view, `size` overrides `defaultCardSize` and `layout` holds positions by ID. To page, pass `nextOffset` back as `offset` with the same revision, view and selection. A page may abbreviate an oversized item; the file retains the full content. |
+| `create` / `edit` | Apply an ordered list of up to 256 operations in one transaction. Create never replaces a file; edit requires the exact `revision` from read, including the quotes. Both return `revision` and `aliases`. On a conflict, read again and reconcile before retrying. |
+| `check` | Measure the saved diagram in the hidden renderer. Reports card IDs for overlap and clipped titles/labels, and edge and card IDs for caption collisions. No auto-layout, tab switch or save. An optional `revision` pins the check to a specific saved version. |
+| `open` | Show the file in the task’s native Canvas module. Set `fit: true` only if explicitly asked to fit. Reopening an existing module without `fit` preserves its viewport. |
+
+For example, create two positioned cards and an edge in one call:
+
+```json
+{
+  "action": "create", "file": "architecture.canvas.json",
+  "operations": [
+    { "kind": "add-node", "alias": "web", "title": "Web", "x": 0, "y": 0, "width": 220, "labels": ["Frontend"] },
+    { "kind": "add-node", "alias": "api", "title": "API", "x": 360, "y": 0, "url": "https://example.com/" },
+    { "kind": "add-edge", "alias": "request", "from": "$web", "to": "$api", "label": "CALLS" }
+  ]
+}
+```
+
+Use `update-node`, `update-edge`, `delete-node` and `delete-edge` with an `id` from `read` or a `$alias` from an earlier add in the same transaction. Updates leave omitted fields unchanged. Use empty strings to clear `description` or `url`, `labels: []` to clear card labels, or `style: {}` to restore default styling. Deleting a card also deletes its incident edges. Writes never open the Canvas or rearrange other cards.
+
+`workspace_canvas_screenshot` takes the same task-relative path in `file` and returns a PNG of the saved diagram from the same hidden renderer. Pass `nodeIds` to frame specific cards (with a margin), `region: { x, y, width, height }` in Canvas coordinates to crop, or neither to capture the whole diagram. Unsaved moves are not included. Run `/reload` in an existing Workspace Pi terminal after the updated app is running to load its new tools.
 
 To arrange only part of a diagram, select at least two cards with **Shift+drag** or **⌘/Ctrl+click** and click **Auto-layout**. Changing the Auto-layout direction also respects the selection. Only selected cards move, and only connections between them determine their placement. Clear the selection to arrange the whole diagram again.
 

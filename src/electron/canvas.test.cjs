@@ -213,8 +213,9 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
       };
     });
   });
-  const wideName = 'wide.canvas.json';
+  const wideName = 'artefacts/Wide layout/architecture.canvas.json';
   const wideFile = path.join(cwd, wideName);
+  await mkdir(path.dirname(wideFile), { recursive: true });
   const wideGraph = structuredClone(moved);
   wideGraph.layout[apiId] = { x: 100_000, y: 80_000 };
   wideGraph.layout[webId] = { x: -100_000, y: -80_000 };
@@ -255,7 +256,43 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   assert.deepEqual(await desktop.evaluate(({ BrowserWindow }) => ({ captures: globalThis.canvasCaptures, shown: globalThis.captureWindowShown, windows: BrowserWindow.getAllWindows().length })), {
     captures: [false, false, true, true].map(cropped => ({ nodes: 2, captions: 1, edges: 1, fits: !cropped, hasWriter: false, visible: false, cropped })), shown: false, windows: 1,
   });
-  assert.equal(await transform(), view, 'Capturing must not change the live viewport');
+  const hostCanvas = (action, fields = {}, caller = token) => requestHost(endpoint, caller, { canvas: { action, ...fields } });
+  assert.match((await hostCanvas('list', {}, randomUUID())).error, /not a live Pi terminal/);
+  assert.deepEqual((await hostCanvas('list')).canvas.files, [name, wideName]);
+  const inspectionName = 'artefacts/diagnostics/layout-check.canvas.json';
+  const inspectionFile = path.join(cwd, inspectionName);
+  const rejected = await hostCanvas('create', { file: inspectionName, operations: [{ kind: 'add-edge', alias: 'bad', from: '$a', to: '$b' }] });
+  assert.match(rejected.error, /Unknown node reference/);
+  await assert.rejects(readFile(inspectionFile), { code: 'ENOENT' });
+  const created = await hostCanvas('create', { file: inspectionName, operations: [
+    { kind: 'add-node', alias: 'a', title: 'Card title with a lot of text that will be clipped', labels: ['Very long card label for inspection'],
+      x: 0, y: 0, width: 96, height: 48, description: 'diagnostic '.repeat(3500) },
+    { kind: 'add-node', alias: 'b', title: 'B', x: 12, y: 0 },
+    { kind: 'add-node', alias: 'c', title: 'C', x: 420, y: 100 },
+    { kind: 'add-edge', alias: 'hidden', label: 'Overlapping endpoints', from: '$a', to: '$b' },
+    { kind: 'add-edge', alias: 'caption', label: 'Visible caption', from: '$b', to: '$c' },
+  ] });
+  assert.equal(created.ok, true, created.error);
+  const { aliases, revision } = created.canvas;
+  const snapshot = await hostCanvas('read', { file: inspectionName });
+  assert.equal(snapshot.canvas.revision, revision);
+  assert.deepEqual(snapshot.canvas.nodes.find(n => n.id === aliases.a), {
+    id: aliases.a, title: 'Card title with a lot of text that will be clipped', x: 0, y: 0, width: 96, height: 48,
+  });
+  const full = await hostCanvas('read', { file: inspectionName, revision, view: 'full', nodeIds: [aliases.a] });
+  assert.equal(full.canvas.diagram.nodes[0].props.description.length, 'diagnostic '.length * 3500);
+  const inspectionBytes = await readFile(inspectionFile);
+  const checked = await hostCanvas('check', { file: inspectionName, revision });
+  assert.equal(checked.ok, true, checked.error);
+  assert.equal(checked.canvas.revision, revision);
+  assert.ok(checked.canvas.problems.some(p => p.kind === 'overlapping-cards' && p.nodeIds.includes(aliases.a) && p.nodeIds.includes(aliases.b)));
+  assert.ok(checked.canvas.problems.some(p => p.kind === 'clipped-title' && p.nodeId === aliases.a));
+  assert.ok(checked.canvas.problems.some(p => p.kind === 'clipped-labels' && p.nodeId === aliases.a));
+  assert.equal(checked.canvas.truncated, false);
+  assert.deepEqual(await readFile(inspectionFile), inspectionBytes);
+  await capturePng(inspectionName);
+  assert.equal(await desktop.evaluate(({ BrowserWindow }) => globalThis.captureWindowShown || BrowserWindow.getAllWindows().length !== 1), false);
+  assert.equal(await transform(), view, 'Saving and inspecting a Canvas must not change the live viewport');
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), moved);
   assert.equal(await readFile(wideFile, 'utf8'), wideBytes);
   const pending = canvas.getByText('Canvas changed on disk.', { exact: true });
@@ -473,13 +510,13 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   await piZone.getByRole('button', { name: 'Add module' }).click();
   await page.getByRole('button', { name: 'Open Canvas' }).click();
   await left.getByRole('button', { name: 'New canvas' }).click();
-  await createPopup.getByRole('textbox', { name: 'Canvas name' }).fill('dependencies');
+  await createPopup.getByRole('textbox', { name: 'Canvas name' }).fill('artefacts/new/dependencies');
   await createPopup.getByRole('button', { name: 'Create canvas', exact: true }).click();
   await left.getByText(/^This canvas is empty/).waitFor();
-  const secondFile = path.join(cwd, 'dependencies.canvas.json');
+  const secondFile = path.join(cwd, 'artefacts/new/dependencies.canvas.json');
   const secondBytes = await readFile(secondFile);
   async function checkDocumentTabs() {
-    await piZone.getByRole('tab', { name: 'dependencies', exact: true }).waitFor();
+    await piZone.getByRole('tab', { name: 'artefacts/new/dependencies', exact: true }).waitFor();
     await zones.nth(1).getByRole('tab', { name: 'architecture', exact: true }).waitFor();
     assert.equal(await picker.count(), 0);
   }
@@ -606,5 +643,37 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   });
   assert.deepEqual(openedLinks, [prUrl, jiraUrl, genericUrl]);
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), linkedGraph, 'Opening links does not change the Canvas');
+  const openedCanvas = await hostCanvas('open', { file: inspectionName });
+  assert.equal(openedCanvas.canvas?.openRequested, true, openedCanvas.error);
+  const inspectTab = piZone.getByRole('tab', { name: 'artefacts/diagnostics/layout-check', exact: true });
+  const inspectView = left.locator('.react-flow__viewport');
+  await left.getByTestId(`rf__node-${aliases.a}`).waitFor();
+  assert.equal(await inspectTab.getAttribute('aria-selected'), 'true');
+  const inspectTransform = () => inspectView.evaluate(el => el.style.transform);
+  const findInspectionView = ({ id, transform }) => [...document.querySelectorAll('.react-flow__viewport')]
+    .some(element => element.querySelector(`[data-id="${id}"]`) && element.style.transform !== transform);
+  const beforeZoom = await inspectTransform();
+  await left.getByRole('button', { name: 'Zoom Out', exact: false }).click();
+  await page.waitForFunction(findInspectionView, { id: aliases.a, transform: beforeZoom });
+  const zoomedInspection = await inspectTransform();
+  const dependencies = piZone.getByRole('tab', { name: 'artefacts/new/dependencies', exact: true });
+  await dependencies.click();
+  assert.equal((await hostCanvas('open', { file: inspectionName })).canvas?.fit, false);
+  await left.getByTestId(`rf__node-${aliases.a}`).waitFor();
+  assert.equal(await inspectTransform(), zoomedInspection, 'Opening an existing module without fit preserves its viewport');
+  assert.equal((await hostCanvas('open', { file: inspectionName, fit: true })).canvas?.fit, true);
+  await page.waitForFunction(findInspectionView, { id: aliases.a, transform: zoomedInspection });
+  assert.deepEqual(await readFile(inspectionFile), inspectionBytes, 'Opening and fitting do not save or arrange the diagram');
+  const movedArtifact = left.getByTestId(`rf__node-${aliases.c}`);
+  await drag(page, movedArtifact, -15, 25);
+  await left.getByText('Autosaved.', { exact: true }).waitFor();
+  const artifact = JSON.parse(await readFile(inspectionFile, 'utf8'));
+  assert.notDeepEqual(artifact.layout[aliases.c], { x: 420, y: 100 });
+  assert.deepEqual(artifact.layout[aliases.c], await position(movedArtifact));
+  artifact.nodes.find(n => n.id === aliases.c).props.name = 'Artifact edited externally';
+  await writeFile(`${inspectionFile}.tmp`, JSON.stringify(artifact));
+  await rename(`${inspectionFile}.tmp`, inspectionFile);
+  await movedArtifact.getByText('Artifact edited externally', { exact: true }).waitFor();
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), linkedGraph, 'Autosave and watching a nested artifact do not touch the root document');
   assert.deepEqual(errors, []);
 });

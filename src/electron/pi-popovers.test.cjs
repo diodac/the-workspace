@@ -256,6 +256,29 @@ test('closing a Pi tab from overflow uses the terminal confirmation', { timeout:
   assert.equal(await files.getAttribute('aria-selected'), 'true');
 });
 
+for (const fromOverflow of [false, true]) {
+  test(`Cmd+click ends a Pi session without confirmation from ${fromOverflow ? 'overflow' : 'the tab strip'}`, { timeout: 20_000 }, async t => {
+    const { desktop, page, terminalCalls } = await openFixture(t, { detachedSubagent: fromOverflow });
+    const pi = page.getByRole('tab', { name: 'rollout', exact: true });
+    let close;
+    if (fromOverflow) {
+      const window = await desktop.browserWindow(page);
+      await window.evaluate(view => view.setContentSize(480, 560));
+      await pi.press('End');
+      await page.getByRole('button', { name: /hidden tabs? — show zone tabs/ }).press('Enter');
+      close = page.getByRole('dialog', { name: 'Zone tabs' }).getByRole('button', { name: 'Close rollout', exact: true });
+    } else {
+      close = pi.locator('..').getByRole('button', { name: 'End session', exact: true });
+    }
+    const confirmations = [];
+    page.on('dialog', async dialog => { confirmations.push(dialog.message()); await dialog.dismiss(); });
+    await close.click({ modifiers: ['Meta'] });
+    assert.deepEqual(confirmations, []);
+    await pi.waitFor({ state: 'detached' });
+    assert.deepEqual((await terminalCalls.jsonValue()).ended, [`terminal:${terminalKey}`]);
+  });
+}
+
 test('Pi popovers keep keyboard focus, module highlighting, alert actions and source navigation', { timeout: 45_000 }, async t => {
   const { desktop, page } = await openFixture(t);
   await page.emulateMedia({ reducedMotion: 'reduce' });

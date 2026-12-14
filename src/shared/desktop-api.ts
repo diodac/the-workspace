@@ -13,11 +13,13 @@ import type { ChangedRepo, PatchRequest } from './git-changes';
 import type { PiAlertNavigation, PiAlertsSnapshot, PiAlertsUpdate } from './pi-alerts';
 import type { BrowserCommand, BrowserFindEvent, BrowserOpenRequest, BrowserPopupCommand, BrowserScope, BrowserState, BrowserVisit } from './browser';
 import type { CanvasCommand } from './canvas-preview';
+import type { CanvasOpenRequest } from './canvas-inspection';
+import type { FileDropResult } from './workspace-file-drop';
 import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxNowChange, InboxRef, InboxSnapshot } from './inbox';
 
 export type BackendStatus = { state: 'ready' };
 
-export type TaskSummary = { jiraLinks?: JiraLink[]; id: string; title: string; archived: boolean; tags: string[]; error: string | null };
+export type TaskSummary = { jiraLinks?: JiraLink[]; id: string; title: string; archived: boolean; tags: string[]; error: string | null; workspacePath?: string };
 export type TaskDetail = TaskSummary & { markdown: string };
 export type WorkspaceCatalog = { root: string; tasks: TaskSummary[] };
 export type TasksChanged = { root: string; taskIds: string[] };
@@ -36,6 +38,7 @@ export interface WorkspaceOperations {
   gitChanges(root: string, task: string): Promise<ChangedRepo[]>;
   gitPatch(root: string, task: string, request: PatchRequest): Promise<string>;
   listFiles(root: string, taskId: string | null, path: string | null): Promise<FileDirectory>;
+  copyDroppedFiles(root: string, path: string): Promise<FileDropResult>;
   readFile(root: string, path: string): Promise<TextFile>;
   listCanvases(root: string, taskId: string): Promise<CanvasFileName[]>;
   readCanvas(root: string, taskId: string, file: CanvasFileName): Promise<CanvasSnapshot | null>;
@@ -105,7 +108,7 @@ export interface TerminalApi {
   endTerminal(id: string): Promise<void>;
 }
 
-export type TabMenuAction = 'rename' | 'set-color' | 'detach' | 'new-canvas' | { kind: 'choose-canvas'; file: CanvasFileName } | { kind: 'open-pi-history'; ref: PiHistoryRef };
+export type TabMenuAction = 'rename' | 'set-color' | 'detach' | 'restart-pi' | 'new-canvas' | { kind: 'choose-canvas'; file: CanvasFileName } | { kind: 'open-pi-history'; ref: PiHistoryRef };
 export type ScreenTabKind = OpenTab['kind'] | 'dashboard';
 
 export const appThemes = ['system', 'light', 'dark'] as const;
@@ -146,6 +149,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   onBrowserFind?(listener: (event: BrowserFindEvent) => void): () => void;
   onBrowserOpenRequest(listener: (request: BrowserOpenRequest) => void): () => void;
   previewPiResponse(attachment: string, href: string): Promise<string>;
+  resolvePiFileLink(attachment: string, href: string): Promise<string | undefined>;
   getPiViewState(attachment: string): Promise<{ apps: McpApp[]; sessionId: string | null; historySessionId: string | null }>;
   openPiHistory(attachment: string, sessionId: string): Promise<void>;
   readPiHistory(ref: PiHistoryRef): Promise<PiHistory>;
@@ -167,10 +171,12 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   onJiraSyncUpdate(listener: (update: JiraSyncUpdate) => void): () => void;
   insertPiDraft(root: string, taskId: string, text: string, target?: PiTarget): Promise<void>;
   appendPiDraft(root: string, taskId: string, text: string, target?: PiTarget): Promise<void>;
+  appendPiFileDraft(root: string, context: TerminalContext, ref: PiHistoryRef, path: string): Promise<'image' | 'reference'>;
   getBackendStatus(): Promise<BackendStatus>;
   listTasks(root: string): Promise<WorkspaceCatalog>;
   onTasksChanged(listener: (change: TasksChanged) => void): () => void;
   onCanvasChanged(listener: (change: CanvasesChanged) => void): () => void;
+  onCanvasOpenRequested(listener: (request: CanvasOpenRequest) => void): () => void;
   getFileVersion(root: string, path: string): Promise<string | null>;
   chooseWorkspace(): Promise<OpenedWorkspace | null>;
   restoreWorkspace(): Promise<OpenedWorkspace | null>;
@@ -230,9 +236,11 @@ export const channels = {
   jiraRemoveSettings: 'jira:remove-settings',
   gitChanges: 'workspace:git-changes', gitPatch: 'workspace:git-patch',
   listFiles: 'workspace:list-files',
+  copyDroppedFiles: 'workspace:copy-dropped-files',
   readFile: 'workspace:read-file',
   fileVersion: 'workspace:file-version',
   canvasChanged: 'canvas:changed',
+  canvasOpenRequested: 'canvas:open-requested',
   listCanvases: 'canvas:list',
   readCanvas: 'canvas:read',
   createCanvas: 'canvas:create',
@@ -252,6 +260,7 @@ export const channels = {
   attachTerminal: 'terminal:attach',
   readTerminal: 'terminal:read',
   previewPiResponse: 'pi:preview-response',
+  resolvePiFileLink: 'pi:resolve-file-link',
   getPiViewState: 'pi:view-state',
   openPiHistory: 'pi:open-history',
   readPiHistory: 'pi:read-history',
@@ -261,6 +270,7 @@ export const channels = {
   closeSubagentMcpApp: 'pi:close-subagent-mcp-app',
   insertPiDraft: 'pi:insert-draft',
   appendPiDraft: 'pi:append-draft',
+  appendPiFileDraft: 'pi:append-file-draft',
   writeTerminal: 'terminal:write',
   resizeTerminal: 'terminal:resize',
   updateTerminalColors: 'terminal:colors',

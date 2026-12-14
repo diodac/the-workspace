@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { History, Plug, X } from 'lucide-react';
-import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ZoneIconButton, type ModuleCloseAction } from '../layout/zone-layout';
 import { KittyGraphics } from '../vendor/webterm/kitty/overlay';
@@ -294,13 +294,15 @@ export function TerminalView({ root, context, target, visible, actionsHost, setC
     if (attachment && historySessionId) onOpenHistory({ attachment, sessionId: historySessionId });
   }
 
-  async function closeTab() {
+  async function closeTab(event: ReactMouseEvent<HTMLButtonElement>) {
     if (state.kind === 'closed') {
       onClose();
       return;
     }
     const attachment = current.current;
-    if (state.kind !== 'attached' || !attachment || !window.confirm('End this session and close its terminal tab?')) return;
+    if (state.kind !== 'attached' || !attachment) return;
+    const skipConfirmation = event.metaKey && event.detail > 0;
+    if (!skipConfirmation && !window.confirm('End this session and close its terminal tab?')) return;
     setEnding(true);
     try {
       if (program === 'pi') {
@@ -315,14 +317,15 @@ export function TerminalView({ root, context, target, visible, actionsHost, setC
   }
 
   const closeLabel = state.kind === 'connecting' ? 'Connecting…' : state.kind === 'closed' ? 'Close terminal tab' : 'End session';
+  const closeTitle = state.kind === 'attached' && navigator.platform.startsWith('Mac') ? `${closeLabel} (⌘+click to skip confirmation)` : closeLabel;
   const closeDisabled = state.kind === 'connecting' || ending;
   const closeRequest = useRef(closeTab);
   useLayoutEffect(() => { closeRequest.current = closeTab; });
   useLayoutEffect(() => {
     if (readOnly || !setCloseAction) return;
-    setCloseAction({ label: closeLabel, disabled: closeDisabled, run: () => void closeRequest.current() });
+    setCloseAction({ title: closeTitle, disabled: closeDisabled, run: (event) => void closeRequest.current(event) });
     return () => setCloseAction();
-  }, [setCloseAction, readOnly, closeLabel, closeDisabled]);
+  }, [setCloseAction, readOnly, closeTitle, closeDisabled]);
 
   return (
     <div className="flex h-full min-h-0 flex-col" aria-label={readOnly ? 'Read-only terminal preview' : 'Terminal session'} onFocus={onFocus}>
@@ -331,7 +334,7 @@ export function TerminalView({ root, context, target, visible, actionsHost, setC
           onClick={() => { setState({ kind: 'connecting' }); setAttempt((value) => value + 1); }}><Plug /></ZoneIconButton>}
         {state.kind === 'attached' && historySessionId && <ZoneIconButton label="Open full conversation history"
           disabled={ending} onClick={openHistory}><History /></ZoneIconButton>}
-        {!readOnly && <ZoneIconButton label={closeLabel} disabled={closeDisabled} onClick={() => void closeTab()}><X /></ZoneIconButton>}
+        {!readOnly && <ZoneIconButton label={closeLabel} title={closeTitle} disabled={closeDisabled} onClick={(event) => void closeTab(event)}><X /></ZoneIconButton>}
       </>, actionsHost)}
       {readOnly && <p className="shrink-0 border-b border-border px-2 py-1 text-xs text-muted-foreground">
         Read-only{state.kind === 'connecting' ? ' · Connecting…' : ''}

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { formatLocalDateTime } from '../../shared/local-date-time';
 import type { ImageSource } from '../image-source';
 import { activateModule, addModule, findZone } from '../layout/zone-tree';
+import { requestPiResponse } from './pi-response-preview';
 import { loadPreviewHistory, previewKey, rememberPreview, savePreview, type FilePreviews, type PreviewEntry, type PreviewHistory, type PreviewLayout } from './preview-history';
 
 function usePreviewHistory<Layout extends { filePreviews: FilePreviews }>(key: string, setLayout: (update: (current: Layout) => Layout) => void) {
@@ -96,7 +97,15 @@ export function useWorkspacePreviews<Module extends string, Layout extends Previ
     remember(entry);
   }
 
-  return { ...history, loading, error, openImage, openResponse, selectFile,
+  async function followPiLink(sourceId: string, { attachment, href, signal }: { attachment: string; href: string; signal: AbortSignal }) {
+    const response = await requestPiResponse(window.workspace, attachment, href);
+    if (signal.aborted) return;
+    if (response) return openResponse(sourceId, response);
+    const path = await window.workspace.resolvePiFileLink(attachment, href);
+    if (path && !signal.aborted) reopen(sourceId, { kind: 'files', path });
+  }
+
+  return { ...history, loading, error, openImage, selectFile, followPiLink,
     menu: (moduleId: string, kind: PreviewEntry['kind']) => <RecentPreviews entries={history.recent} loading={loading} kind={kind} onOpen={(entry) => reopen(moduleId, entry)} /> };
 }
 

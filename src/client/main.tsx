@@ -12,6 +12,7 @@ declare global {
   interface Window {
     workspace: DesktopApi;
     renderCanvasCapture?: typeof import('./workspace/canvas-capture').renderCanvasCapture;
+    renderCanvasInspection?: typeof import('./workspace/canvas-capture').renderCanvasInspection;
   }
 }
 
@@ -189,7 +190,8 @@ function App() {
 }
 
 if (location.hash === '#canvas-capture' && !window.workspace) {
-  window.renderCanvasCapture = async (input) => (await import('./workspace/canvas-capture')).renderCanvasCapture(input);
+  window.renderCanvasCapture = async input => (await import('./workspace/canvas-capture')).renderCanvasCapture(input);
+  window.renderCanvasInspection = async input => (await import('./workspace/canvas-capture')).renderCanvasInspection(input);
 } else {
   createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
 }

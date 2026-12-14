@@ -34,7 +34,7 @@ try {
   const read = reads.get(command);
   const apply = writes.get(command);
   if (!taskDirectory || !name || extra.length || (read ? operation !== undefined : !apply || operation === undefined)) {
-    throw new Error(`Usage: canvas.mjs <${[...reads.keys(), ...writes.keys()].join('|')}> TASK_DIRECTORY NAME.canvas.json [JSON]`);
+    throw new Error(`Usage: canvas.mjs <${[...reads.keys(), ...writes.keys()].join('|')}> TASK_DIRECTORY CANVAS_PATH [JSON]`);
   }
   const file = canvasPath(resolve(taskDirectory), name);
   const current = load(file);

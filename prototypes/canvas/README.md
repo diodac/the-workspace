@@ -1,6 +1,6 @@
 # Try Canvas beside Pi
 
-Canvas opens named `*.canvas.json` documents directly in an active task's directory. The module and CLI can edit the same selected file; there is no separate server.
+Canvas opens named `*.canvas.json` documents in the task root and under `artefacts/`. The module, Pi's native `workspace_canvas` tool, and this prototype CLI edit the same file. References are relative to the task, such as `example.canvas.json` or `artefacts/design/example.canvas.json`.
 
 ## Open Canvas in the current app
 
@@ -39,7 +39,7 @@ bash tools/run-with-node.sh node prototypes/canvas/canvas.mjs add-node "$task_di
 
 ## Edit relations from Pi
 
-From the app checkout, pass the task directory and the basename of the intended document separately. Use `read` to copy stable IDs, not display names. Each write accepts one JSON argument.
+From the app checkout, pass the task directory and the intended document’s task-relative path separately. Use `read` to copy stable IDs, not display names. Each write accepts one JSON argument.
 
 ```bash
 task_dir=/absolute/path/to/scratch-task

@@ -3,12 +3,14 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { OpenedWorkspace, WorkspaceCatalog } from '../../shared/desktop-api';
 import type { BrowserPlacementRequest } from '../../shared/browser';
+import type { CanvasOpenRequest } from '../../shared/canvas-inspection';
 import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
 import { parseWorkspaceNavigationLink } from '../../shared/workspace-links';
 import { useSeenActivity } from './seen-activity';
 import { screenAgentSignals, useAgentActivity } from './agent-activity';
 import { JiraToolbar, TagEditor } from './task-metadata';
 import { TaskScreen } from './task-screen';
+import { CanvasFileNavigation, canvasFileTarget } from './canvas-file-navigation';
 import { DashboardScreen } from './dashboard-screen';
 import { useWorkspaceSettings } from './use-workspace-settings';
 import { ScreenTabs } from '../layout/screen-tabs';
@@ -87,6 +89,33 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   function openTask(id: string) { openTab({ kind: 'task', id }); }
 
   const root = catalog?.root;
+  const [canvasOpen, setCanvasOpen] = useState<CanvasOpenRequest>();
+  const presentCanvas = useCallback((request: CanvasOpenRequest) => {
+    setCanvasOpen(request);
+    openTab({ kind: 'task', id: request.taskId });
+  }, [openTab]);
+  const canvasFileAction = useCallback((path: string) => {
+    const target = root && canvasFileTarget(path, tasks);
+    if (root && target) return () => presentCanvas({ root, ...target, fit: false });
+  }, [presentCanvas, root, tasks]);
+  useLayoutEffect(() => {
+    if (!root || typeof window.workspace.onCanvasOpenRequested !== 'function') return;
+    let mounted = true;
+    const unsubscribe = window.workspace.onCanvasOpenRequested(request => {
+      if (request.root !== root) return;
+      const target = ++navigation.current;
+      void (async () => {
+        let task = currentTasks.current.get(request.taskId);
+        if (!task) {
+          const refreshed = await refreshCatalog();
+          if (refreshed?.root === root) task = refreshed.tasks.find(task => task.id === request.taskId);
+        }
+        if (!mounted || target !== navigation.current || !task || task.archived || task.error) return;
+        presentCanvas(request);
+      })().catch(console.error);
+    });
+    return () => { mounted = false; unsubscribe(); };
+  }, [presentCanvas, refreshCatalog, root]);
   useLayoutEffect(() => {
     if (!root || typeof window.workspace.confirmBrowserPlacement !== 'function') return;
     let mounted = true;
@@ -225,6 +254,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     const tab = opened.find((entry) => screenTabKey(entry) === key);
     if (!tab) return;
     if (piFor(tab.kind === 'general' ? 'workspace' : 'task', tab.id)) setPiDestination(undefined);
+    if (tab.kind === 'task' && canvasOpen?.taskId === tab.id) setCanvasOpen(undefined);
     if (tab.kind === 'general' && catalog?.root) {
       forgetGeneralLayout(catalog.root, tab.id);
       setTabColor(key, undefined);
@@ -272,6 +302,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   }
 
   return <WorkspaceLinkNavigation value={root ? openWorkspaceLink : null}>
+    <CanvasFileNavigation value={canvasFileAction}>
     <InboxContext value={{ root, ...inboxState, taskTitles: tasks, taskId: activeTask && tasks.has(activeTask.id) ? activeTask.id : undefined, open: openCase, openConversation: openWorkspaceLink }}><main className="flex min-h-0 flex-1 flex-col" style={{ '--markdown-text-width': `${settings.markdownTextWidthCh}ch` } as CSSProperties}>
       <ScreenTabs selected={selected} select={selectTab} close={closeTab} move={moveTab} setColor={setTabColor}
         toolbar={<>{inboxSidebar.shortcut}{alerts.bell}</>} sidebar={inboxSidebar.panel} afterHeader={alerts.content}
@@ -315,6 +346,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
               </div>}
               {(visited.has(key) || launches || browserRequests) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
                 visited={visited.has(key)} startedPi={launches} agents={activity.get(key)} browserRequests={browserRequests}
+                canvasOpen={canvasOpen?.taskId === task.id ? canvasOpen : undefined}
                 onBrowserRequestHandled={id => browserRequestHandled(key, id)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
                 : tab.kind === 'general' ? <GeneralScreen root={catalog.root} id={tab.id} active={active} piNavigation={piFor('workspace', tab.id)}
                   visited={visited.has(key)} agents={activity.get(key)} browserRequests={browserRequests}
@@ -327,5 +359,6 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
       {nameEditor && <TabNameDialog title={nameEditor.kind === 'general' ? nameEditor.title : undefined}
         onSave={saveName} onCancel={() => setNameEditor(undefined)} />}
     </main></InboxContext>
+    </CanvasFileNavigation>
   </WorkspaceLinkNavigation>;
 }

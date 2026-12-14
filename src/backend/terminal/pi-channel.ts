@@ -12,12 +12,33 @@ type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
   | { command: 'list-mcp-apps' } | { command: 'close-mcp-app'; id: string }
   | { command: 'snapshot-history'; sessionId: string; destination: string }
   | { command: 'append-history-draft'; sessionId: string; text: string }
+  | { command: 'append-file-draft'; sessionId: string; path: string; version: string }
   | { command: 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
-  | { command: 'prepare-sleep' } | ({ command: 'sleep' } & PiSleepPoint);
+  | { command: 'prepare-sleep' | 'prepare-restart' } | ({ command: 'sleep' | 'restart' } & PiSleepPoint);
 
-type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown; saved?: unknown; forwarding?: unknown; sessionId?: unknown; point?: unknown; sleeping?: unknown };
+type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown;
+  saved?: unknown; forwarding?: unknown; sessionId?: unknown; point?: unknown; sleeping?: unknown; restarting?: unknown; reason?: unknown; fileKind?: unknown };
 
-async function request(path: string, input: PiRequest, maxReplyBytes: number, timeout = 2000) {
+const restartReasons = {
+  'integration-unavailable': 'The Workspace restart integration is not active in this terminal.',
+  'shutting-down': 'Pi is already shutting down.',
+  'prompt-open': 'Close or answer the open prompt in Pi before restarting.',
+  'mcp-app-open': 'Close the open MCP App before restarting Pi.',
+  'work-pending': 'Pi still has work or queued messages. Wait for it to finish.',
+  'draft-present': 'There is an unsent draft in Pi. Send it or save it and clear the editor before restarting.',
+  'editor-unverified': 'Workspace cannot verify the state of Pi’s custom editor. Close it before restarting.',
+  'delegation-pending': 'Pi still has an active delegation or peer request. Wait for it to finish.',
+  'conversation-unsaved': 'Pi has not saved this conversation yet. Finish a turn before restarting.',
+  'branch-not-at-end': 'The selected /tree branch is not at the last saved position. Return to the last saved position before restarting.',
+  'conversation-changed': 'The conversation changed while preparing the restart. Try again when Pi is idle.',
+} as const;
+
+function restartRefusal(reason: unknown) {
+  return typeof reason === 'string' && Object.hasOwn(restartReasons, reason)
+    ? restartReasons[reason as keyof typeof restartReasons] : undefined;
+}
+
+async function request(path: string, input: PiRequest, maxReplyBytes: number, timeout = 2000, checkScope?: () => void) {
   const folder = await lstat(dirname(path)).catch(() => null);
   const endpoint = await lstat(path).catch(() => null);
   if (!folder?.isDirectory() || (folder.mode & 0o077) !== 0 || folder.uid !== process.getuid?.() || !endpoint?.isSocket()) {
@@ -28,7 +49,11 @@ async function request(path: string, input: PiRequest, maxReplyBytes: number, ti
     const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
     socket.setTimeout(timeout, () => fail('Pi did not acknowledge the request. Check the session before retrying.'));
     socket.on('error', () => fail('Could not connect to the Workspace extension in Pi.'));
-    socket.once('connect', () => { socket.write(`${JSON.stringify(input)}\n`); });
+    socket.once('connect', () => {
+      try { checkScope?.(); }
+      catch (error) { socket.destroy(); reject(error); return; }
+      socket.write(`${JSON.stringify(input)}\n`);
+    });
     const chunks: Buffer[] = [];
     let size = 0;
     socket.on('data', (chunk: Buffer) => {
@@ -62,6 +87,22 @@ export async function preparePiSleep(path: string) {
 export async function requestPiSleep(path: string, point: PiSleepPoint): Promise<boolean | undefined> {
   const reply = await request(path, { ...point, command: 'sleep' }, 1024);
   return typeof reply?.sleeping === 'boolean' ? reply.sleeping : undefined;
+}
+
+export async function preparePiRestart(path: string): Promise<PiSleepPoint | undefined> {
+  const reply = await request(path, { command: 'prepare-restart' }, 16 * 1024);
+  const point = readPiSleepPoint(reply?.point);
+  if (point) return point;
+  // Older extensions explicitly responded not-found to commands they did not recognize.
+  if (reply?.error === 'not-found' && reply.reason === undefined) return;
+  throw new Error(restartRefusal(reply?.reason) ?? 'Pi could not report a valid restart checkpoint.');
+}
+
+export async function requestPiRestart(path: string, point: PiSleepPoint): Promise<{ accepted: true } | { accepted: false; reason: string } | undefined> {
+  const reply = await request(path, { ...point, command: 'restart' }, 1024);
+  if (reply?.restarting === true) return { accepted: true };
+  const reason = restartRefusal(reply?.reason);
+  return reason ? { accepted: false, reason } : undefined;
 }
 
 export async function subagentForwarding(path: string, enabled?: boolean): Promise<boolean> {
@@ -112,3 +153,10 @@ async function deliverPiText(path: string, text: string, command: PiTextCommand 
 export const insertPiDraft = (path: string, text: string) => deliverPiText(path, text, 'insert-draft');
 export const appendPiDraft = (path: string, text: string) => deliverPiText(path, text, 'append-draft');
 export const appendPiHistoryDraft = (path: string, sessionId: string, text: string) => deliverPiText(path, text, 'append-history-draft', sessionId);
+
+export async function appendPiFileDraft(channel: string, sessionId: string, file: { path: string; version: string }, checkScope: () => void) {
+  const reply = await request(channel, { command: 'append-file-draft', sessionId, ...file }, 1024, 6000, checkScope);
+  if (reply?.inserted === true && (reply.fileKind === 'image' || reply.fileKind === 'reference')) return reply.fileKind;
+  if (reply?.error === 'draft-file-refused' && typeof reply.reason === 'string') throw new Error(reply.reason);
+  throw new Error('Pi could not attach the file. Reload the Workspace extension in that conversation and try again.');
+}

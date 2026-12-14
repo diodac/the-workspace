@@ -16,6 +16,7 @@ export async function startNotifyEndpoint(locator: string, handlers: {
   startTaskPi(token: string, input: unknown, signal: AbortSignal): Promise<WorkspaceLinkResult>;
   resumePi(token: string, sessionId: unknown, signal: AbortSignal): Promise<PiConversationResult>;
   capturePiCanvas(token: string, file: unknown, signal: AbortSignal): Promise<string>;
+  handlePiCanvas(token: string, input: unknown, signal: AbortSignal): Promise<unknown>;
   isPiAttended(token: string): boolean;
 }) {
   const directory = await mkdtemp('/tmp/workspace-notify-');
@@ -32,7 +33,7 @@ export async function startNotifyEndpoint(locator: string, handlers: {
     socket.setEncoding('utf8');
     socket.on('data', function read(chunk: string) {
       input += chunk;
-      if (Buffer.byteLength(input) > 32 * 1024) { socket.destroy(); return; }
+      if (Buffer.byteLength(input) > 768 * 1024) { socket.destroy(); return; }
       if (!input.includes('\n')) return;
       socket.off('data', read);
       void handle(input, socket).then(result => socket.end(JSON.stringify({ ok: true, ...result })),  (error: unknown) => {
@@ -43,6 +44,14 @@ export async function startNotifyEndpoint(locator: string, handlers: {
   async function handle(input: string, socket: Socket) {
     const request = JSON.parse(input);
     if (!isTerminalKey(request?.token)) throw new Error('The source is not a Workspace Pi terminal.');
+    if (Object.hasOwn(request, 'canvas')) {
+      if (Object.keys(request).length !== 2) throw new Error('Invalid Canvas request envelope.');
+      socket.setTimeout(30_000);
+      const cancellation = new AbortController();
+      socket.once('close', () => cancellation.abort());
+      return { canvas: await handlers.handlePiCanvas(request.token, request.canvas, cancellation.signal) };
+    }
+    if (Buffer.byteLength(input) > 32 * 1024) throw new Error('The Workspace request is too large.');
     if (request.attention === true) return { attended: handlers.isPiAttended(request.token) };
     if (Object.hasOwn(request, 'startTaskPi') || Object.hasOwn(request, 'resumePi') || Object.hasOwn(request, 'canvasScreenshot')) {
       socket.setTimeout(30_000);

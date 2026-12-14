@@ -7,11 +7,11 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { checkHerdrInstallation, createServer, formatPiSessionReference } from '../backend/server';
+import { checkHerdrInstallation, createServer } from '../backend/server';
 import { channels, isAppTheme, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget } from '../shared/desktop-api';
-import { isPiLinkId, isTaskId, parsePiNavigationLink, parsePiResponseLink } from '../shared/workspace-links';
+import { isPiLinkId, isTaskId, livePiLink, parsePiNavigationLink, parsePiResponseLink } from '../shared/workspace-links';
 import { isMcpAppId } from '../shared/mcp-app';
-import { canvasFileNameError, isCanvasFileName } from '../shared/canvas.mts';
+import { canvasPathError, isCanvasPath } from '../shared/canvas.mts';
 import { alertPresentation, type PiAlertsUpdate } from '../shared/pi-alerts';
 import type { ApplicationMenuCommand, ApplicationMenuState, OpenedWorkspace, TabMenuAction, TerminalColors, TerminalSize, WorkspaceCatalog } from '../shared/desktop-api';
 import { createOpenTabsStore } from './open-tabs';
@@ -315,7 +315,13 @@ app.whenReady().then(async () => {
     decrypt: async value => (await safeStorage.decryptStringAsync(value)).result,
   });
   server = createServer(undefined, { profile, terminalProfileId, readJiraCredentials: jira.readCredentials,
-    jiraRequest: (input, init) => net.fetch(input, init), piExtensions, captureCanvas: createCanvasCapture(rendererUrl),
+    jiraRequest: (input, init) => net.fetch(input, init), piExtensions, ...createCanvasCapture(rendererUrl),
+    openCanvas(request) {
+      if (activeRoot !== request.root || !rendererReady || !window || window.isDestroyed() || window.webContents.getURL() !== rendererUrl) {
+        throw new Error('The Workspace Canvas view is unavailable.');
+      }
+      window.webContents.send(channels.canvasOpenRequested, request);
+    },
     onBrowserTaskScope(root, taskId, directory) {
       browser.invalidateTaskScope(root, taskId, directory);
       if (window) registerBrowserLaunches(window, root);
@@ -405,7 +411,7 @@ app.whenReady().then(async () => {
       || typeof canDetach !== 'boolean' || (attachment !== undefined && !isTerminalKey(attachment))) {
       throw new Error('Invalid tab menu request.');
     }
-    if (canvasFiles !== undefined && !(Array.isArray(canvasFiles) && canvasFiles.every(isCanvasFileName))) throw new Error('Invalid canvas menu.');
+    if (canvasFiles !== undefined && !(Array.isArray(canvasFiles) && canvasFiles.every(isCanvasPath))) throw new Error('Invalid canvas menu.');
     if (screenKind !== undefined && ((screenKind !== 'dashboard' && screenKind !== 'task' && screenKind !== 'general')
       || canDetach || attachment !== undefined || canvasFiles !== undefined)) throw new Error('Invalid screen tab menu.');
     const livePiReference = () => attachment && root === activeRoot ? server.terminal.livePiReference(root, attachment) : undefined;
@@ -430,20 +436,51 @@ app.whenReady().then(async () => {
         label: 'Copy Pi Session Reference', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('doc.on.doc') : undefined,
         click: () => {
           const ref = livePiReference();
-          if (ref) clipboard.writeText(formatPiSessionReference(ref.address, ref.coreId));
+          if (ref) clipboard.writeText(livePiLink(ref));
           resolve(null);
         },
       });
-      if (canDetach) items.push({ type: 'separator' }, {
-        label: 'Detach Session', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('powerplug') : undefined,
-        click: () => resolve('detach'),
-      });
+      if (canDetach) {
+        items.push({ type: 'separator' });
+        if (typeof attachment === 'string' && server.terminal.canRestartPi(root, attachment)) items.push({
+          label: 'Restart Pi…', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('arrow.clockwise') : undefined,
+          click: () => resolve('restart-pi'),
+        });
+        items.push({
+          label: 'Detach Session', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('powerplug') : undefined,
+          click: () => resolve('detach'),
+        });
+      }
       const menu = Menu.buildFromTemplate(items);
       const [width, height] = owner.getContentSize();
       const zoom = owner.webContents.getZoomFactor();
       menu.popup({ window: owner, x: Math.min(width - 1, Math.max(0, Math.round(x * zoom))),
         y: Math.min(height - 1, Math.max(0, Math.round(y * zoom))), callback: () => resolve(null) });
     });
+    if (action === 'restart-pi') {
+      if (typeof attachment !== 'string' || root !== activeRoot || owner.isDestroyed()) return null;
+      try {
+        const restarted = await server.terminal.restartPi(activeRoot, attachment, async (legacyTermination) => {
+          if (root !== activeRoot || owner.isDestroyed()) return false;
+          const { response } = await dialog.showMessageBox(owner, {
+            type: legacyTermination ? 'warning' : 'question',
+            message: legacyTermination ? 'Restart Pi using its saved conversation?' : 'Restart Pi?',
+            detail: legacyTermination
+              ? 'The saved conversation was verified, but this older integration cannot check the editor or close Pi normally. Restart Anyway stops this process. Any unsent draft will be lost.'
+              : 'Start a new Pi process in this tab using the installed version and the same saved conversation. Terminal scrollback and active Browser sharing do not carry over.',
+            buttons: ['Cancel', legacyTermination ? 'Restart Anyway' : 'Restart Pi'], defaultId: 0, cancelId: 0,
+          });
+          return response === 1 && root === activeRoot && !owner.isDestroyed();
+        });
+        return restarted ? 'restart-pi' : null;
+      } catch (error) {
+        if (!owner.isDestroyed() && root === activeRoot) await dialog.showMessageBox(owner, {
+          type: 'warning', message: 'Could not restart Pi',
+          detail: error instanceof Error ? error.message : 'Check the Pi terminal before retrying.',
+        });
+        return null;
+      }
+    }
     if (action !== 'open-pi-history') return action;
     if (!attachment || !livePiReference()) return null;
     const view = await server.getPiViewState(attachment).catch(() => undefined);
@@ -487,6 +524,16 @@ app.whenReady().then(async () => {
     }
     return server.listFiles(activeRoot, taskId, path);
   });
+  let fileCopyInProgress = false;
+  ipcMain.handle(channels.copyDroppedFiles, async (event, root: unknown, path: unknown, sources: unknown) => {
+    const checkWindow = () => { requireApplicationWindow(event); };
+    checkWindow();
+    if (!activeRoot || root !== activeRoot || typeof path !== 'string') throw new Error('Invalid file drop request.');
+    if (fileCopyInProgress) throw new Error('Another file copy is in progress.');
+    fileCopyInProgress = true;
+    try { return await server.copyDroppedFiles(activeRoot, path, sources, checkWindow); }
+    finally { fileCopyInProgress = false; }
+  });
   ipcMain.handle(channels.fileVersion, (event, root: unknown, path: unknown) => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || typeof path !== 'string') throw new Error('Invalid file preview request.');
@@ -508,24 +555,24 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle(channels.readCanvas, (event, root: unknown, id: unknown, file: unknown) => {
     const task = canvasTask(event, root, id);
-    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    if (!isCanvasPath(file)) throw new Error(canvasPathError);
     return server.readCanvas(task.root, task.id, file);
   });
   ipcMain.handle(channels.createCanvas, (event, root: unknown, id: unknown, file: unknown, example: unknown) => {
     const task = canvasTask(event, root, id);
-    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    if (!isCanvasPath(file)) throw new Error(canvasPathError);
     if (typeof example !== 'boolean') throw new Error('Invalid canvas template.');
     return server.createCanvas(task.root, task.id, file, example);
   });
   ipcMain.handle(channels.editCanvasItem, (event, root: unknown, id: unknown, file: unknown, revision: unknown, change: unknown) => {
     const task = canvasTask(event, root, id);
-    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    if (!isCanvasPath(file)) throw new Error(canvasPathError);
     if (typeof revision !== 'string' || !/^"[0-9a-f]{64}"$/.test(revision)) throw new Error('Invalid canvas revision.');
     return server.editCanvasItem(task.root, task.id, file, revision, change);
   });
   ipcMain.handle(channels.moveCanvasNodes, (event, root: unknown, id: unknown, file: unknown, revision: unknown, positions: unknown) => {
     const task = canvasTask(event, root, id);
-    if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+    if (!isCanvasPath(file)) throw new Error(canvasPathError);
     if (typeof revision !== 'string' || !/^"[0-9a-f]{64}"$/.test(revision)) throw new Error('Invalid canvas revision.');
     return server.moveCanvasNodes(task.root, task.id, file, revision, positions);
   });
@@ -654,6 +701,11 @@ app.whenReady().then(async () => {
     if (!ref) throw new Error('Invalid Pi response link.');
     return server.previewPiResponse(attachmentId(id), ref);
   });
+  ipcMain.handle(channels.resolvePiFileLink, (event, id: unknown, href: unknown) => {
+    requireApplicationWindow(event);
+    if (typeof href !== 'string' || href.length > 4096) throw new Error('Invalid Pi file link.');
+    return server.resolvePiFileLink(attachmentId(id), href);
+  });
   ipcMain.handle(channels.getPiViewState, (event, attachment: unknown) => {
     requireApplicationWindow(event);
     return server.getPiViewState(attachmentId(attachment));
@@ -710,6 +762,14 @@ app.whenReady().then(async () => {
       return deliver(activeRoot, taskId, text, target);
     });
   }
+  ipcMain.handle(channels.appendPiFileDraft, (event, root: unknown, context: unknown, ref: unknown, path: unknown) => {
+    const checkWindow = () => { requireApplicationWindow(event); };
+    checkWindow();
+    if (!activeRoot || root !== activeRoot || !isTerminalContext(context) || typeof path !== 'string') {
+      throw new Error('Invalid file attachment request.');
+    }
+    return server.appendPiFileDraft(activeRoot, context, historyRef(ref), path, checkWindow);
+  });
   ipcMain.handle(channels.writeTerminal, (event, id: unknown, text: unknown) => {
     requireApplicationWindow(event);
     if (typeof text !== 'string' || text.length > 65_536) throw new Error('Invalid terminal input.');

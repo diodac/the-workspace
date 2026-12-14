@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -117,6 +117,55 @@ test('canvas events isolate named documents and ignore lock/temp files without r
     await delay(250);
     assert.deepEqual(changes, []);
     assert.deepEqual(errors, []);
+  } finally {
+    stop?.();
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test('artifact watcher observes new subdirectories and exact document paths, without crossing links or refreshing the catalog', { timeout: 15_000 }, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'workspace-artifact-watch-')));
+  const task = join(root, 'tasks/sample');
+  const nested = 'artefacts/Diagrams/Version one/model.canvas.json';
+  const fresh = 'artefacts/Diagrams/version-two/model.canvas.json';
+  const outside = join(root, 'outside');
+  const changes: CanvasFileChange[] = [];
+  const errors: unknown[] = [];
+  let catalog = 0;
+  let stop: (() => void) | undefined;
+  try {
+    await mkdir(join(task, 'artefacts/Diagrams/Version one'), { recursive: true });
+    await mkdir(outside);
+    await symlink(outside, join(task, 'artefacts/linked'));
+    await writeFile(join(task, nested), 'Original');
+    stop = watchActiveTasks(root, () => { catalog++; }, error => errors.push(error), changeset => changes.push(...changeset));
+    await until(() => changes.some(({ taskId, file }) => taskId === 'sample' && file === null));
+    const initialCatalog = catalog;
+    changes.length = 0;
+    const temporary = join(task, `${nested}.tmp`);
+    await writeFile(temporary, 'Replacement');
+    await rename(temporary, join(task, nested));
+    await until(() => changes.some(({ file }) => file === nested));
+    assert.deepEqual(changes.splice(0), [{ taskId: 'sample', file: nested }]);
+    await mkdir(join(task, 'artefacts/Diagrams/version-two'));
+    await writeFile(join(task, fresh), 'New file in a new directory');
+    await until(() => changes.some(({ file }) => file === null));
+    changes.length = 0;
+    await writeFile(join(task, fresh), 'Updated file in the new directory');
+    await until(() => changes.some(({ file }) => file === fresh));
+    assert.deepEqual(changes.splice(0), [{ taskId: 'sample', file: fresh }]);
+    await rename(join(task, 'artefacts/Diagrams/version-two'), join(task, 'artefacts/Diagrams/renamed'));
+    await until(() => changes.some(({ file }) => file === null));
+    changes.length = 0;
+    const newPath = fresh.replace('version-two', 'renamed');
+    await writeFile(join(task, newPath), 'Renamed folder now watched');
+    await until(() => changes.some(({ file }) => file === newPath));
+    assert.deepEqual(changes.splice(0), [{ taskId: 'sample', file: newPath }]);
+    await writeFile(join(outside, 'model.canvas.json'), 'Not in this task');
+    await delay(250);
+    assert.deepEqual(changes, []);
+    assert.deepEqual(errors, []);
+    assert.equal(catalog, initialCatalog);
   } finally {
     stop?.();
     await rm(root, { force: true, recursive: true });

@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { dirname } from 'node:path';
 import { requestWorkspaceHost } from './pi-host-request';
 import { inboxPromptTitle, writeInboxConversation, type InboxConversation } from './pi-inbox-state';
+import { createDraftImages, DraftFileError, prepareDraftFile, type DraftFileKind } from './pi-draft-files';
 
 type Message = { role: string; content?: string | { type: string; text?: string }[] };
 type Entry = { type: string; id: string; message?: Message; customType?: string; data?: { entryId?: string } };
@@ -24,6 +25,7 @@ type Context = {
     pasteToEditor(text: string): void;
     setEditorText(text: string): void;
     setStatus(key: string, text: string | undefined): void;
+    notify(text: string, level: 'warning'): void;
   };
 };
 type Turn = { messageEntryId: string; message: Message; entries: unknown[] };
@@ -38,7 +40,8 @@ type Pi = {
     emit(name: 'workspace:can-sleep:v1', request: { allowed?: boolean }): void;
   };
   on(name: 'session_start' | 'session_tree' | 'session_compact' | 'ui_prompt_start' | 'ui_prompt_end' | 'agent_start', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
-  on(name: 'input', handler: (event: { text: string; source: string; images?: unknown[] }, ctx: Context) => Promise<void>): void;
+  on(name: 'input', handler: (event: { text: string; source: string; images?: unknown[] }, ctx: Context) =>
+    Promise<void | { action: 'handled' } | { action: 'transform'; text: string; images: unknown[] }>): void;
   on(name: 'agent_settled', handler: (event: { aborted?: boolean }, ctx: Context) => Promise<void>): void;
   on(name: 'session_shutdown', handler: (event: { reason: string }) => void | Promise<void>): void;
   on(name: 'turn_end', handler: (event: Turn) => { entries: unknown[] } | undefined): void;
@@ -75,11 +78,14 @@ export default function installResponsePreview(pi: Pi): void {
   }
   let session: Session | undefined;
   let insertDraft: ((text: string, append: boolean) => boolean) | undefined;
+  let insertDraftFile: ((path: unknown, version: unknown, expected: unknown, isClosed: () => boolean) => Promise<DraftFileKind>) | undefined;
+  const draftImages = createDraftImages();
+  let fileAttachmentPending = false;
   let listening = false;
   let linked = new Set<string>();
   let historySessionId: string | null = null;
   const apps = new Map<string, AppView>();
-  let sleepContext: Context | undefined;
+  let leadContext: Context | undefined;
   let stopWatchingInput: (() => void) | undefined;
   let inputRevision = 0;
   let startedAtRevision: number | undefined;
@@ -90,22 +96,31 @@ export default function installResponsePreview(pi: Pi): void {
   pi.on('ui_prompt_end', () => { prompts = Math.max(0, prompts - 1); });
   pi.on('agent_start', () => { startedAtRevision ??= inputRevision; });
 
-  function sleepPoint() {
-    const ctx = sleepContext;
-    if (!ctx || !session || !listening || shuttingDown || prompts || apps.size || inputRevision !== safeAtRevision
-      || !ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText() || ctx.ui.getEditorComponent()) return;
+  function checkpoint(mode: 'sleep' | 'restart') {
+    const ctx = leadContext;
+    if (!ctx || !session || !listening) return { reason: 'integration-unavailable' } as const;
+    if (shuttingDown) return { reason: 'shutting-down' } as const;
+    if (prompts) return { reason: 'prompt-open' } as const;
+    if (apps.size) return { reason: 'mcp-app-open' } as const;
+    if (!ctx.isIdle() || ctx.hasPendingMessages()) return { reason: 'work-pending' } as const;
+    if (ctx.ui.getEditorText()) return { reason: 'draft-present' } as const;
+    if (typeof ctx.ui.getEditorComponent !== 'function' || ctx.ui.getEditorComponent()) return { reason: 'editor-unverified' } as const;
+    // Unclassified input can open a terminal-only view. That makes automatic sleep unsafe,
+    // but explicit restart may close those views after the user confirms.
+    if (mode === 'sleep' && (!stopWatchingInput || inputRevision !== safeAtRevision)) return { reason: 'terminal-input' } as const;
     if (process.env.WORKSPACE_DELEGATION_PROFILE) {
       const decision: { allowed?: boolean } = {};
       pi.events?.emit('workspace:can-sleep:v1', decision);
-      if (decision.allowed !== true) return;
+      if (decision.allowed !== true) return { reason: 'delegation-pending' } as const;
     }
     const sessionId = session.getSessionId();
     const sessionFile = session.getSessionFile();
     const leafId = session.getLeafId();
-    if (!validId(sessionId) || !sessionFile || !validId(leafId) || session.getEntries().at(-1)?.id !== leafId) return;
+    if (!validId(sessionId) || !sessionFile || !validId(leafId)) return { reason: 'conversation-unsaved' } as const;
+    if (session.getEntries().at(-1)?.id !== leafId) return { reason: 'branch-not-at-end' } as const;
     const user = session.getBranch().findLast(entry => entry.type === 'message' && entry.message?.role === 'user')?.message;
     const text = typeof user?.content === 'string' ? user.content : user ? blocks(user).join(' ') : '';
-    return { sessionId, sessionFile, leafId, cwd: ctx.cwd, title: latestTitle ?? inboxPromptTitle(text) };
+    return { point: { sessionId, sessionFile, leafId, cwd: ctx.cwd, title: latestTitle ?? inboxPromptTitle(text) } };
   }
 
   pi.events?.on('workspace:mcp-apps:host:v1', (request) => {
@@ -140,22 +155,28 @@ export default function installResponsePreview(pi: Pi): void {
       if (input.length > 128 * 1024) { socket.destroy(); return; }
       if (!input.endsWith('\n')) return;
       socket.off('data', read);
+      let preparingRestart = false;
+      let committingRestart = false;
       try {
         const request = JSON.parse(input);
-        if (request?.command === 'prepare-sleep') {
-          socket.end(JSON.stringify({ point: sleepPoint() }));
+        preparingRestart = request?.command === 'prepare-restart';
+        committingRestart = request?.command === 'restart';
+        if (request?.command === 'prepare-sleep' || request?.command === 'prepare-restart') {
+          const prepared = checkpoint(request.command === 'prepare-restart' ? 'restart' : 'sleep');
+          socket.end(JSON.stringify(request.command === 'prepare-restart' ? prepared : { point: prepared.point }));
           return;
         }
-        if (request?.command === 'sleep') {
-          const point = sleepPoint();
+        if (request?.command === 'sleep' || request?.command === 'restart') {
+          const restart = request.command === 'restart';
+          const { point, reason } = checkpoint(restart ? 'restart' : 'sleep');
           if (!point || point.sessionId !== request.sessionId || point.sessionFile !== request.sessionFile || point.leafId !== request.leafId || point.cwd !== request.cwd) {
-            socket.end('{"sleeping":false}');
+            socket.end(JSON.stringify(restart ? { reason: reason ?? 'conversation-changed' } : { sleeping: false }));
             return;
           }
           // Check again in the final request, then enter Pi's normal shutdown synchronously.
           shuttingDown = true;
-          sleepContext!.shutdown();
-          socket.end('{"sleeping":true}');
+          leadContext!.shutdown();
+          socket.end(restart ? '{"restarting":true}' : '{"sleeping":true}');
           return;
         }
         if (shuttingDown) { socket.end('{"error":"shutting-down"}'); return; }
@@ -203,6 +224,18 @@ export default function installResponsePreview(pi: Pi): void {
           return;
         }
 
+        if (request?.command === 'append-file-draft') {
+          if (!insertDraftFile) { socket.end('{"error":"draft-unavailable"}'); return; }
+          if (fileAttachmentPending) { socket.end('{"error":"draft-file-refused","reason":"Another Pi draft attachment is still loading."}'); return; }
+          fileAttachmentPending = true;
+          socket.setTimeout(5000);
+          void insertDraftFile(request.path, request.version, request.sessionId, () => socket.destroyed).then(
+            fileKind => socket.end(JSON.stringify({ inserted: true, fileKind })),
+            (error: unknown) => socket.end(JSON.stringify({ error: 'draft-file-refused',
+              reason: error instanceof DraftFileError ? error.message : 'Pi could not attach the file to its current editor.' })),
+          ).finally(() => { fileAttachmentPending = false; });
+          return;
+        }
         if (request?.command === 'insert-draft' || request?.command === 'append-draft' || request?.command === 'append-history-draft') {
           if (request.command === 'append-history-draft' && (!session || request.sessionId !== session.getSessionId())) {
             socket.end('{"error":"history-unavailable"}');
@@ -217,7 +250,10 @@ export default function installResponsePreview(pi: Pi): void {
         const entry = session && request?.sessionId === session.getSessionId() && validId(request.entryId) ? session.getEntry(request.entryId) : null;
         const markdown = entry?.type === 'message' && entry.message?.role === 'assistant' ? blocks(entry.message).join('\n\n') : '';
         socket.end(JSON.stringify(markdown ? Buffer.byteLength(markdown) <= 512 * 1024 ? { markdown } : { error: 'too-large' } : { error: 'not-found' }));
-      } catch { socket.end('{"error":"not-found"}'); }
+      } catch {
+        socket.end(preparingRestart ? '{"reason":"integration-unavailable"}'
+          : committingRestart ? '{"error":"restart-unconfirmed"}' : '{"error":"not-found"}');
+      }
     }
     socket.on('data', read);
   });
@@ -228,9 +264,9 @@ export default function installResponsePreview(pi: Pi): void {
     if (!ctx.hasUI) return;
     session = ctx.sessionManager;
     latestTitle = undefined;
-    if (!process.env.WORKSPACE_DELEGATION_ID && typeof ctx.ui.onTerminalInput === 'function') {
-      sleepContext = ctx;
-      stopWatchingInput = ctx.ui.onTerminalInput(() => { inputRevision++; });
+    if (!process.env.WORKSPACE_DELEGATION_ID) {
+      leadContext = ctx;
+      if (typeof ctx.ui.onTerminalInput === 'function') stopWatchingInput = ctx.ui.onTerminalInput(() => { inputRevision++; });
     }
     insertDraft = (text, append) => {
       try {
@@ -243,6 +279,24 @@ export default function installResponsePreview(pi: Pi): void {
         return ctx.ui.getEditorText() !== before;
       } catch { return false; }
     };
+    insertDraftFile = async (path, version, expected, isClosed) => {
+      function checkDraft() {
+        if (isClosed() || shuttingDown || session !== ctx.sessionManager || !validId(expected) || session.getSessionId() !== expected) {
+          throw new DraftFileError('That Pi conversation is no longer open. Choose the destination again.');
+        }
+        if (prompts) throw new DraftFileError('Close or answer the open Pi prompt before attaching a file.');
+      }
+      checkDraft();
+      const file = await prepareDraftFile(path, version);
+      checkDraft();
+      const draft = ctx.ui.getEditorText();
+      const staged = draftImages.stage(file, draft);
+      ctx.ui.setEditorText(appendToDraft(draft, staged.label));
+      const updated = ctx.ui.getEditorText();
+      if (updated === draft || !updated.includes(staged.label)) throw new DraftFileError('The current Pi editor could not add this attachment.');
+      staged.commit();
+      return file.kind;
+    };
     updateBranch();
     await new Promise<void>((resolve) => {
       server.once('error', resolve);
@@ -251,10 +305,13 @@ export default function installResponsePreview(pi: Pi): void {
   });
   pi.on('session_shutdown', async ({ reason }) => {
     session = undefined;
-    sleepContext = undefined;
+    leadContext = undefined;
     stopWatchingInput?.();
+    stopWatchingInput = undefined;
     historySessionId = null;
     insertDraft = undefined;
+    insertDraftFile = undefined;
+    draftImages.clear();
     await Promise.allSettled(Array.from(apps.values(), (app) => app.close()));
     apps.clear();
     if (!listening) return;
@@ -274,9 +331,19 @@ export default function installResponsePreview(pi: Pi): void {
   }, { messageTypes: ['assistant'] });
 
   pi.on('input', async ({ text, source, images }, ctx) => {
-    if (!inbox || source !== 'interactive' || (!text.trim() && !images?.length)) return;
-    latestTitle = inboxPromptTitle(text);
-    await publish(ctx, 'waiting', latestTitle);
+    if (source !== 'interactive') return;
+    const submitted = draftImages.submitted(text, images);
+    if (submitted && 'unavailable' in submitted) {
+      ctx.ui.setEditorText(text);
+      ctx.ui.notify('A Workspace image is no longer attached. Remove its marker or attach the image again.', 'warning');
+      return { action: 'handled' } as const;
+    }
+    const transform = submitted?.transform;
+    if (inbox && (text.trim() || images?.length)) {
+      latestTitle = inboxPromptTitle(transform?.text ?? text);
+      await publish(ctx, 'waiting', latestTitle);
+    }
+    return transform;
   });
   pi.on('agent_settled', async (event, ctx) => {
     // A selector or a terminal-only command opened by input after the turn began

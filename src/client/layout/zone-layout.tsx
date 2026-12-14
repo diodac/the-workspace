@@ -13,7 +13,7 @@ import { ZoneTabStrip } from './zone-tab-strip';
 import type { ModuleState, SplitDirection, SplitPlacement, ZoneModule, ZoneTree } from './zone-tree';
 
 type ModuleChoice<Module> = { value: Module; label: string };
-export type ModuleCloseAction = { label: string; disabled: boolean; run(): void };
+export type ModuleCloseAction = { title: string; disabled: boolean; run: MouseEventHandler<HTMLButtonElement> };
 type SetCloseAction = (id: string, action?: ModuleCloseAction) => void;
 
 interface ZoneLayoutProps<Module> {
@@ -38,7 +38,7 @@ interface ZoneLayoutProps<Module> {
   moduleReference?(module: Module): string | undefined;
   renderTabActions?(module: ZoneModule<Module>, zoneId: string): ReactNode;
   moduleHandlesClose?(module: Module): boolean;
-  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; state?: ModuleState; actionsHost: HTMLElement;
+  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; state?: ModuleState; restartRevision?: number; actionsHost: HTMLElement;
     setCloseAction(action?: ModuleCloseAction): void; onAttachmentChange(attachment?: string): void }): ReactNode;
   renderEmpty(id: string): ReactNode;
 }
@@ -76,12 +76,13 @@ function* place<Module>(node: ZoneTree<Module>, bounds: Bounds): Generator<Place
   yield* place(node.second, { ...bounds, [axis]: { start: add(dividerStart, divider), size: scale(available, 1 - node.ratio) } });
 }
 
-function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, setCloseAction, onAttachmentChange, render }: {
+function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, restartRevision, setCloseAction, onAttachmentChange, render }: {
   entry: ZoneModule<Module>;
   zoneId: string;
   selected: boolean;
   panelId: string;
   zoneSlotId: string;
+  restartRevision?: number;
   setCloseAction: SetCloseAction;
   onAttachmentChange(attachment?: string): void;
   render: ZoneLayoutProps<Module>['renderModule'];
@@ -109,7 +110,7 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, set
   return createPortal(<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-tab`} hidden={!selected}
     data-workspace-module-id={entry.id} className="min-h-0 flex-1">
     <div className="zone-module-body">
-      {render(entry.value, { moduleId: entry.id, zoneId, selected, state: entry.state, actionsHost, setCloseAction: setModuleCloseAction, onAttachmentChange })}
+      {render(entry.value, { moduleId: entry.id, zoneId, selected, state: entry.state, restartRevision, actionsHost, setCloseAction: setModuleCloseAction, onAttachmentChange })}
     </div>
   </div>, panelHost);
 }
@@ -199,6 +200,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   const zoneSlotId = (zoneId: string) => `${prefix}-zone-${zoneId}`;
   const drag = useRef<{ zoneId: string; moduleId: string }>(undefined);
   const attachments = useRef(new Map<string, string>());
+  const [restarts, setRestarts] = useState<Record<string, number>>({});
   const [target, setTarget] = useState<string>();
   const [nameEditor, setNameEditor] = useState<{ id: string; title: string; customized: boolean }>();
   const [closeActions, setCloseActions] = useState(() => new Map<string, ModuleCloseAction>());
@@ -215,9 +217,14 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   async function openTabMenu(zoneId: string, module: ZoneModule<Module>, title: string, x: number, y: number) {
     const canDetach = moduleHandlesClose?.(module.value) ?? false;
     try {
-      const action = await showTabMenu(x, y, canDetach, attachments.current.get(module.id), module, zoneId);
+      const attachment = attachments.current.get(module.id);
+      const action = await showTabMenu(x, y, canDetach, attachment, module, zoneId);
       if (action === 'rename') setNameEditor({ id: module.id, title, customized: module.title !== undefined });
       else if (action === 'detach' && canDetach) onCloseModule(zoneId, module.id);
+      else if (action === 'restart-pi' && attachment) {
+        const current = attachments.current.get(module.id);
+        if (!current || current === attachment) setRestarts(previous => ({ ...previous, [module.id]: (previous[module.id] ?? 0) + 1 }));
+      }
       else if (typeof action === 'object' && action?.kind === 'open-pi-history' && action.ref.attachment === attachments.current.get(module.id)) {
         onOpenPiHistory?.(module.id, action.ref);
       }
@@ -312,8 +319,8 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
             : <ZoneTabStrip tabs={tabs} activeId={activeId} renderClose={({ id, title, customClose }) => {
               if (!customClose) return closeButton(id, title);
               const action = closeActions.get(id);
-              return <ZoneIconButton label={`Close ${title}`} title={action?.label ?? 'Connecting…'}
-                disabled={!action || action.disabled} onClick={() => action?.run()}><X /></ZoneIconButton>;
+              return <ZoneIconButton label={`Close ${title}`} title={action?.title ?? 'Connecting…'}
+                disabled={!action || action.disabled} onClick={(event) => action?.run(event)}><X /></ZoneIconButton>;
             }} onSelect={(moduleId) => {
               const module = modules.find((entry) => entry.id === moduleId);
               if (module) enterModule(module);
@@ -374,7 +381,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
     })}
     {placements.flatMap(({ node }) => node.kind === 'zone' ? node.modules.map((entry) => (
       <ModuleMount key={entry.id} entry={entry} zoneId={node.id} selected={node.activeId === entry.id}
-        panelId={panelId(entry.id)} zoneSlotId={zoneSlotId(node.id)} render={renderModule} setCloseAction={setCloseAction} onAttachmentChange={(attachment) => {
+        panelId={panelId(entry.id)} zoneSlotId={zoneSlotId(node.id)} restartRevision={restarts[entry.id]} render={renderModule} setCloseAction={setCloseAction} onAttachmentChange={(attachment) => {
           if (attachment) attachments.current.set(entry.id, attachment);
           else attachments.current.delete(entry.id);
         }} />

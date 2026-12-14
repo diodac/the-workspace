@@ -1,7 +1,28 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { channels } from '../shared/desktop-api';
 import type { DesktopApi, TasksChanged } from '../shared/desktop-api';
 import type { CanvasesChanged } from '../shared/canvas.mts';
+import { maxDroppedFiles } from '../shared/workspace-file-drop';
+
+// Keep OS paths inside the isolated preload. The renderer can only consume a
+// trusted drop on its Files list, once and during that event's native dispatch.
+type NativeFileDrop = { root: string; path: string; paths?: string[]; error?: string };
+let pendingFileDrop: NativeFileDrop | undefined;
+window.addEventListener('drop', event => {
+  pendingFileDrop = undefined;
+  const list = event.target instanceof Element && event.target.closest<HTMLElement>('[data-file-drop-root][data-file-drop-directory]');
+  const files = event.dataTransfer?.files;
+  if (!event.isTrusted || !list || !files?.length) return;
+  const pending: NativeFileDrop = { root: list.dataset.fileDropRoot!, path: list.dataset.fileDropDirectory! };
+  if (files.length > maxDroppedFiles) pending.error = `Drop at most ${maxDroppedFiles} files at once.`;
+  else {
+    const paths = Array.from(files, file => webUtils.getPathForFile(file));
+    if (paths.some(path => !path)) pending.error = 'Only files dragged from the system file manager can be copied.';
+    else pending.paths = paths;
+  }
+  pendingFileDrop = pending;
+  setTimeout(() => { if (pendingFileDrop === pending) pendingFileDrop = undefined; }, 0);
+}, { capture: true });
 
 const taskListeners = new Set<(change: TasksChanged) => void>();
 function deliverTaskChange(_event: unknown, change: TasksChanged) {
@@ -64,6 +85,13 @@ const api: DesktopApi = {
   gitChanges: (root, task) => ipcRenderer.invoke(channels.gitChanges, root, task),
   gitPatch: (root, task, request) => ipcRenderer.invoke(channels.gitPatch, root, task, request),
   listFiles: (root, task, path) => ipcRenderer.invoke(channels.listFiles, root, task, path),
+  async copyDroppedFiles(root, path) {
+    const drop = pendingFileDrop;
+    pendingFileDrop = undefined;
+    if (!drop || drop.root !== root || drop.path !== path) throw new Error('Copy requires a file drop onto this folder.');
+    if (!drop.paths) throw new Error(drop.error ?? 'No files to copy.');
+    return ipcRenderer.invoke(channels.copyDroppedFiles, root, path, drop.paths);
+  },
   readFile: (root, path) => ipcRenderer.invoke(channels.readFile, root, path),
   getFileVersion: (root, path) => ipcRenderer.invoke(channels.fileVersion, root, path),
   onCanvasChanged: (listener) => {
@@ -73,6 +101,11 @@ const api: DesktopApi = {
       canvasListeners.delete(listener);
       if (!canvasListeners.size) ipcRenderer.removeListener(channels.canvasChanged, deliverCanvasChange);
     };
+  },
+  onCanvasOpenRequested: listener => {
+    const open = (_event: unknown, request: Parameters<typeof listener>[0]) => listener(request);
+    ipcRenderer.on(channels.canvasOpenRequested, open);
+    return () => { ipcRenderer.removeListener(channels.canvasOpenRequested, open); };
   },
   listCanvases: (root, taskId) => ipcRenderer.invoke(channels.listCanvases, root, taskId),
   readCanvas: (root, taskId, file) => ipcRenderer.invoke(channels.readCanvas, root, taskId, file),
@@ -144,6 +177,7 @@ const api: DesktopApi = {
   },
   readTerminal: (id) => ipcRenderer.invoke(channels.readTerminal, id),
   previewPiResponse: (id, href) => ipcRenderer.invoke(channels.previewPiResponse, id, href),
+  resolvePiFileLink: (id, href) => ipcRenderer.invoke(channels.resolvePiFileLink, id, href),
   getPiViewState: (id) => ipcRenderer.invoke(channels.getPiViewState, id),
   openPiHistory: (id, sessionId) => ipcRenderer.invoke(channels.openPiHistory, id, sessionId),
   readPiHistory: (ref) => ipcRenderer.invoke(channels.readPiHistory, ref),
@@ -153,6 +187,7 @@ const api: DesktopApi = {
   closeSubagentMcpApp: (root, taskId, subagentId, id) => ipcRenderer.invoke(channels.closeSubagentMcpApp, root, taskId, subagentId, id),
   insertPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.insertPiDraft, root, taskId, text, target),
   appendPiDraft: (root, taskId, text, target) => ipcRenderer.invoke(channels.appendPiDraft, root, taskId, text, target),
+  appendPiFileDraft: (root, context, ref, path) => ipcRenderer.invoke(channels.appendPiFileDraft, root, context, ref, path),
   writeTerminal: (id, text) => ipcRenderer.invoke(channels.writeTerminal, id, text),
   resizeTerminal: (id, size) => ipcRenderer.invoke(channels.resizeTerminal, id, size),
   updateTerminalColors: (id, colors) => ipcRenderer.invoke(channels.updateTerminalColors, id, colors),

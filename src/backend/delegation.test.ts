@@ -24,10 +24,14 @@ test('each follow-up uses its own marker and cannot reuse a previous report', ()
   assert.deepEqual(resultFor([...messages, reply('Second report')], 'next', false), { state: 'done', text: 'Second report' });
 });
 
-test('peer targets require the full copied local terminal reference', () => {
+test('peer accepts the live Pi deeplink and legacy text, but not another link kind or an ambiguous address', () => {
   const coreId = '1'.repeat(32);
-  assert.deepEqual(parsePeerTarget(`Pi session: Herdr terminal t8s (core ID: ${coreId})`), { coreId, terminal: 't8s' });
-  for (const target of ['t8s', `Pi session: Herdr terminal other/t8s (core ID: ${coreId})`, 'Pi session: Herdr terminal t8s (core ID: unknown)']) {
+  const link = `workspace://pi/live/${coreId}/t8s`;
+  const expected = { coreId, terminal: 't8s' };
+  assert.deepEqual(parsePeerTarget(link), expected);
+  assert.deepEqual(parsePeerTarget(` Pi session: Herdr terminal t8s (core ID: ${coreId})\n`), expected);
+  for (const target of ['t8s', `Pi session: Herdr terminal other/t8s (core ID: ${coreId})`, 'Pi session: Herdr terminal t8s (core ID: unknown)',
+    `workspace://terminal/${coreId}/t8s`, 'workspace://pi/conversation/saved', `${link}?resume=1`, `${link}\n`, link.replace('t8s', '%748s')]) {
     assert.throws(() => parsePeerTarget(target), /Copy Pi session reference/);
   }
 });

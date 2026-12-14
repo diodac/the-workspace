@@ -1,4 +1,4 @@
-import { canvasFileNameError, card, isCanvasFileName, isNodeId, maxCardSize, maxCoordinate,
+import { canvasPathError, card, isCanvasPath, isNodeId, maxCardSize, maxCoordinate,
   type CanvasDiagram, type CanvasFileName, type CanvasPosition, type CanvasSnapshot } from './canvas.mts';
 
 export type CanvasCaptureRegion = CanvasPosition & { width: number; height: number };
@@ -13,13 +13,13 @@ const record = (value: unknown): value is Record<string, unknown> => !!value && 
 const int = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value);
 
 export function readCanvasScreenshotRequest(input: unknown): Request {
-  // Older Workspace Pi sessions sent only the file name.
+  // Older Workspace Pi sessions sent only a string document reference.
   const fields = typeof input === 'string' ? { file: input } : input;
   if (!record(fields) || Object.keys(fields).some(key => !['file', 'region', 'nodeIds'].includes(key))) {
     throw new Error('Invalid Canvas screenshot request.');
   }
   const { file, region, nodeIds } = fields;
-  if (!isCanvasFileName(file)) throw new Error(canvasFileNameError);
+  if (!isCanvasPath(file)) throw new Error(canvasPathError);
   if (region !== undefined && nodeIds !== undefined) throw new Error('Use either region or nodeIds for a Canvas screenshot, not both.');
   if (region !== undefined) {
     const { x, y, width, height } = record(region) && Object.keys(region).length === 4 ? region : {};

@@ -73,7 +73,7 @@ test('only the active workspace observes sessions, without ending them during a 
   }, { profile, terminalProvider: provider, piExtensions: { directory: profile, extensions: [{ file: 'fixture.ts', feature: 'delegation' }] } });
   try {
     await Promise.all([a, b].map((root) => mkdir(taskPath(root), { recursive: true })));
-    assert.deepEqual(await server.listTasks(a), { root: a, tasks: [task] });
+    assert.deepEqual(await server.listTasks(a), { root: a, tasks: [{ ...task, workspacePath: join('tasks', task.id) }] });
     assert.equal(connections, 0);
     holdFirstRestore = true;
     server.activateWorkspace(a);

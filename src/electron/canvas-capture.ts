@@ -1,5 +1,6 @@
 import { BrowserWindow, type Rectangle } from 'electron';
 import type { CanvasCaptureFrame, CanvasCaptureInput } from '../shared/canvas-screenshot';
+import type { CanvasLayoutReport } from '../shared/canvas-inspection';
 
 function captureRect(view: BrowserWindow, frame: CanvasCaptureFrame): Rectangle {
   const [width, height] = view.getContentSize();
@@ -18,9 +19,9 @@ export function createCanvasCapture(rendererUrl: string) {
   const url = new URL(rendererUrl);
   url.hash = 'canvas-capture';
   let busy = false;
-  return async (input: CanvasCaptureInput, signal: AbortSignal) => {
+  async function render<T>(operationName: string, signal: AbortSignal, read: (view: BrowserWindow, operation: AbortSignal) => Promise<T>): Promise<T> {
     signal.throwIfAborted();
-    if (busy) throw new Error('Another Canvas screenshot is in progress.');
+    if (busy) throw new Error('Another Canvas render is in progress.');
     busy = true;
     const operation = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
     let view: BrowserWindow | undefined;
@@ -34,25 +35,34 @@ export function createCanvasCapture(rendererUrl: string) {
       contents.on('will-frame-navigate', event => event.preventDefault());
       await view.loadURL(url.href);
       operation.throwIfAborted();
-      // Pass only the validated graph snapshot. This renderer has no Workspace preload or write API.
-      const json = JSON.stringify(JSON.stringify(input));
-      const frame: CanvasCaptureFrame | undefined = await contents.executeJavaScript(`window.renderCanvasCapture(JSON.parse(${json}))`);
+      const result = await read(view, operation);
       operation.throwIfAborted();
-      if (input.region && !frame) throw new Error('No screenshot region rendered.');
-      const image = await contents.capturePage(frame ? captureRect(view, frame) : undefined, { stayHidden: true });
-      operation.throwIfAborted();
-      if (image.isEmpty()) throw new Error('Empty screenshot.');
-      const png = image.toPNG({ scaleFactor: 1 });
-      if (png.length > 1_500_000) throw new Error('Canvas screenshot is too large.');
-      return png.toString('base64');
+      return result;
     } catch (error) {
-      if (operation.aborted) throw new Error(signal.aborted ? 'Canvas screenshot cancelled.' : 'Canvas screenshot timed out.');
+      if (operation.aborted) throw new Error(`${operationName} ${signal.aborted ? 'cancelled' : 'timed out'}.`);
       if (error instanceof Error && error.message === 'Canvas screenshot is too large.') throw error;
-      throw new Error('Could not render the Canvas screenshot.');
+      throw new Error(`Could not render the ${operationName}.`);
     } finally {
       operation.removeEventListener('abort', dispose);
       dispose();
       busy = false;
     }
+  }
+  // Pass only the validated snapshot. The hidden renderer has no Workspace preload or write API.
+  const argument = (input: CanvasCaptureInput) => `JSON.parse(${JSON.stringify(JSON.stringify(input))})`;
+  return {
+    captureCanvas: (input: CanvasCaptureInput, signal: AbortSignal) => render('Canvas screenshot', signal, async (view, operation) => {
+      const frame: CanvasCaptureFrame | undefined = await view.webContents.executeJavaScript(`window.renderCanvasCapture(${argument(input)})`);
+      operation.throwIfAborted();
+      if (input.region && !frame) throw new Error('No screenshot region rendered.');
+      const image = await view.webContents.capturePage(frame ? captureRect(view, frame) : undefined, { stayHidden: true });
+      operation.throwIfAborted();
+      if (image.isEmpty()) throw new Error('Empty screenshot.');
+      const png = image.toPNG({ scaleFactor: 1 });
+      if (png.length > 1_500_000) throw new Error('Canvas screenshot is too large.');
+      return png.toString('base64');
+    }),
+    inspectCanvas: (input: CanvasCaptureInput, signal: AbortSignal) => render<CanvasLayoutReport>('Canvas layout check', signal,
+      view => view.webContents.executeJavaScript(`window.renderCanvasInspection(${argument(input)})`)),
   };
 }

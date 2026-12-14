@@ -1,8 +1,8 @@
-import { watch, type FSWatcher, type Stats } from 'node:fs';
-import { lstat, readdir } from 'node:fs/promises';
+import { watch, type FSWatcher, type Stats, type WatchEventType } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isTaskId } from '../shared/workspace-links';
-import { isCanvasFileName, type CanvasFileChange } from '../shared/canvas.mts';
+import { canvasArtifactRoot, isCanvasArtifactFolder, isCanvasFileName, isCanvasPath, type CanvasFileChange } from '../shared/canvas.mts';
 
 async function statIfPresent(path: string) {
   try { return await lstat(path); }
@@ -22,6 +22,7 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
   const tasksDir = join(root, 'tasks');
   const handles = new Map<string, { identity: string; watcher: FSWatcher }>();
   let previous = new Map<string, { id: string; identity: string }>();
+  let previousArtifacts = new Map<string, { id: string; identity: string }>();
   const pending = new Set<string>();
   const canvases = new Map<string, Set<CanvasFileChange['file']>>();
   let notifyCatalog = false;
@@ -62,14 +63,14 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
     retry = setTimeout(() => void reconcile(), 1000);
   }
 
-  function attach(path: string, stat: Stats, listener: (name: string | null) => void) {
+  function attach(path: string, stat: Stats, listener: (name: string | null, event: WatchEventType) => void) {
     const identity = `${stat.dev}:${stat.ino}`;
     const current = handles.get(path);
     if (current?.identity !== identity) {
       current?.watcher.close();
       handles.delete(path);
-      const watcher = watch(path, { persistent: false }, (_event, name) => {
-        if (!closed && handles.get(path)?.watcher === watcher) listener(name);
+      const watcher = watch(path, { persistent: false }, (event, name) => {
+        if (!closed && handles.get(path)?.watcher === watcher) listener(name, event);
       });
       handles.set(path, { identity, watcher });
       watcher.on('error', (error) => {
@@ -82,6 +83,32 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
     return identity;
   }
 
+  async function scanArtifacts(task: string, id: string, keep: Set<string>, found: typeof previousArtifacts) {
+    const folders = [canvasArtifactRoot];
+    while (folders.length && !closed) {
+      const folder = folders.pop()!;
+      const path = join(task, ...folder.split('/'));
+      const stat = await statIfPresent(path);
+      if (!stat?.isDirectory() || await realpath(path).catch(error => { if (!isMissing(error)) throw error; }) !== path || closed) continue;
+      const identity = attach(path, stat, (name, event) => {
+        if (name === null) { markCanvas(id, null); notify(); void reconcile(); return; }
+        const candidate = `${folder}/${name}`;
+        if (isCanvasFileName(name) && isCanvasPath(candidate)) { markCanvas(id, candidate); notify(); }
+        if (event !== 'rename' || name.includes('/') || !isCanvasArtifactFolder(candidate)) return;
+        const child = join(path, name);
+        if (handles.has(child)) void reconcile();
+        else void statIfPresent(child).then(stat => { if (stat?.isDirectory()) void reconcile(); }, retryScan);
+      });
+      keep.add(path);
+      found.set(path, { id, identity });
+      const entries = await readdir(path, { withFileTypes: true });
+      for (const entry of entries) {
+        const child = `${folder}/${entry.name}`;
+        if (entry.isDirectory() && isCanvasArtifactFolder(child)) folders.push(child);
+      }
+    }
+  }
+
   async function reconcile() {
     if (closed) return;
     if (scanning) { scanAgain = true; return; }
@@ -90,6 +117,7 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
     try {
       const keep = new Set([root]);
       const found = new Map<string, { id: string; identity: string }>();
+      const artifacts = new Map<string, { id: string; identity: string }>();
       const rootStat = await lstat(root);
       if (closed) return;
       attach(root, rootStat, (name) => { if (name === null || name === 'tasks') void reconcile(); });
@@ -115,11 +143,12 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
           const identity = attach(task, taskStat, (name) => {
             if (name === null || name === `${id}.md`) { pending.add(id); notifyCatalog = true; notify(); }
             if (canvasChanged && (name === null || isCanvasFileName(name))) { markCanvas(id, name); notify(); }
-            if (name === null || name === 'tasks') void reconcile();
+            if (name === null || name === 'tasks' || (canvasChanged && name === canvasArtifactRoot)) void reconcile();
           });
           keep.add(task);
           found.set(task, { id, identity });
           containers.push(join(task, 'tasks'));
+          if (canvasChanged) await scanArtifacts(task, id, keep, artifacts);
         }
       }
       if (closed) return;
@@ -140,7 +169,10 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
           markCanvas(id, null);
         }
       }
+      for (const [path, { id, identity }] of artifacts) if (previousArtifacts.get(path)?.identity !== identity) markCanvas(id, null);
+      for (const [path, { id }] of previousArtifacts) if (!artifacts.has(path)) markCanvas(id, null);
       previous = found;
+      previousArtifacts = artifacts;
       if (needsSnapshot || pending.size) notifyCatalog = true;
       if (notifyCatalog || canvases.size) notify();
       needsSnapshot = false;

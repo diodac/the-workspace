@@ -1,16 +1,44 @@
 import { applyWorkshop } from '../shared/canvas-workshop.mts';
 import { applyBatch } from '../shared/canvas-batch.mts';
 import { randomUUIDv7 } from 'node:crypto';
-import { readdirSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
+import { readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import example from '../../prototypes/canvas/example.canvas.json';
-import { createCanvasCard, editCanvasItem, emptyCanvas, isCanvasFileName, move, validate, type CanvasSnapshot } from '../shared/canvas.mts';
+import { createCanvasCard, editCanvasItem, emptyCanvas, isCanvasArtifactFolder, isCanvasPath, move, validate, type CanvasFileName, type CanvasSnapshot } from '../shared/canvas.mts';
 import { isTaskId } from '../shared/workspace-links';
-import { canvasPath, loadCanvas, save } from './canvas-file.mts';
+import { canvasPath, createCanvasFile, loadCanvas, save } from './canvas-file.mts';
+import { applyCanvasTransaction } from './canvas-transaction';
 import type { WorkspaceReader } from './workspace-cli';
 
 const sample = validate(example);
 const snapshot = ({ diagram, etag }: NonNullable<ReturnType<typeof loadCanvas>>): CanvasSnapshot => ({ diagram, revision: etag });
+
+async function listCanvasPaths(directory: string, checkScope: () => void) {
+  const files: CanvasFileName[] = [];
+  const pending = [''];
+  while (pending.length) {
+    const folder = pending.pop()!;
+    const dir = join(directory, ...folder.split('/'));
+    checkScope();
+    let entries;
+    try {
+      if (await realpath(dir) !== dir) continue;
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (folder && (code === 'ENOENT' || code === 'ENOTDIR')) continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      const path = folder ? `${folder}/${entry.name}` : entry.name;
+      if (entry.isFile() && isCanvasPath(path)) files.push(path);
+      else if (entry.isDirectory() && isCanvasArtifactFolder(path)) pending.push(path);
+    }
+  }
+  checkScope();
+  return files.sort();
+}
 
 export function createTaskCanvas(workspace: WorkspaceReader) {
   type Loaded = NonNullable<ReturnType<typeof loadCanvas>>;
@@ -52,10 +80,7 @@ export function createTaskCanvas(workspace: WorkspaceReader) {
   }
   return {
     async list(root: string, id: string, checkScope: () => void) {
-      const directory = await directoryFor(root, id, checkScope);
-      checkScope();
-      return readdirSync(directory, { withFileTypes: true })
-        .filter(entry => entry.isFile()).map(entry => entry.name).filter(isCanvasFileName).sort();
+      return listCanvasPaths(await directoryFor(root, id, checkScope), checkScope);
     },
     async read(root: string, id: string, name: string, checkScope: () => void): Promise<CanvasSnapshot | null> {
       const file = canvasPath(await directoryFor(root, id, checkScope), name);
@@ -65,9 +90,10 @@ export function createTaskCanvas(workspace: WorkspaceReader) {
       return view(file, current);
     },
     async create(root: string, id: string, name: string, example: boolean, checkScope: () => void): Promise<CanvasSnapshot> {
-      const file = canvasPath(await directoryFor(root, id, checkScope), name);
+      const directory = await directoryFor(root, id, checkScope);
+      const file = canvasPath(directory, name);
       checkScope();
-      const created = save(file, null, example ? sample : emptyCanvas);
+      const created = createCanvasFile(directory, name, example ? sample : emptyCanvas);
       clear(file);
       return view(file, created);
     },
@@ -96,6 +122,20 @@ export function createTaskCanvas(workspace: WorkspaceReader) {
         return write(file, current, createCanvasCard(current.diagram, change, randomUUIDv7()));
       }
       return write(file, current, editCanvasItem(current.diagram, change));
+    },
+    async transact(root: string, id: string, name: string, revision: string | null, operations: unknown, checkScope: () => void) {
+      const directory = await directoryFor(root, id, checkScope);
+      const file = canvasPath(directory, name);
+      checkScope();
+      const current = loadCanvas(file);
+      if (revision === null ? current !== null : !current || current.etag !== revision) {
+        throw new Error(revision === null ? 'A Canvas with that name already exists.' : 'The Canvas changed on disk. Read its latest revision before editing.');
+      }
+      const { diagram, aliases } = applyCanvasTransaction(current?.diagram ?? emptyCanvas, operations);
+      if (current) return { revision: write(file, current, diagram).revision, aliases };
+      const created = createCanvasFile(directory, name, diagram);
+      clear(file);
+      return { revision: created.etag, aliases };
     },
     async move(root: string, id: string, name: string, revision: string, positions: unknown, checkScope: () => void): Promise<CanvasSnapshot> {
       const file = canvasPath(await directoryFor(root, id, checkScope), name);

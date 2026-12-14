@@ -6,7 +6,7 @@ const { createServer: createHttpServer } = require('node:http');
 const { createServer: createNetServer } = require('node:net');
 const { createSocket } = require('node:dgram');
 const { pathToFileURL } = require('node:url');
-const { mkdir, mkdtemp, readFile, realpath, rename: movePath, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, readdir, realpath, rename: movePath, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -78,6 +78,7 @@ async function applicationMenuItem(desktop, id, { click = false, checked } = {})
 const openWorkspaceFromMenu = (desktop) => applicationMenuItem(desktop, 'open-workspace', { click: true });
 const copyPiReferenceLabel = 'Copy Pi Session Reference';
 const openPiHistoryLabel = 'Open Conversation History';
+const restartPiLabel = 'Restart Pi…';
 
 async function copyPiReference(desktop, tab, expected, open = () => tab.click({ button: 'right' })) {
   await desktop.evaluate(({ Menu, clipboard }) => {
@@ -120,7 +121,7 @@ async function selectDetachMenuItem(desktop, tab, { pi = true, open = () => tab.
   const hasReference = pi === 'either' ? items.includes(copyPiReferenceLabel) : pi;
   const history = 'Open Conversation History';
   assert.deepEqual(items, ['Rename Tab…', ...(hasReference && items.includes(history) ? [history] : []),
-    ...(hasReference ? [copyPiReferenceLabel] : []), 'Detach Session']);
+    ...(hasReference ? [copyPiReferenceLabel] : []), ...(hasReference && items.includes(restartPiLabel) ? [restartPiLabel] : []), 'Detach Session']);
 }
 
 async function clickTerminalLink(page, terminal, label, expectedColumn) {
@@ -568,17 +569,17 @@ test('the built app reads a workspace and keeps each task layout independent', {
       nodeRequire: typeof window.require,
       bridge: Object.keys(window.workspace).sort(),
     })), { nodeRequire: 'undefined', bridge: [
-      'addInboxItem', 'appendPiDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand',
-      'canvasCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'confirmBrowserPlacement', 'createCanvas',
+      'addInboxItem', 'appendPiDraft', 'appendPiFileDraft', 'appendPiHistoryDraft', 'attachTerminal', 'browserCommand', 'browserHistory', 'browserPopupCommand',
+      'canvasCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'confirmBrowserPlacement', 'copyDroppedFiles', 'createCanvas',
       'deleteInboxItem', 'detachTerminal', 'editCanvasItem', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus',
       'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus',
       'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listCanvases', 'listFiles',
       'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
-      'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onInboxChanged', 'onJiraSyncUpdate',
+      'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onCanvasOpenRequested', 'onInboxChanged', 'onJiraSyncUpdate',
       'onOpenSettings', 'onPiAlertsChanged', 'onPiConversationOpened', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
       'openBrowserExternally', 'openInboxItem', 'openMcpAppLink', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
       'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories',
-      'removeJiraSettings', 'resizeTerminal', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow',
+      'removeJiraSettings', 'resizeTerminal', 'resolvePiFileLink', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow',
       'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag',
       'updateTerminalColors', 'writeTerminal',
     ] });
@@ -1685,7 +1686,7 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
   }
 });
 
-async function withWorkspaceLinkFixture(run, { general = false } = {}) {
+async function withWorkspaceLinkFixture(run, { general = false, upgrade = false, legacyRestart = false } = {}) {
   const scratch = await realpath(await mkdtemp('/tmp/ws-terminal-link-'));
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -1723,7 +1724,7 @@ async function withWorkspaceLinkFixture(run, { general = false } = {}) {
             const latest = messages.at(-1);
             const label = prompt.match(/case (\\w+)/)?.[1];
             const assignment = 'Task assignment:\\n\\n';
-            const text = unsafe ? '[Inspect ' + label + '](' + unsafe + ')' : latest.role === 'toolResult'
+            const text = prompt === 'Restart test prompt' ? 'Saved restart test answer' : unsafe ? '[Inspect ' + label + '](' + unsafe + ')' : latest.role === 'toolResult'
               ? latest.content[0].text : prompt.startsWith(assignment) ? 'Received: ' + prompt.slice(assignment.length) : undefined;
             const block = text === undefined ? { type: 'toolCall', id: 'link-fixture-' + turn,
               name: start ? 'workspace_start_task' : 'workspace_link', arguments: start ? { taskId: start[1], prompt: start[2] } : { kind, target } }
@@ -1747,7 +1748,11 @@ async function withWorkspaceLinkFixture(run, { general = false } = {}) {
         });
       }
     `);
-    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(await offlinePiHome(scratch))}\nexec ${quote(piBinary)} --offline --no-approve --model fixture/terminal-link-test --no-extensions --no-skills --no-themes --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+    const piHome = await offlinePiHome(scratch);
+    const updateMarker = path.join(scratch, 'pi-updated');
+    const updatedVersion = path.join(scratch, 'pi-launched-version');
+    const updatedPi = process.env.WORKSPACE_TEST_UPDATED_PI_BIN || piBinary;
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(piHome)}\nselected=${quote(piBinary)}\n${upgrade ? `if [ -f ${quote(updateMarker)} ]; then selected=${quote(updatedPi)}; "$selected" --version > ${quote(updatedVersion)}; fi\n` : ''}exec "$selected" --offline --no-approve --model fixture/terminal-link-test --no-extensions --no-skills --no-themes --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
     const core = await get('server', 'start', '--json');
     started = true;
     assert.equal(core.live, 0, 'Only use an isolated test core');
@@ -1755,6 +1760,15 @@ async function withWorkspaceLinkFixture(run, { general = false } = {}) {
     await desktop.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, root);
     const page = await desktop.firstWindow();
     page.setDefaultTimeout(6000);
+    const extension = path.join(profile, 'pi-extensions', 'workspace-response-preview.ts');
+    const restartSource = legacyRestart ? await readFile(extension, 'utf8') : undefined;
+    if (restartSource) {
+      // The fixture uses a real Pi with the previous Workspace wire protocol.
+      assert.match(restartSource, /request\?\.command === 'prepare-restart'/);
+      await writeFile(extension, restartSource.replaceAll("'prepare-restart'", "'fixture-prepare-restart'")
+        .replaceAll("request?.command === 'restart'", "request?.command === 'fixture-restart'")
+        .replaceAll("request.command === 'restart'", "request.command === 'fixture-restart'"));
+    }
     await openWorkspaceFromMenu(desktop);
     if (general) {
       await page.getByRole('button', { name: 'New general tab' }).click();
@@ -1779,12 +1793,104 @@ async function withWorkspaceLinkFixture(run, { general = false } = {}) {
       desktop = await launch();
       return desktop.firstWindow();
     }
-    await run({ root, env, core, desktop, page, pi, get, ask, clickLink, restart });
+    await run({ root, env, core, desktop, page, pi, get, ask, clickLink, restart, piHome,
+      launchedVersion: async () => (await readFile(updatedVersion, 'utf8')).trim(),
+      switchInstalledPi: async () => {
+        if (restartSource) await writeFile(extension, restartSource);
+        await writeFile(updateMarker, 'updated');
+        return (await exec(updatedPi, ['--version'], { env, timeout: 8000 })).stdout.trim();
+      } });
   } finally {
     await desktop?.close();
     try { if (started) await get('server', 'stop', '--json'); }
     finally { await rm(scratch, { recursive: true, force: true }); }
   }
+}
+
+for (const { general, legacyRestart } of [{ general: false, legacyRestart: false }, { general: true, legacyRestart: false }, { general: false, legacyRestart: true }]) {
+  test(`Restart Pi from the ${general ? 'General' : 'task'} module menu replaces the process and keeps the saved conversation${legacyRestart ? ' with the legacy integration' : ''}`,
+    { timeout: 45_000, skip: !hcBinary || !piBinary }, () => withWorkspaceLinkFixture(async ({ desktop, page, pi, get, ask, piHome, launchedVersion, switchInstalledPi }) => {
+      const module = page.getByRole('tab', { name: general ? 'Pi' : 'first', exact: true });
+      const moduleId = await module.getAttribute('id');
+      const live = async () => (await get('ls', '--json')).terminals.filter(term => term.state === 'live');
+      const [old] = await live();
+      const original = await get('get', old.address, '--json');
+      const answer = pi.locator('.xterm-rows').getByText('Saved restart test answer', { exact: true });
+      await ask('Restart test prompt');
+      await answer.waitFor();
+      const sessionRoot = path.join(piHome, 'sessions');
+      const sessionFiles = async () => (await readdir(sessionRoot, { recursive: true })).filter(file => file.endsWith('.jsonl'));
+      const files = await sessionFiles();
+      assert.equal(files.length, 1);
+      const sessionFile = path.join(sessionRoot, files[0]);
+      const header = JSON.parse((await readFile(sessionFile, 'utf8')).split('\n')[0]);
+      assert.ok(header.id);
+      await desktop.evaluate(({ Menu, dialog }) => {
+        globalThis.restartChoice = 0;
+        globalThis.restartNotice = null;
+        Menu.prototype.popup = function ({ window, callback }) {
+          this.items.find(({ label }) => label === 'Restart Pi…')?.click({}, window, {});
+          callback();
+        };
+        dialog.showMessageBox = async (_window, options) => {
+          globalThis.restartNotice = options;
+          return { response: options.buttons?.length === 2 ? globalThis.restartChoice : 0 };
+        };
+      });
+      const waitForNotice = () => desktop.evaluate(async () => {
+        const deadline = Date.now() + 5000;
+        while (!globalThis.restartNotice) {
+          if (Date.now() >= deadline) throw new Error('Restart did not show a dialog');
+          await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        return globalThis.restartNotice;
+      });
+      if (!legacyRestart) {
+        await pi.locator('[data-terminal-input]').focus();
+        await page.keyboard.insertText('An unsent fixture draft');
+        await pi.locator('.xterm-rows').getByText('An unsent fixture draft', { exact: true }).waitFor();
+        await module.click({ button: 'right' });
+        const refusal = await waitForNotice();
+        assert.equal(refusal.message, 'Could not restart Pi');
+        assert.match(refusal.detail, /unsent draft/);
+        assert.equal((await live())[0].address, old.address);
+        await pi.locator('[data-terminal-input]').focus();
+        await page.keyboard.press('Control+u');
+      }
+      // This command used to veto the restart because automatic sleep is
+      // conservative about any input since the last completed assistant turn.
+      await pi.locator('[data-terminal-input]').focus();
+      await page.keyboard.insertText('/session');
+      await page.keyboard.press('Enter');
+      await pi.locator('.xterm-rows').getByText(/Session ID:|Session Info/).first().waitFor();
+      await desktop.evaluate(() => { globalThis.restartNotice = null; });
+      await module.click({ button: 'right' });
+      const notice = await waitForNotice();
+      assert.equal(notice.message, legacyRestart ? 'Restart Pi using its saved conversation?' : 'Restart Pi?', notice.detail);
+      if (legacyRestart) assert.match(notice.detail, /unsent draft will be lost/);
+      assert.equal((await live())[0].address, old.address, 'Cancel leaves the original Pi running');
+      const updatedVersion = await switchInstalledPi();
+      await desktop.evaluate(() => { globalThis.restartChoice = 1; globalThis.restartNotice = null; });
+      const before = await pi.locator('.xterm-rows').elementHandle();
+      await module.click({ button: 'right' });
+      try {
+        await page.waitForFunction(rows => !rows.isConnected, before);
+        await answer.waitFor();
+        assert.equal(await launchedVersion(), updatedVersion);
+      } catch (error) {
+        const notice = await desktop.evaluate(() => globalThis.restartNotice);
+        throw new Error(notice?.message === 'Could not restart Pi' ? notice.detail : 'The restarted Pi did not restore its terminal', { cause: error });
+      }
+      assert.equal(await module.getAttribute('id'), moduleId);
+      const [fresh, ...others] = await live();
+      const replacement = await get('get', fresh.address, '--json');
+      assert.deepEqual(others, []);
+      assert.notEqual(replacement.pid, original.pid);
+      assert.notEqual(fresh.address, old.address);
+      assert.equal(replacement.labels['workspace-app-terminal-key'], original.labels['workspace-app-terminal-key']);
+      assert.deepEqual(await sessionFiles(), files);
+      assert.equal(JSON.parse((await readFile(sessionFile, 'utf8')).split('\n')[0]).id, header.id);
+    }, { general, upgrade: true, legacyRestart }));
 }
 
 test('Pi links open a read-only Herdr child preview without starting, resizing or ending a terminal', { timeout: 45_000, skip: !hcBinary || !piBinary },
@@ -1847,15 +1953,14 @@ test('workspace_link opens tasks and selects or reattaches the exact live Pi in 
     await targetView.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
     const { address } = (await get('ls', '--json')).terminals.find(({ cwd }) => cwd === path.join(root, 'tasks/second'));
     const { pid, turn } = await get('get', address, '--json');
-    const reference = `Pi session: Herdr terminal ${address} (core ID: ${core.core.id})`;
-    await copyPiReference(desktop, targetTab, reference);
+    const href = `workspace://pi/live/${core.core.id}/${address}`;
+    await copyPiReference(desktop, targetTab, href);
     await selectDetachMenuItem(desktop, targetTab);
     await first.click();
-    await ask(`link pi ${reference}`);
+    await ask(`link pi ${href}`);
     assert.equal(await second.getAttribute('aria-selected'), 'false');
     await clickLink('[ Open in Workspace ]');
     const link = page.getByRole('link', { name: `Open Pi ${address}`, exact: true });
-    const href = `workspace://pi/live/${core.core.id}/${address}`;
     assert.equal(await link.getAttribute('href'), href);
     await link.click();
     await targetView.locator('.xterm-rows').getByText(/terminal-link-test/).last().waitFor();
@@ -1966,8 +2071,8 @@ test('named general tabs reconnect to the original terminal after a profile move
     await page.getByRole('button', { name: 'End session' }).waitFor();
     await page.getByRole('tab', { name: 'first', exact: true }).click({ button: 'right' });
     await rename.getByLabel('Tab name').fill('Task agent');
-    assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenu), ['Rename Tab…', openPiHistoryLabel, copyPiReferenceLabel, 'Detach Session']);
-    if (process.platform === 'darwin') assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenuIcons), [true, true, true, true]);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenu), ['Rename Tab…', openPiHistoryLabel, copyPiReferenceLabel, restartPiLabel, 'Detach Session']);
+    if (process.platform === 'darwin') assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenuIcons), [true, true, true, true, true]);
     await rename.getByRole('button', { name: 'Save name' }).click();
     await page.getByRole('tab', { name: 'Task agent', exact: true }).waitFor();
     await page.getByRole('button', { name: 'New general tab' }).click();
@@ -2067,14 +2172,14 @@ test('named general tabs reconnect to the original terminal after a profile move
     await tab.getByText('Agent error', { exact: true }).waitFor();
     assert.equal(await tab.getByText('Agent idle', { exact: true }).count(), 0, 'Idle does not accompany other statuses on the screen tab');
     const [{ address: secondAddress }] = (await generalTerminals()).filter(({ address }) => address !== firstAddress);
-    await copyPiReference(desktop, renamedPi, `Pi session: Herdr terminal ${firstAddress} (core ID: ${core.core.id})`, () => renamedPi.press('Shift+F10'));
-    await copyPiReference(desktop, secondPi, `Pi session: Herdr terminal ${secondAddress} (core ID: ${core.core.id})`);
+    await copyPiReference(desktop, renamedPi, `workspace://pi/live/${core.core.id}/${firstAddress}`, () => renamedPi.press('Shift+F10'));
+    await copyPiReference(desktop, secondPi, `workspace://pi/live/${core.core.id}/${secondAddress}`);
     assert.equal(await filesTab.getAttribute('aria-selected'), 'true', 'Copying the inactive Pi tab does not select it');
     await renamedPi.getByText('Agent idle', { exact: true }).waitFor();
     assert.equal(await screenTabs.getByRole('tab', { name: /^First task/ }).getByText('Agent error', { exact: true }).count(), 0);
     await desktop.evaluate(() => { globalThis.cancelTabMenu = true; });
     await tab.click({ button: 'right' });
-    assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenu), ['Rename Tab…']);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenu), ['Rename Tab…', 'Set Tab Color…']);
     assert.equal(await page.getByRole('dialog', { name: 'Rename tab' }).count(), 0);
     await desktop.evaluate(() => { globalThis.cancelTabMenu = false; });
     await tab.click({ button: 'right' });
@@ -2197,7 +2302,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
             const messages = JSON.stringify(context.messages);
             const lastUser = JSON.stringify(context.messages.findLast(({ role }) => role === 'user')?.content ?? '');
             const restart = lastUser.match(/Restart example (cancel|approve)/)?.[1];
-            const peer = lastUser.match(/Peer smoke (draft|ok): (Pi session: Herdr terminal t[a-z0-9]+ \\(core ID: [a-f0-9]{32}\\))/);
+            const peer = lastUser.match(/Peer smoke (draft|ok): (workspace:\\/\\/pi\\/live\\/[a-f0-9]{32}\\/t[a-z0-9]+)/);
             if (restart) {
               const id = 'restart-' + restart;
               if (context.messages.some(({ toolCallId }) => toolCallId === id)) say('Ready to restart: ' + restart);
@@ -2320,8 +2425,8 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await focus('Fixture reviewer');
     await goToParent();
     await focus('first');
-    await copyPiReference(desktop, childTab, `Pi session: Herdr terminal ${child.address} (core ID: ${core.core.id})`);
-    await copyPiReference(desktop, leadTab, `Pi session: Herdr terminal ${child.parent} (core ID: ${core.core.id})`);
+    await copyPiReference(desktop, childTab, `workspace://pi/live/${core.core.id}/${child.address}`);
+    await copyPiReference(desktop, leadTab, `workspace://pi/live/${core.core.id}/${child.parent}`);
     await selectDetachMenuItem(desktop, childTab);
     assert.equal(await childTab.count(), 0);
     await taskTab.getByText('Agent working', { exact: true }).waitFor();
@@ -2458,7 +2563,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     const otherAddress = JSON.parse(await hc('ls', '--json')).terminals.find(({ cwd, address }) => cwd?.endsWith('/tasks/second') && address !== child.parent)?.address;
     assert.ok(otherAddress, 'A second, independent Pi is already running');
     const otherTerminal = JSON.parse(await hc('get', otherAddress, '--json'));
-    const peerRef = `Pi session: Herdr terminal ${otherTerminal.address} (core ID: ${core.core.id})`;
+    const peerRef = `workspace://pi/live/${core.core.id}/${otherTerminal.address}`;
     await copyPiReference(desktop, reopened.getByRole('tab', { name: 'second', exact: true }), peerRef);
     const senderInput = reopened.getByRole('tabpanel', { name: 'first', exact: true }).locator('[data-terminal-input]');
     const peerInput = peerPanel.locator('[data-terminal-input]');
@@ -3209,7 +3314,7 @@ test('Pi alerts, saved conversations and authorized peer follow-ups work in Work
     assert.equal(opened.isError, false);
     const output = opened.content.map(({ text }) => text).join('\n');
     assert.ok(output.includes(originalHref));
-    const reference = output.match(/Pi session: Herdr terminal (t[a-z0-9]+) \(core ID: [a-f0-9]{32}\)/);
+    const reference = output.match(/workspace:\/\/pi\/live\/[a-f0-9]{32}\/(t[a-z0-9]+)/);
     assert.ok(reference);
     assert.notEqual(reference[1], resumed.address);
     await first.and(page.locator('[aria-selected="true"]')).waitFor();
@@ -4469,6 +4574,120 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
       finally { await rm(scratch, { recursive: true, force: true }); }
     }
   }
+});
+
+test('Files opens the exact nested task Canvas and reuses its existing tab', { timeout: 30_000 }, async t => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-canvas-files-')));
+  const root = path.join(scratch, 'workspace');
+  const child = path.join(root, 'tasks/first/tasks/first-child');
+  const artifactDir = path.join(child, 'artefacts/workflow');
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  });
+  await createFixture(root, { nestedTask: true });
+  await mkdir(artifactDir, { recursive: true });
+  const node = '01a23c3b-348c-7b46-9400-e2397f738716';
+  const diagram = name => JSON.stringify({ version: 1, nodes: [{ id: node, labels: ['Step'], props: { name } }], edges: [], layout: { [node]: { x: 30, y: 30 } } });
+  const basename = 'model.canvas.json';
+  const artifact = diagram('Artifact workflow');
+  await writeFile(path.join(artifactDir, basename), artifact);
+  await writeFile(path.join(child, basename), diagram('Root workflow'));
+  await writeFile(path.join(child, 'readme.md'), '# Ordinary file');
+  desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+  await desktop.evaluate(({ dialog }, root) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] }); }, root);
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(5000);
+  await openWorkspaceFromMenu(desktop);
+  await page.getByRole('button', { name: /^First task/ }).waitFor();
+  await page.getByRole('region', { name: 'Zone', exact: true }).getByRole('button', { name: 'Add module' }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  const files = page.getByLabel('Workspace files', { exact: true });
+  const entries = files.getByRole('group', { name: 'Directory entries' });
+  const entry = name => entries.getByRole('button', { name, exact: true });
+  for (const directory of ['tasks', 'first', 'tasks', 'first-child']) await entry(directory).click();
+  const open = files.getByRole('button', { name: 'Open in Canvas' });
+  await entry('readme.md').click();
+  await files.getByRole('heading', { name: 'Ordinary file' }).waitFor();
+  assert.equal(await open.count(), 0);
+  for (const directory of ['artefacts', 'workflow']) await entry(directory).click();
+  await entry(basename).click();
+  await open.click();
+
+  const dashboard = page.getByRole('tab', { name: 'The Workspace', exact: true });
+  const task = page.getByRole('tab', { name: 'Nested task', exact: true });
+  await task.waitFor();
+  assert.equal(await task.getAttribute('aria-selected'), 'true');
+  const tab = page.getByRole('tab', { name: 'artefacts/workflow/model', exact: true });
+  const canvas = page.getByRole('region', { name: 'Canvas', exact: true });
+  await tab.waitFor();
+  const tabId = await tab.getAttribute('id');
+  try { await canvas.getByText('Artifact workflow', { exact: true }).waitFor(); }
+  catch (error) { throw new Error(`Could not load the Canvas from Files: ${await canvas.innerText()}`, { cause: error }); }
+  const transform = () => canvas.locator('.react-flow__viewport').evaluate(node => node.style.transform);
+  const before = await transform();
+  await canvas.getByRole('button', { name: /Zoom Out/i }).click();
+  await page.waitForFunction(before => document.querySelector('.react-flow__viewport').style.transform !== before, before);
+  const zoomed = await transform();
+  await dashboard.click();
+  await open.click();
+  await canvas.getByText('Artifact workflow', { exact: true }).waitFor();
+  assert.equal(await tab.count(), 1);
+  assert.equal(await tab.getAttribute('id'), tabId);
+  assert.equal(await transform(), zoomed);
+  assert.equal(await readFile(path.join(artifactDir, basename), 'utf8'), artifact);
+
+  await dashboard.click();
+  for (let i = 0; i < 2; i++) await files.getByRole('button', { name: 'Parent folder' }).click();
+  await entry(basename).click();
+  await open.click();
+  await canvas.getByText('Root workflow', { exact: true }).waitFor();
+  assert.equal(await tab.count(), 1);
+});
+
+test('relative links in a Pi terminal open Files without leaving the workspace', { timeout: 30_000, skip: !hcBinary }, async t => {
+  const scratch = await realpath(await mkdtemp('/tmp/ws-fl-'));
+  const root = path.join(scratch, 'workspace');
+  const fixturePi = path.join(scratch, 'fixture-pi');
+  const env = { PATH: process.env.PATH, HOME: scratch, HC_SESSION: path.basename(scratch),
+    XDG_RUNTIME_DIR: path.join(scratch, 'run'), XDG_CONFIG_HOME: path.join(scratch, 'config'), XDG_STATE_HOME: path.join(scratch, 'state'),
+    WORKSPACE_TEST_APP_DIR: process.env.WORKSPACE_TEST_APP_DIR };
+  const hc = async (...args) => (await exec(hcBinary, args, { env, timeout: 5000 })).stdout;
+  let desktop;
+  let coreStarted = false;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally {
+      try { if (coreStarted) await hc('server', 'stop'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  });
+  await createFixture(root);
+  await mkdir(path.join(root, 'tasks/first/artefacts'));
+  await writeFile(path.join(root, 'tasks/first/artefacts/workflow notes.md'), '# Task workflow');
+  await writeFile(path.join(scratch, 'outside.md'), '# Outside workspace');
+  const links = [['artefacts/workflow%20notes.md', 'Workflow notes'], ['../../../outside.md', 'Outside link']];
+  const body = links.map(([href, label]) => `\\033]8;;${href}\\033\\\\${label}\\033]8;;\\033\\\\\\r\\n`).join('');
+  await writeFile(fixturePi, `#!/bin/sh\nprintf '%b' '${body}'\nwhile IFS= read -r line; do :; done\n`, { mode: 0o700 });
+  const core = JSON.parse(await hc('server', 'start', '--json'));
+  coreStarted = true;
+  assert.equal(core.live, 0, 'Never run against a user core');
+  desktop = await launchDesktop(path.join(scratch, 'profile'), { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: fixturePi });
+  await desktop.evaluate(({ dialog }, root) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] }); }, root);
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(5000);
+  await openWorkspaceFromMenu(desktop);
+  await page.getByRole('button', { name: /^First task/ }).click();
+  const piTab = page.getByRole('tab', { name: 'first', exact: true });
+  const terminal = page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: piTab });
+  await clickTerminalLink(page, terminal, 'Workflow notes');
+  const files = page.getByLabel('Task files', { exact: true });
+  await files.getByRole('heading', { name: 'Task workflow' }).waitFor();
+  await piTab.click();
+  await clickTerminalLink(page, terminal, 'Outside link');
+  await terminal.getByText('Path is outside the workspace.', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Outside workspace' }).count(), 0);
 });
 
 test('a terminal Canvas link renders an isolated, interactive Canvas beside the conversation', {

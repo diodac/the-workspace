@@ -22,6 +22,14 @@ The app attaches to terminals with `hc connect` and does not bypass Pi's project
 
 Set `app.piScrollSensitivity` in `.the-workspace/settings.json` to tune Pi scrolling (default `6`; accepts numbers between `0.25` and `20`). Edits apply to running terminals without reconnecting; shell scrolling is unchanged.
 
+## Restart Pi after updating
+
+After `pi update` has installed the new version, right-click a main Pi module in a task or a General tab and choose **Restart Pi…**. Workspace checks the saved conversation, stops the old process, and starts a new process in the same module using the installed Pi launcher. The conversation keeps its ID. `/reload` reloads Pi configuration and extensions, not the Pi process.
+
+The current integration shuts down normally and reports specific blockers such as an unsent draft, an open prompt or MCP App, or a `/tree` position that would not survive reopening. Unlike automatic sleep, typing a command such as `/session` does not itself block restart. For older integrations that cannot confirm clean shutdown, Workspace offers **Restart Anyway** only after verifying the existing conversation and matching its current branch to the saved file. That option stops the old idle process even though it cannot check for drafts: save or send any draft first. No command is typed into the terminal.
+
+Restart is not available for subagents and requires that Pi have no live child terminals. If a replacement cannot start, use **Reconnect** in the same module to retry the saved conversation. Terminal scrollback and active Browser sharing do not carry over.
+
 ## Sleep and resume
 
 A task’s main Pi can exit normally after at least 15 minutes both idle and detached. A hidden tab with an attached terminal is not detached. Pi stays running if the app cannot verify the saved conversation and its current branch, or if there is a draft, pending work, an open prompt or MCP App, or a live child terminal. Shells, general tabs and subagents are not put to sleep. A sleeping module in the saved task layout resumes its exact conversation when the task reopens. If you removed the module with **Detach Session**, use **Resume Pi** in that task. The terminal redraws the conversation; it does not restore the old scroll position or terminal-only output. Existing Pi processes need the updated integration (use `/reload` after updating the app).
@@ -36,7 +44,7 @@ When a screen has exactly two zones side by side, opening a Pi answer or termina
 
 ## Create links from Pi
 
-Ask Pi for a clickable link to a **task** (give its ID), a **terminal** it started (give the local Herdr ID), or a **live Pi session** (paste the full **Copy Pi Session Reference**). Pi uses `workspace_link` and returns a Markdown link. The tool does not open a view or send a message; you decide whether to click.
+Ask Pi for a clickable link to a **task** (give its ID), a **terminal** it started (give the local Herdr ID), or a **live Pi session** (paste the deeplink from **Copy Pi Session Reference**). Pi uses `workspace_link` and returns a Markdown link. The tool does not open a view or send a message; you decide whether to click.
 
 Task and live Pi links work in the Pi terminal and in rendered Markdown inside The Workspace. A live Pi link selects the existing tab or reattaches the running session in its own task or general tab. It does not resume a saved conversation, start another agent, or contact the target Pi. An expired link reports that the session is unavailable. Use `workspace_delegate` if you want Pi to send a request to the other agent.
 
@@ -68,7 +76,7 @@ Programs that request the Kitty keyboard protocol get distinct key sequences for
 
 From a lead Pi, including one in a general tab, ask: “Start a new Pi in `my-task` and have it review the brief.” `workspace_start_task` starts an independent Pi in the active task’s directory and sends your assignment as its first prompt. The task tab opens in the background. Use the returned link to jump directly to the new session.
 
-To continue an earlier conversation instead, give the lead agent its exact saved Pi session ID and ask it to open it. `workspace_resume_pi` reuses a running conversation in the active workspace, or resumes the original history if Workspace has a saved conversation record. It opens the source task or general tab and returns a conversation link plus a full live Pi reference. It does not send anything. If you also ask the agent to pass along a link or a message, it can use that reference with `workspace_delegate` in `peer` mode. Run `/reload` in existing lead terminals after updating Workspace to load the new tool.
+To continue an earlier conversation instead, give the lead agent its exact saved Pi session ID and ask it to open it. `workspace_resume_pi` reuses a running conversation in the active workspace, or resumes the original history if Workspace has a saved conversation record. It opens the source task or general tab and returns a saved-conversation link plus the live `workspace://pi/live/<coreId>/<terminal>` link. It does not send anything. If you also ask the agent to pass along a link or a message, it can use the live link with `workspace_delegate` in `peer` mode. Run `/reload` in existing lead terminals after updating Workspace to load the new tool.
 
 Creating a task does not start Pi on its own. The tool requires an explicit request to start a new session and does not send anything to an existing conversation. The new session does not forward results to the caller; follow its conversation in the task or in the Inbox. Use `workspace_delegate` from a task terminal when you need a child that reports back automatically. After updating The Workspace, run `/reload` in the calling Pi to load the new tool.
 
@@ -118,7 +126,7 @@ Edits take effect on the next turn. Lead terminals started before this feature n
 
 ## Share a live Pi session
 
-Right-click the module tab of a running Pi or subagent and choose **Copy Pi Session Reference**. Paste the reference into another agent conversation. It contains the Herdr terminal address (such as `t7`) and the core ID. For a one-off request to another Workspace Pi, paste the full reference and ask Pi to use `workspace_delegate` in `peer` mode. For a plain terminal message, check that `hc server status` points to the same core before using `hc send t7 "…"`.
+Right-click the module tab of a running Pi or subagent and choose **Copy Pi Session Reference**. The clipboard contains just `workspace://pi/live/<coreId>/<terminal>`. The same link opens the live Pi tab when clicked in Workspace and can be passed as `target` to `workspace_delegate` in `peer` mode. `workspace_link` also accepts it for `kind: "pi"`. Existing `Pi session: Herdr terminal … (core ID: …)` references still work for both tools. The core and terminal must still match a live Pi; a bare terminal address is not a peer target.
 
 Copying does not send anything. The reference points to the live terminal, not to a saved Pi conversation: it stops working when the terminal ends and does not distinguish conversations switched within that terminal.
 
@@ -127,6 +135,8 @@ Copying does not send anything. The reference points to the live terminal, not t
 Choose **Open Browser** in an active task or General Pi tab and enter a web address. If you omit the protocol, the address bar uses HTTPS for external sites and HTTP for loopback addresses such as `localhost:3000`. A card you open this way starts unshared. Pi cannot read or interact with it until you choose **Share with Pi**. **Share with Pi** always opens a menu, even if only one attached Pi can use the Browser. Hover over a choice or focus it with the keyboard to highlight its tab without switching to it. Select a terminal to share; opening or dismissing the menu grants nothing. Sharing this card does not stop access to any other card. Hover over **Stop sharing** to see which terminal has access and highlight its tab. To move access to a different Pi, stop sharing on that card and explicitly share it with the other terminal. Switching keyboard focus does not grant or move access.
 
 **Ctrl+left-click** an HTTP(S) hyperlink in Pi’s terminal or a Workspace Markdown preview to open a separate Browser card and explicitly share it with Pi. On macOS, use **⌘+click**; macOS can reserve Ctrl+click for the context menu. A terminal link shares with that terminal if it supports Browser; it never shares with a different Pi instead. From Markdown, Workspace shares with the only eligible Pi in that task or General tab, opens **Share with Pi** to choose among several, or leaves the card unshared if none is attached. It shares only after the page finishes loading on the clicked origin, and leaves the card unshared if the navigation crosses an origin even if it redirects back. Ordinary clicks and Workspace, terminal and Canvas links keep their current behavior. A General Pi started before Browser support was added to General tabs needs a new terminal to participate.
+
+Click a relative file link in a Pi terminal to open its text preview in **Files**. The path is relative to the directory Pi started in (which can be a worktree for a subagent). The destination must be inside the active workspace and cannot be a symbolic link. Links with a section fragment open the file, not the section.
 
 The same shortcut works on ordinary HTTP(S) links in the main page of an existing Browser card. It uses the same Pi selection as Markdown. Workspace checks that the mouse pressed and clicked the same link with the same destination; it does not share links from script-opened windows or follow a destination swapped during the click. Downloads, links in embedded frames, and native popup children do not use the shortcut. For those surfaces where a link menu is available, right-click and choose **Open link in Browser (unshared)**, then review the page before using **Share with Pi**. Both routes open a separate GET without the original opener or referrer. The destination uses the normal workspace profile and can use existing cookies for its site.
 

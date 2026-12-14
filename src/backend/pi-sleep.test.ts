@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import type { AgentActivity } from '../shared/desktop-api';
-import { preparePiSleep, requestPiSleep } from './terminal/pi-channel';
+import { preparePiRestart, preparePiSleep, requestPiRestart, requestPiSleep } from './terminal/pi-channel';
 import installResponsePreview from './terminal/pi-response-preview';
 import { createPiSleepStore, verifyPiSleepPoint } from './terminal/pi-sleep-store';
 import { createTerminalSessions } from './terminal/sessions';
@@ -58,7 +58,7 @@ async function fixture(t: TestContext) {
     await rm(root, { recursive: true, force: true });
   });
 
-  async function startPi(socket: string, shutdown: () => void) {
+  async function startPi(socket: string, shutdown: () => void, launchCwd = cwd) {
     const listeners = new Map<string, (...args: unknown[]) => unknown>();
     const state = { draft: '', idle: true, pending: false, leafId: 'answer', customEditor: false, delegationIdle: true };
     let onInput: (() => void) | undefined;
@@ -67,7 +67,7 @@ async function fixture(t: TestContext) {
       events: { on() {}, emit(name, request) { if (name === 'workspace:can-sleep:v1') Object.assign(request, { allowed: state.delegationIdle }); } },
       registerMarkdownTransformer() {}, registerEntryRenderer() {} });
     const ctx = {
-      hasUI: true, cwd, shutdown, isIdle: () => state.idle, hasPendingMessages: () => state.pending,
+      hasUI: true, cwd: launchCwd, shutdown, isIdle: () => state.idle, hasPendingMessages: () => state.pending,
       sessionManager: { getSessionId: () => sessionId, getSessionFile: () => sessionFile, getBranch: () => entries, getEntries: () => entries,
         getLeafId: () => state.leafId },
       ui: { getEditorText: () => state.draft, getEditorComponent: () => state.customEditor || undefined,
@@ -118,6 +118,12 @@ test('Pi only accepts an exact, still-safe sleep point and uses graceful shutdow
   state.delegationIdle = true;
   type();
   assert.equal(await preparePiSleep(socket), undefined, 'Unclassified input after the last completed turn may have opened a TUI view');
+  assert.deepEqual(await preparePiRestart(socket), point, 'Explicit restart is not blocked by terminal input alone');
+  state.draft = 'unsent';
+  await assert.rejects(preparePiRestart(socket), /unsent draft/);
+  assert.deepEqual(await requestPiRestart(socket, point), { accepted: false, reason: 'There is an unsent draft in Pi. Send it or save it and clear the editor before restarting.' });
+  assert.equal(exits, 0);
+  state.draft = '';
   await emit('agent_start');
   await emit('agent_settled');
   assert.equal(await requestPiSleep(socket, { ...point, sessionId: 'another-conversation' }), false);
@@ -127,10 +133,11 @@ test('Pi only accepts an exact, still-safe sleep point and uses graceful shutdow
   assert.equal(await requestPiSleep(socket, point), false);
 });
 
-test('only detached task leads sleep; the original terminal key resumes the verified file after restart', { timeout: 10_000 }, async t => {
+async function terminalFixture(t: TestContext, idleMs = 25) {
   const f = await fixture(t);
   const launches: TerminalLaunch[] = [];
   const terminals = new Map<string, LiveTerminal>();
+  const pi = new Map<string, Awaited<ReturnType<typeof f.startPi>>>();
   const listeners = new Map<string, (activity: AgentActivity, live: boolean) => void>();
   const profile = join(f.root, 'profile');
   const sleepStore = createPiSleepStore(profile, f.root);
@@ -150,15 +157,15 @@ test('only detached task leads sleep; the original terminal key resumes the veri
           const address = `t${launches.length}`;
           const socket = request.env.WORKSPACE_PI_PREVIEW_SOCKET;
           f.cleanup.push(() => rm(dirname(socket), { recursive: true, force: true }));
-          await f.startPi(socket, () => {
+          pi.set(address, await f.startPi(socket, () => {
             terminals.delete(address);
             activity(address, { state: 'exited', question: false });
-          });
+          }, request.cwd));
           terminals.set(address, { address, cwd: request.cwd, name: request.name, labels: request.labels, activity: done });
           return address;
         },
         async attach() { return { next: async () => ({ closed: 'fixture' }), write() {}, resize() {}, updateColors() {}, close() {} }; },
-        async end() { assert.fail('The scheduler must never kill Pi through Herdr'); },
+        async end() { assert.fail('Pi must exit gracefully, not be killed through Herdr'); },
         async setLabels() {}, close() {},
       };
     },
@@ -174,11 +181,17 @@ test('only detached task leads sleep; the original terminal key resumes the veri
     readTask: async () => ({ ...task, directory: f.cwd, markdown: '' }) };
   function start() {
     const sessions = createTerminalSessions(provider, workspace, 'fixture', { directory: profile, extensions: [{ file: 'preview.ts', feature: 'preview' }] },
-      () => {}, () => {}, () => {}, undefined, undefined, undefined, { profile, idleMs: 25, sweepMs: 10 });
+      () => {}, () => {}, () => {}, undefined, undefined, undefined, { profile, idleMs, sweepMs: 10 });
     sessions.startObserving(f.root);
     f.cleanup.push(() => { sessions.detachAll(); sessions.stopObserving(); });
     return sessions;
   }
+  return { ...f, start, activity, launches, terminals, pi, sleepStore };
+}
+
+test('only detached task leads sleep; the original terminal key resumes the verified file after restart', { timeout: 10_000 }, async t => {
+  const f = await terminalFixture(t);
+  const { start, activity, launches, terminals, sleepStore } = f;
   const running = start();
   const id = await running.attach(f.root, context, target, size, colors);
   await until(() => running.getAgentProcesses(f.root)[0]?.attached === true, 'The process should be attached');
@@ -216,3 +229,56 @@ test('only detached task leads sleep; the original terminal key resumes the veri
   assert.equal(launches[0].labels['workspace-app-terminal-key'], launches[1].labels['workspace-app-terminal-key']);
   await until(async () => (await sleepStore.list()).length === 0, 'Expected Pi to confirm the original conversation and clear the sleep record');
 });
+
+for (const restartContext of [context, { kind: 'workspace', id: '5ebe5938-01fd-4646-aaba-ad2403cdc58a' }] as const) {
+  test(`Restart Pi in ${restartContext.kind} preserves the module and resumes only the verified conversation`, { timeout: 10_000 }, async t => {
+    const f = await terminalFixture(t, 60_000);
+    const cwd = restartContext.kind === 'task' ? f.cwd : f.root;
+    await writeFile(f.sessionFile, f.history.replace(JSON.stringify(f.cwd), JSON.stringify(cwd)));
+    const { start, activity, launches, terminals, pi, sleepStore } = f;
+    const running = start();
+    const id = await running.attach(f.root, restartContext, target, size, colors);
+    assert.equal(running.canRestartPi(f.root, id), true);
+    assert.equal(running.canRestartPi('/wrong-workspace', id), false);
+    const { state } = pi.get('t1')!;
+    const restart = () => running.restartPi(f.root, id, async legacy => { assert.equal(legacy, false); return true; });
+    activity('t1', { state: 'working', question: false });
+    await assert.rejects(restart(), /finish working/);
+    activity('t1', done);
+    state.draft = 'unsent';
+    await assert.rejects(restart(), /unsent draft/);
+    state.draft = '';
+    terminals.set('tchild', { address: 'tchild', parent: 't1', cwd, activity: done, labels: {} });
+    await assert.rejects(restart(), /child terminals/);
+    terminals.delete('tchild');
+    assert.equal(await running.restartPi(f.root, id, async legacy => { assert.equal(legacy, false); return false; }), false);
+    terminals.set('tunrelated', { address: 'tunrelated', cwd, activity: done, labels: {} });
+    assert.deepEqual(await sleepStore.list(), []);
+    assert.equal(terminals.has('t1'), true);
+
+    const [first, duplicate] = await Promise.allSettled([restart(), restart()]);
+    assert.equal(first.status, 'fulfilled');
+    assert.equal(duplicate.status, 'rejected');
+    assert.equal(terminals.has('t1'), false);
+    assert.equal(terminals.has('tunrelated'), true);
+    assert.equal(running.livePiReference(f.root, id), undefined);
+    const [saved] = await sleepStore.list();
+    assert.equal(saved.sessionId, f.sessionId);
+    assert.equal(saved.terminalKey, terminalKey);
+    assert.equal(saved.taskId ?? saved.workspaceTabId, restartContext.id);
+
+    running.detach(id);
+    running.stopObserving();
+    const restarted = start();
+    await rm(f.sessionFile);
+    await assert.rejects(restarted.attach(f.root, restartContext, target, size, colors), /conversation file is no longer available/);
+    assert.equal(launches.length, 1, 'Do not silently replace the missing saved conversation with a blank one');
+    await writeFile(f.sessionFile, f.history.replace(JSON.stringify(f.cwd), JSON.stringify(cwd)));
+    const replacement = await restarted.attach(f.root, restartContext, target, size, colors);
+    assert.deepEqual(restarted.livePiReference(f.root, replacement), { coreId: 'fixture', address: 't2' });
+    assert.deepEqual(launches[1].argv.slice(-2), ['--session', f.sessionFile]);
+    assert.deepEqual(launches[1].cwd, cwd);
+    assert.equal(launches[1].labels['workspace-app-terminal-key'], terminalKey);
+    await until(async () => (await sleepStore.list()).length === 0, 'Replacement confirmed the exact conversation');
+  });
+}

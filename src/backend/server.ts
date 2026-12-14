@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { isAbsolute, relative, sep } from 'node:path';
 import type { BrowserTaskDirectory } from '../shared/browser';
 import type { BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiConversationOpened, PiTarget, TaskPiStarted, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
-import { isPiLinkId, isTaskId, livePiLink, piConversationLink, taskLink, type PiConversationResult, type PiNavigationLink, type PiResponseRef, type WorkspaceLinkResult } from '../shared/workspace-links';
+import { isPiLinkId, isTaskId, livePiLink, parsePiSessionReference, piConversationLink, taskLink, type PiConversationResult, type PiNavigationLink, type PiResponseRef, type WorkspaceLinkResult } from '../shared/workspace-links';
 import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status';
 import { createRepositorySync } from './repository-sync';
 import { createJiraSync } from './jira-sync';
@@ -12,14 +13,16 @@ import { createGitChanges } from './git-changes';
 import type { ChangedRepo, PatchRequest } from '../shared/git-changes';
 import { createWorkspaceFiles } from './workspace-files';
 import { createTaskCanvas } from './task-canvas';
+import { createPiCanvasHandler, type PiCanvasPresentation } from './pi-canvas';
 import type { CanvasFileName, CanvasesChanged, CanvasSnapshot } from '../shared/canvas.mts';
 import { canvasScreenshotRegion, readCanvasScreenshotRequest, type CanvasCaptureInput } from '../shared/canvas-screenshot';
 import { watchActiveTasks } from './task-watcher';
 import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
 import { createTerminalSessions } from './terminal/sessions';
-import { appendPiDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse, subagentForwarding } from './terminal/pi-channel';
-import { formatPiSessionReference, hasPiFeature, parsePiSessionReference, type PiLaunchProfile } from './terminal/pi-launch';
+import type { RestartConfirmation } from './terminal/pi-restart';
+import { appendPiDraft, appendPiFileDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse, subagentForwarding } from './terminal/pi-channel';
+import { hasPiFeature, type PiLaunchProfile } from './terminal/pi-launch';
 import { exportPiHistory, readPiHistory } from './terminal/pi-history';
 import type { PiHistory, PiHistoryRef } from '../shared/pi-history';
 import { herdrProvider } from './terminal/herdr-provider';
@@ -33,7 +36,6 @@ import { createPiInboxSource } from './inbox-pi';
 import { createInboxConversations, inboxConversationDirectory } from './inbox-conversations';
 
 export { checkHerdrInstallation } from './terminal/herdr-installation';
-export { formatPiSessionReference } from './terminal/pi-launch';
 
 type AttachRequest = { root: string; context: TerminalContext; target: TerminalTarget; size: TerminalSize; colors: TerminalColors };
 const readMcpDisplaySettings = (root: string) => readWorkspaceSettings(root).then(settings => settings.mcpApps, () => undefined);
@@ -72,6 +74,7 @@ type Commands = {
   'terminal.attach': { request: AttachRequest; response: string };
   'terminal.end': { request: string; response: void };
   'pi.preview-response': { request: { attachment: string; ref: PiResponseRef }; response: string };
+  'pi.resolve-file-link': { request: { attachment: string; href: string }; response: string | undefined };
   'pi.view-state': { request: string; response: Awaited<ReturnType<typeof readPiViewState>> };
   'pi.export-history': { request: PiHistoryRef & { directory: string }; response: string };
   'pi.read-history': { request: PiHistoryRef; response: PiHistory };
@@ -86,7 +89,7 @@ type Commands = {
 
 export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider; isWindowAttentive?: () => boolean;
   captureCanvas?(input: CanvasCaptureInput, signal: AbortSignal): Promise<string>;
-  onBrowserTaskScope?(root: string, taskId: string, directory: BrowserTaskDirectory | undefined): void } = {}) {
+  onBrowserTaskScope?(root: string, taskId: string, directory: BrowserTaskDirectory | undefined): void } & PiCanvasPresentation = {}) {
   type CompletedTurn = { root: string; taskId: string; subagentName?: string };
   type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
   const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'agent.task-pi-started': TaskPiStarted; 'agent.pi-conversation-opened': PiConversationOpened; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'canvas.changed': CanvasesChanged; 'jira.updated': JiraSyncUpdate }>();
@@ -158,7 +161,10 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     const reconcile = terminal.beginBrowserTaskRefresh(root);
     const catalog = await workspace.listTasks(root);
     if (catalog.root === root) await reconcile?.(catalog.tasks, 'refresh');
-    return { root: catalog.root, tasks: catalog.tasks.map(({ directory: _directory, ...task }) => task) };
+    return { root: catalog.root, tasks: catalog.tasks.map(({ directory, ...task }) => {
+      const workspacePath = directory && isAbsolute(directory) && relative(catalog.root, directory);
+      return !task.archived && !task.error && workspacePath && workspacePath.startsWith(`tasks${sep}`) ? { ...task, workspacePath } : task;
+    }) };
   });
   function requireInbox(root: string) {
     if (active?.root !== root) throw new Error('Invalid workspace selection.');
@@ -215,6 +221,14 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   });
   bus.register('terminal.end', (id) => terminal.end(id));
   bus.register('pi.preview-response', ({ attachment, ref }) => readPiResponse(terminal.piChannelForAttachment(attachment), ref));
+  bus.register('pi.resolve-file-link', async ({ attachment, href }) => {
+    const scope = active;
+    if (!scope) throw new Error('No workspace is active.');
+    const { root } = scope;
+    const path = await files.resolveRelativeLink(root, terminal.piDirectoryForAttachment(attachment, root), href);
+    if (active !== scope) throw new Error('The active workspace changed.');
+    return path;
+  });
   async function presentedPiView(channel: string, scope: typeof active) {
     const view = await readPiViewState(channel);
     if (!scope) return view;
@@ -279,7 +293,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       await terminal.resolveLivePi(scope.root, ref);
       result = { href: livePiLink(ref), label: `Open Pi ${ref.address}` };
     } else {
-      throw new Error('Use a task ID, a child terminal ID, or a full Pi session reference.');
+      throw new Error('Use a task ID, a child terminal ID, or the copied live Pi link.');
     }
     if (active !== scope) throw new Error('The active workspace changed.');
     return result;
@@ -307,23 +321,33 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     await terminal.confirmConversationPeer(scope.root, source, sessionId, signal);
     const target = navigationSource(scope, source);
     await bus.publish('agent.pi-conversation-opened', { root: scope.root, ...target });
-    return { link: { href: piConversationLink(sessionId), label: 'Open Pi conversation' }, reference: formatPiSessionReference(source.address, source.coreId) };
+    return { link: { href: piConversationLink(sessionId), label: 'Open Pi conversation' }, reference: livePiLink(source) };
   }
+
+  async function identifyCanvasCaller(token: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const { scope, source } = await identifyPiCaller(token);
+    if (source.context.kind !== 'task') throw new Error('Canvas is available from a Pi terminal in that task.');
+    const checkScope = () => {
+      signal.throwIfAborted();
+      if (active !== scope) throw new Error('The active workspace changed.');
+    };
+    checkScope();
+    return { root: scope.root, taskId: source.context.id, checkScope };
+  }
+  const handlePiCanvas = createPiCanvasHandler(canvas, identifyCanvasCaller, options);
 
   async function capturePiCanvas(token: string, input: unknown, signal: AbortSignal) {
     const request = readCanvasScreenshotRequest(input);
     const { file } = request;
-    const { scope, source } = await identifyPiCaller(token);
-    if (source.context.kind !== 'task') throw new Error('Canvas screenshots are available from a Pi terminal in that task.');
+    const { root, taskId, checkScope } = await identifyCanvasCaller(token, signal);
     if (!options.captureCanvas) throw new Error('Canvas screenshots are unavailable in this app instance.');
-    const taskId = source.context.id;
-    signal.throwIfAborted();
-    const snapshot = await canvas.read(scope.root, taskId, file, canvasScope(scope.root));
+    const snapshot = await canvas.read(root, taskId, file, checkScope);
     if (!snapshot) throw new Error('The Canvas document does not exist in this task.');
     const region = canvasScreenshotRegion(snapshot.diagram, request);
     if (region && !snapshot.diagram.nodes.length) throw new Error('The Canvas has no cards to capture.');
-    const image = await options.captureCanvas({ root: scope.root, taskId, file, snapshot, region }, signal);
-    if (active !== scope) throw new Error('The active workspace changed.');
+    const image = await options.captureCanvas({ root, taskId, file, snapshot, region }, signal);
+    checkScope();
     return image;
   }
 
@@ -425,7 +449,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     },
     deactivateWorkspace,
     startNotifyEndpoint: async () => notify ? startNotifyEndpoint(notify, {
-      reportAlert, addInboxCase, buildWorkspaceLink, startTaskPi, resumePi, capturePiCanvas,
+      reportAlert, addInboxCase, buildWorkspaceLink, startTaskPi, resumePi, capturePiCanvas, handlePiCanvas,
       isPiAttended: token => !!active && !!options.isWindowAttentive?.() && terminal.isPiAttended(active.root, token),
     }) : undefined,
     getInbox: (root: string) => bus.execute('inbox.get', root),
@@ -463,6 +487,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     onJiraSyncUpdate: (listener: (update: JiraSyncUpdate) => void) => bus.subscribe('jira.updated', listener),
     onWorkspaceSettingsChanged: (listener: (root: string) => void) => bus.subscribe('workspace.settings-changed', listener),
     previewPiResponse: (attachment: string, ref: PiResponseRef) => bus.execute('pi.preview-response', { attachment, ref }),
+    resolvePiFileLink: (attachment: string, href: string) => bus.execute('pi.resolve-file-link', { attachment, href }),
     getPiViewState: (attachment: string) => bus.execute('pi.view-state', attachment),
     exportPiHistory: (attachment: string, sessionId: string, directory: string) => bus.execute('pi.export-history', { attachment, sessionId, directory }),
     readPiHistory: (ref: PiHistoryRef) => bus.execute('pi.read-history', ref),
@@ -472,10 +497,30 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     closeSubagentMcpApp: (root: string, taskId: string, subagentId: string, id: string) => bus.execute('pi.close-subagent-mcp-app', { root, taskId, subagentId, id }),
     insertPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.insert-draft', { root, taskId, text, target }),
     appendPiDraft: (root: string, taskId: string, text: string, target?: PiTarget) => bus.execute('pi.append-draft', { root, taskId, text, target }),
+    async appendPiFileDraft(root: string, context: TerminalContext, ref: PiHistoryRef, path: string, checkWindow: () => void) {
+      const scope = active;
+      if (scope?.root !== root) throw new Error('Invalid workspace selection.');
+      const channel = terminal.piDraftChannel(root, context, ref.attachment);
+      const checkScope = () => {
+        checkWindow();
+        if (active !== scope || terminal.piDraftChannel(root, context, ref.attachment) !== channel) throw new Error('That Pi conversation is no longer available.');
+      };
+      const file = await files.draftFile(root, path);
+      checkScope();
+      return appendPiFileDraft(channel, ref.sessionId, file, checkScope);
+    },
     getBackendStatus: () => bus.execute('backend.status', undefined),
     gitChanges: (root: string, id: string) => bus.execute('git.changes', { root, id }),
     gitPatch: (root: string, id: string, patch: PatchRequest) => bus.execute('git.patch', { root, id, patch }),
     listFiles: (root: string, taskId: string | null, path: string | null) => bus.execute('workspace.list-files', { root, taskId, path }),
+    copyDroppedFiles(root: string, path: string, sources: unknown, checkWindow: () => void) {
+      const scope = active;
+      if (scope?.root !== root) throw new Error('Invalid workspace selection.');
+      return files.copyDroppedFiles(root, path, sources, () => {
+        checkWindow();
+        if (active !== scope) throw new Error('The active workspace changed.');
+      });
+    },
     readFile: (root: string, path: string) => bus.execute('workspace.read-file', { root, path }),
     listCanvases: (root: string, id: string) => bus.execute('canvas.list', { root, id }),
     readCanvas: (root: string, id: string, file: CanvasFileName) => bus.execute('canvas.read', { root, id, file }),
@@ -503,6 +548,16 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     onAgentActivityChanged: (listener: (root: string) => void) => bus.subscribe('agent.activity-changed', listener),
     terminal: {
       livePiReference: terminal.livePiReference,
+      canRestartPi: terminal.canRestartPi,
+      restartPi(root: string, attachment: string, confirm: RestartConfirmation) {
+        const scope = active;
+        if (scope?.root !== root) throw new Error('The active workspace changed.');
+        return terminal.restartPi(root, attachment, confirm, async (sessionId) => {
+          await scope.inboxConversations?.ready;
+          if (active !== scope) throw new Error('The active workspace changed.');
+          return scope.inboxConversations?.get(sessionId);
+        });
+      },
       browserChannelForAttachment: terminal.browserChannelForAttachment,
       browserLaunches: terminal.browserLaunches,
       isBrowserLaunchLive: terminal.isBrowserLaunchLive,

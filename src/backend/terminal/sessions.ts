@@ -10,7 +10,8 @@ import type { WorkspaceInventory, WorkspaceReader } from '../workspace-cli';
 import { workspaceSettingsPath } from '../workspace-settings';
 import type { PiProcess } from '../../shared/runtime-status';
 import type { AlertSource } from '../../shared/pi-alerts';
-import { currentPiConversation, hasPiPeerEndpoint, preparePiSleep, requestPiSleep } from './pi-channel';
+import { currentPiConversation, hasPiPeerEndpoint, preparePiSleep, requestPiRestart, requestPiSleep } from './pi-channel';
+import { planPiRestart, sameRestartPlan, type FindRestartConversation, type RestartConfirmation } from './pi-restart';
 import { createPiSleepStore, verifyPiSleepPoint, type SleepingPi } from './pi-sleep-store';
 import type { InboxConversation } from './pi-inbox-state';
 import { trackCompletedTurn } from './completed-turn';
@@ -30,7 +31,7 @@ const sessionName = (key: string) => `ws-${key.slice(0, 29)}`;
 const headlessSize: TerminalSize = { cols: 100, rows: 30 };
 const headlessColors: TerminalColors = { foreground: '#fafafa', background: '#0a0a0a', cursor: '#fafafa' };
 
-type OpenSession = { address: string; notifyToken?: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number; taskDirectory?: BrowserTaskDirectory };
+type OpenSession = { address: string; cwd?: string; notifyToken?: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number; taskDirectory?: BrowserTaskDirectory };
 const toBrowserContext = (root: string, context: TerminalContext): BrowserContext => context.kind === 'task' ? { root, taskId: context.id } : { root, workspaceTabId: context.id };
 function browserEndpoint(coreId: string, { address, piChannel, supportsBrowser, taskDirectory }: OpenSession, session: AgentSession): BrowserPiEndpoint | undefined {
   if (supportsBrowser && piChannel) return { coreId, address, path: piChannel, taskDirectory, moduleId: session.kind === 'pi-session' ? session.terminalKey : session.id };
@@ -282,8 +283,12 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     if (observation?.root === root) onActivity(root);
   }
 
-  function savedForModule(sleep: SleepState | undefined, taskId: string, terminalKey: string) {
-    return [...sleep?.records.values() ?? []].find(record => record.taskId === taskId && record.terminalKey === terminalKey);
+  function matchesSavedContext(record: SleepingPi, context: TerminalContext) {
+    return context.id === (context.kind === 'task' ? record.taskId : record.workspaceTabId);
+  }
+
+  function savedForModule(sleep: SleepState | undefined, context: TerminalContext, terminalKey: string) {
+    return [...sleep?.records.values() ?? []].find(record => matchesSavedContext(record, context) && record.terminalKey === terminalKey);
   }
 
   async function sweepDetached(scope: Observation) {
@@ -291,14 +296,13 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     if (!sleep || !await sleep.ready) return;
     for (const { context, sessions } of scope.screens.values()) {
       if (observation !== scope) return;
-      if (context.kind !== 'task') continue;
       const contextKey = contextKeyFor(root, context);
       for (const [address, agent] of sessions) {
         const { session, coreId } = agent;
         if (session.kind !== 'pi-session' || !session.terminalKey || !agent.available) continue;
         const terminalKey = session.terminalKey;
-        const record = savedForModule(sleep, context.id, terminalKey);
-        const due = () => observation === scope && agent.available && agent.idleSince !== undefined
+        const record = savedForModule(sleep, context, terminalKey);
+        const due = () => context.kind === 'task' && observation === scope && agent.available && agent.idleSince !== undefined
           && Date.now() - Math.max(agent.idleSince, agent.detachedSince) >= idleMs && !hasView(coreId, address) && !requestedAttachments.has(contextKey);
         const waking = record && (record.address !== address || record.coreId !== coreId) && agent.activity.state !== 'exited';
         if (!waking && (!due() || (record && shuttingDown.has(processKey(coreId, address))))) continue;
@@ -319,7 +323,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
               }
               return;
             }
-            if (!channel || !sleepable(terminal.activity) || terminals.some(child => child.parent === address) || !due()) return;
+            if (context.kind !== 'task' || !channel || !sleepable(terminal.activity) || terminals.some(child => child.parent === address) || !due()) return;
             const cwd = await taskDirectory(root, context.id);
             if (terminal.cwd !== cwd || !identities(root, context.id, cwd, 'pi', terminalKey).includes(session.key)) return;
             const point = await preparePiSleep(channel);
@@ -535,7 +539,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
 
   function openPiSession(terminal: LiveTerminal, session: AgentSession, taskDirectory?: BrowserTaskDirectory): OpenSession {
     const token = terminal.labels[piNotifyLabel];
-    return { address: terminal.address, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1',
+    return { address: terminal.address, cwd: terminal.cwd, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1',
       notifyToken: isTerminalKey(token) ? token : undefined, session, taskDirectory };
   }
 
@@ -579,20 +583,21 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       return rememberLaunch({ ...openSession(existing, program, terminalKey, taskPin), identityRank: keys.indexOf(existing.labels[sessionLabel]) });
     }
     const scope = observation?.root === root ? observation : undefined;
-    const sleep = program === 'pi' && context.kind === 'task' ? scope?.sleep : undefined;
+    const sleep = program === 'pi' ? scope?.sleep : undefined;
     if (sleep) {
       await sleep.ready;
-      let saved = savedForModule(sleep, context.id, terminalKey);
+      let saved = savedForModule(sleep, context, terminalKey);
       for (const candidate of keys) {
         const stored = await sleep.store.get(candidate);
         if (stored) { saved = stored; break; }
       }
       if (saved) {
-        if (!keys.includes(saved.key) || saved.cwd !== cwd || saved.terminalKey !== terminalKey || saved.taskId !== context.id) {
-          throw new Error('The sleeping Pi conversation belongs to a different task directory or terminal.');
+        if (!keys.includes(saved.key) || saved.cwd !== cwd || saved.terminalKey !== terminalKey || !matchesSavedContext(saved, context)) {
+          throw new Error('The saved Pi conversation belongs to a different directory or terminal.');
         }
         await verifyPiSleepPoint(saved);
         sessionFile = saved.sessionFile;
+        labels[conversationLabel] = conversationMarker(root, saved.sessionId);
       }
       if (observation !== scope) throw new Error('The active workspace changed.');
     }
@@ -606,7 +611,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       // A leading slash in the assignment must not become a Pi command.
       const args = sessionFile ? ['--session', sessionFile] : startup ? ['--', `Task assignment:\n\n${startup.prompt}`] : [];
       const address = await peer.launch({ argv: [...plan.argv, ...args], cwd, size, colors, labels: { ...labels, ...plan.labels }, name: sessionName(key), env: plan.env });
-      return rememberLaunch({ address, notifyToken: plan.labels[piNotifyLabel], piChannel: plan.piChannel, supportsBrowser: plan.labels[piBrowserLabel] === '1', taskDirectory: taskPin, session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 });
+      return rememberLaunch({ address, cwd, notifyToken: plan.labels[piNotifyLabel], piChannel: plan.piChannel, supportsBrowser: plan.labels[piBrowserLabel] === '1', taskDirectory: taskPin, session: program === 'pi' ? piSession(key, terminalKey) : undefined, identityRank: 0 });
     } catch (error) {
       const live = await findLive(peer, cwd, key).catch(() => undefined);
       const concurrent = live && openSession(live, program, terminalKey, taskPin);
@@ -657,7 +662,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const byAddress = new Map(terminals.map(terminal => [terminal.address, terminal]));
       const candidates = [...scope.screens.values()].flatMap(({ context, sessions }) => [...sessions].flatMap(([address, agent]) => {
         const terminal = byAddress.get(address);
-        const channel = terminal && terminal.activity.state !== 'exited' && piChannelFromLabels(terminal.labels);
+        const channel = terminal && terminal.activity.state !== 'exited' && !shuttingDown.has(processKey(peer.coreId, address))
+          && piChannelFromLabels(terminal.labels);
         return agent.coreId === peer.coreId && agent.session.kind === 'pi-session' && channel
           ? [{ channel, resuming: terminal.labels[conversationLabel] === marker, source: { context, address, coreId: peer.coreId, session: agent.session } }] : [];
       }));
@@ -676,7 +682,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
 
       await scope.sleep?.ready;
       checkScope();
-      const sleeping = [...scope.sleep?.records.values() ?? []].find(entry => entry.sessionId === sessionId && (!record || entry.taskId === record.taskId));
+      const sleeping = [...scope.sleep?.records.values() ?? []].find(entry => entry.sessionId === sessionId
+        && (!record || (entry.taskId ? entry.taskId === record.taskId : !record.taskId && entry.workspaceTabId === record.tabId)));
       const sessionFile = sleeping?.sessionFile ?? record?.sessionFile;
       if (!sessionFile) throw new Error('This saved Pi conversation is not recorded in the active workspace.');
       const file = await openFile(sessionFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined);
@@ -691,7 +698,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       finally { await file.close(); }
       checkScope();
       const taskId = sleeping?.taskId ?? record?.taskId;
-      const context: TerminalContext = taskId ? { kind: 'task', id: taskId } : { kind: 'workspace', id: record?.tabId ?? randomUUID() };
+      const context: TerminalContext = taskId ? { kind: 'task', id: taskId } : { kind: 'workspace', id: sleeping?.workspaceTabId ?? record?.tabId ?? randomUUID() };
       return await withContext(root, context, async () => {
         checkScope();
         const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, sleeping?.terminalKey ?? randomUUID(), { sessionFile, marker, checkScope });
@@ -746,6 +753,105 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     const active = view(id);
     if (active.readOnly) throw new Error('This terminal preview is read-only.');
     return active;
+  }
+
+  function restartablePi(root: string, id: string) {
+    const active = views.get(id);
+    const scope = observation;
+    const sleep = scope?.sleep;
+    if (!active || active.readOnly || active.root !== root || scope?.root !== root || !sleep || !active.piChannel
+      || active.session?.kind !== 'pi-session' || !active.session.terminalKey) return;
+    return { active, scope, sleep, channel: active.piChannel, terminalKey: active.session.terminalKey, key: active.session.key };
+  }
+
+  async function restartPi(root: string, id: string, confirm: RestartConfirmation, findConversation?: FindRestartConversation) {
+    const candidate = restartablePi(root, id);
+    if (!candidate) throw new Error('This Pi terminal is no longer available for restart.');
+    const { active, scope, sleep, channel, terminalKey, key } = candidate;
+    const { context, coreId, address } = active;
+    const signature = processKey(coreId, address);
+    return withContext(root, context, async () => {
+      function checkScope() {
+        if (observation !== scope) throw new Error('The active workspace changed.');
+      }
+      function checkView() {
+        checkScope();
+        if (views.get(id) !== active || shuttingDown.has(signature)) throw new Error('The Pi terminal changed or is already shutting down.');
+      }
+      checkView();
+      if (!await sleep.ready) throw new Error('The restart checkpoint store is unavailable.');
+      const peer = await provider.connect();
+      try {
+        if (peer.coreId !== coreId) throw new Error('The terminal provider changed.');
+        const cwd = context.kind === 'task' ? await taskDirectory(root, context.id) : await realpath(root);
+        const identity = context.kind === 'task' ? context.id : { workspace: context.id };
+        if (!identities(root, identity, cwd, 'pi', terminalKey).includes(key)) throw new Error('The Pi terminal directory changed.');
+        async function checkIdleTerminal() {
+          const terminals = await peer.list();
+          checkView();
+          const terminal = terminals.find(live => live.address === address && live.cwd === cwd && live.labels[sessionLabel] === key
+            && live.labels[moduleLabel] === terminalKey && piChannelFromLabels(live.labels) === channel);
+          if (!terminal) throw new Error('The Pi terminal changed or is no longer running.');
+          if (terminals.some(child => child.parent === address)) throw new Error('Close Pi’s child terminals before restarting.');
+          if (terminal.activity.question) throw new Error('Answer the open question in Pi before restarting.');
+          if (terminal.activity.state === 'working') throw new Error('Wait for Pi to finish working before restarting.');
+          if (!sleepable(terminal.activity)) throw new Error('Herdr cannot confirm that Pi is idle. Leave this process open and check its terminal.');
+        }
+        await checkIdleTerminal();
+        const plan = await planPiRestart(channel, context, cwd, findConversation);
+        checkView();
+        if (!await confirm(plan.method === 'legacy-terminate')) return false;
+        checkView();
+        const { point, method } = plan;
+        const saved: SleepingPi = { ...point, key, terminalKey, coreId, address,
+          ...(context.kind === 'task' ? { taskId: context.id } : { workspaceTabId: context.id }) };
+        await verifyPiSleepPoint(saved);
+        await sleep.store.put(saved);
+        sleep.records.set(key, saved);
+        try {
+          // Unlike the cooperative requests, Herdr termination cannot recheck the
+          // selected branch inside Pi. Revalidate it after the explicit warning.
+          if (method === 'legacy-terminate' && !sameRestartPlan(plan, await planPiRestart(channel, context, cwd, findConversation))) {
+            throw new Error('The saved conversation or its restart capabilities changed. Pi was left running.');
+          }
+          await verifyPiSleepPoint(saved);
+          await checkIdleTerminal();
+        } catch (error) {
+          await removeSleepRecord(sleep, key, root);
+          throw error;
+        }
+        shuttingDown.add(signature);
+        // If the reply is lost, the old process may still exit. Keep the checkpoint
+        // and only let the module reconnect once Herdr confirms the terminal is gone.
+        const response = await (method === 'restart' ? requestPiRestart(channel, point)
+          : method === 'legacy-sleep' ? requestPiSleep(channel, point).then(accepted => accepted === undefined ? undefined
+            : accepted ? { accepted: true } as const : { accepted: false, reason: 'The older integration no longer confirms it is safe to close Pi.' } as const)
+          : peer.end(address).then(() => ({ accepted: true } as const))).catch(() => undefined);
+        try {
+          if (response?.accepted === false) {
+            await removeSleepRecord(sleep, key, root);
+            throw new Error(response.reason);
+          }
+          for (let retry = 0; retry < 25; retry++) {
+            if (!(await peer.list({ [sessionLabel]: key })).some(live => live.address === address)) {
+              shuttingDown.delete(signature);
+              // Invalidate attachments to the old process before queued UI operations can run.
+              for (const [viewId, attached] of views) if (attached.coreId === coreId && attached.address === address) detach(viewId);
+              checkScope();
+              onActivity(root);
+              return true;
+            }
+            await delay(200, undefined, { ref: false });
+          }
+          throw new Error(response?.accepted
+            ? 'Pi is still shutting down. Use Reconnect in this tab after it exits.'
+            : 'Pi did not confirm shutdown. The saved conversation was kept; check this terminal before retrying.');
+        } finally {
+          // Do not permanently block access to a Pi that may never have received the request.
+          if (!response?.accepted) shuttingDown.delete(signature);
+        }
+      } finally { peer.close(); }
+    });
   }
 
   async function requireLiveChild(peer: TerminalControl, parent: string, ref: TerminalLinkRef) {
@@ -873,7 +979,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     getActivity(root: string): SessionActivity[] {
       if (observation?.root !== root) return [];
       const { screens, sleep, discovered } = observation;
-      const sleeping = discovered ? [...sleep?.records.values() ?? []].filter(record => {
+      const sleeping = discovered ? [...sleep?.records.values() ?? []].filter((record): record is SleepingPi & { taskId: string } => {
+        if (!record.taskId) return false;
         const screen = screens.get(`task:${record.taskId}`);
         return ![...screen?.sessions.values() ?? []].some(agent => agent.session.kind === 'pi-session'
           && agent.session.terminalKey === record.terminalKey && agent.activity.state !== 'exited');
@@ -1008,6 +1115,8 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         return piChannel;
       } finally { peer.close(); }
     },
+    canRestartPi: (root: string, id: string) => !!restartablePi(root, id),
+    restartPi,
     livePiReference(root: string, id: string) {
       const active = views.get(id);
       if (active?.root === root && active.session) return { address: active.address, coreId: active.coreId };
@@ -1085,6 +1194,19 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     watchBrowserTerminalEnd(endpoint: BrowserPiEndpoint, ended: (reason?: BrowserLaunchEnd) => void) {
       return taskAuthority.watch(endpoint, ended) ?? watchBrowserLaunchEnd(endpoint, ended);
     },
+    piDraftChannel(root: string, context: TerminalContext, id: string): string {
+      const attached = interactiveView(id);
+      if (attached.root !== root || attached.context.kind !== context.kind || attached.context.id !== context.id
+        || !attached.session || !attached.piChannel || shuttingDown.has(processKey(attached.coreId, attached.address))) {
+        throw new Error('That Pi conversation is not available in this tab.');
+      }
+      return attached.piChannel;
+    },
+    piDirectoryForAttachment(id: string, root: string): string {
+      const attached = interactiveView(id);
+      if (attached.root !== root || !attached.session || !attached.cwd) throw new Error('This Pi terminal is not available in the active workspace.');
+      return attached.cwd;
+    },
     piChannelForAttachment(id: string, root?: string): string {
       const attached = view(id);
       if (root !== undefined && attached.root !== root) throw new Error('Invalid workspace selection.');
@@ -1099,8 +1221,10 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     detach,
     detachAll: () => { for (const id of views.keys()) detach(id); },
     async end(id: string) {
-      const { coreId, address, root, context, session } = interactiveView(id);
+      const active = interactiveView(id);
+      const { coreId, address, root, context, session } = active;
       await withContext(root, context, async () => {
+        if (views.get(id) !== active || shuttingDown.has(processKey(coreId, address))) throw new Error('The terminal changed or is already shutting down.');
         const control = await provider.connect();
         try {
           if (coreId !== control.coreId) throw new Error('The terminal provider changed.');
@@ -1109,7 +1233,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
           if (sleep && session?.kind === 'pi-session') {
             await sleep.ready;
             for (const record of sleep.records.values()) {
-              if (record.key === session.key || (record.taskId === context.id && record.terminalKey === session.terminalKey)) {
+              if (record.key === session.key || (matchesSavedContext(record, context) && record.terminalKey === session.terminalKey)) {
                 await removeSleepRecord(sleep, record.key, root).catch(() => {});
               }
             }

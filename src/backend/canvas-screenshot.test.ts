@@ -17,11 +17,17 @@ test('Canvas screenshot keeps the legacy whole-diagram request and validates fra
   assert.deepEqual(readCanvasScreenshotRequest({ file }), { file });
   const region = { x: -200, y: 40, width: 400, height: 180 };
   assert.deepEqual(readCanvasScreenshotRequest({ file, region }), { file, region });
+  const artifact = `artefacts/Design notes/Iteration 1/${file}`;
+  assert.deepEqual(readCanvasScreenshotRequest(artifact), { file: artifact });
+  assert.deepEqual(readCanvasScreenshotRequest({ file: artifact, region }), { file: artifact, region });
+  assert.deepEqual(readCanvasScreenshotRequest({ file: artifact, nodeIds: [web] }), { file: artifact, nodeIds: [web] });
   assert.deepEqual(canvasScreenshotRegion(diagram, { file, region }), region);
   assert.throws(() => readCanvasScreenshotRequest({ file, nodeIds: [web], region }), /either region or nodeIds/);
   assert.throws(() => readCanvasScreenshotRequest({ file, nodeIds: [] }), /distinct Canvas node IDs/);
   assert.throws(() => readCanvasScreenshotRequest({ file, nodeIds: [web, web] }), /distinct Canvas node IDs/);
-  assert.throws(() => readCanvasScreenshotRequest({ file: '../architecture.canvas.json', region }), /lowercase letters/);
+  for (const badPath of [`../${file}`, `artefacts/../${file}`, `/artefacts/${file}`, `other/${file}`, `artefacts\\${file}`]) {
+    assert.throws(() => readCanvasScreenshotRequest({ file: badPath, region }), /path under artefacts/);
+  }
   for (const bad of [{ ...region, width: 0 }, { ...region, x: -maxCoordinate - 100 }, { ...region, height: 0.25 }, { ...region, height: Infinity }, { ...region, top: 10 }]) {
     assert.throws(() => readCanvasScreenshotRequest({ file, region: bad }), /Canvas screenshot region/);
   }
