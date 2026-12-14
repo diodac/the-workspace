@@ -71,7 +71,7 @@ async function verifiedBrowserTaskDirectory(root: string, directory: string): Pr
 type SleepOptions = { profile: string; idleMs?: number; sweepMs?: number };
 const sleepable = ({ state, question }: AgentActivity) => !question && (state === 'idle' || state === 'done');
 
-export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiLaunchProfile | undefined, onActivity: (root: string) => void, onCompletedTurn: (root: string, taskId: string, subagentName?: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string, notifyEndpoint?: string, inboxDirectory?: (root: string) => string, sleepOptions?: SleepOptions,
+export function createTerminalSessions(provider: TerminalProvider, workspace: WorkspaceReader, profile: string, extensions: PiLaunchProfile | undefined, onActivity: (root: string) => void, onCompletedTurn: (root: string, context: TerminalContext, subagentName?: string) => void, onSubagentsChanged: (root: string) => void, savedProfileId?: string, notifyEndpoint?: string, inboxDirectory?: (root: string) => string, sleepOptions?: SleepOptions,
   onBrowserTaskScope?: (root: string, taskId: string, directory: BrowserTaskDirectory | undefined) => void) {
   const supportsDelegation = hasPiFeature(extensions, 'delegation');
   const idleMs = sleepOptions?.idleMs ?? 15 * 60_000;
@@ -175,7 +175,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     const completedTurn = trackCompletedTurn();
     entry.stop = provider.watchAgent(coreId, address, (activity, live, available = true) => {
       if (observation !== scope) return;
-      if (context.kind === 'task' && completedTurn(activity, live)) onCompletedTurn(root, context.id, entry.subagent?.name);
+      if (completedTurn(activity, live)) onCompletedTurn(root, context, entry.subagent?.name);
       if (entry.available === available && entry.activity.state === activity.state && entry.activity.question === activity.question
         && entry.activity.completionId === activity.completionId && entry.activity.questionId === activity.questionId) return;
       entry.available = available;

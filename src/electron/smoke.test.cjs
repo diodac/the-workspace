@@ -4837,6 +4837,101 @@ test('a terminal Canvas link renders an isolated, interactive Canvas beside the 
   }
 });
 
+test('turn completion notifications and sound are independent and persist across relaunch', { timeout: 35_000, skip: !hcBinary || process.platform === 'win32' }, async t => {
+  const scratch = await mkdtemp('/tmp/ws-turn-notify-');
+  const root = path.join(await realpath(scratch), 'workspace');
+  const profile = path.join(scratch, 'profile');
+  const pi = path.join(scratch, 'pi-fixture');
+  const env = { ...process.env, HC_SESSION: path.basename(scratch), XDG_RUNTIME_DIR: path.join(scratch, 'run') };
+  for (const key of ['HC_SOCKET', 'HC_TERMINAL_ID', 'HC_TERMINAL_SOCKET']) delete env[key];
+  for (const key of ['CONFIG', 'DATA', 'STATE', 'CACHE']) env[`XDG_${key}_HOME`] = path.join(scratch, key.toLowerCase());
+  const hc = async (...args) => JSON.parse((await exec(hcBinary, args, { env, timeout: 8000 })).stdout);
+  let desktop;
+  let coreStarted = false;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally {
+      try { if (coreStarted) await hc('server', 'stop', '--json'); }
+      finally { await rm(scratch, { recursive: true, force: true }); }
+    }
+  });
+  await Promise.all([mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 }), createFixture(root), writeFile(pi, `#!/bin/sh
+printf 'Turn fixture ready\\n'
+while IFS= read -r state; do
+  case "$state" in working|done) printf '\\033]7501;state=%s\\007' "$state" ;; esac
+done
+`, { mode: 0o700 })]);
+  const core = await hc('server', 'start', '--json');
+  coreStarted = true;
+  assert.equal(core.live, 0, 'Use only the isolated test core');
+  const launch = () => launchDesktop(profile, { ...env, WORKSPACE_HC_BIN: hcBinary, WORKSPACE_PI_BIN: pi });
+  desktop = await launch();
+  await desktop.evaluate(({ dialog, Notification, shell }, root) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    const delivery = globalThis.turnDelivery = [];
+    Notification.prototype.show = function () { delivery.push({ body: this.body, silent: this.silent, sound: this.sound }); };
+    shell.beep = () => delivery.push('beep');
+    const processes = process.getBuiltinModule('node:child_process');
+    const execFile = processes.execFile;
+    processes.execFile = function (file, args, options, callback) {
+      if (file !== '/usr/bin/afplay') return execFile.apply(this, arguments);
+      delivery.push(args[0]);
+      callback(null, '', '');
+    };
+  }, root);
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(6000);
+  const notification = 'turn-completion-notification';
+  const sound = 'turn-completion-sound';
+  const setOption = async (id, checked) => {
+    assert.equal((await applicationMenuItem(desktop, id, { click: true, checked: !checked })).type, 'checkbox');
+    await applicationMenuItem(desktop, id, { checked });
+  };
+  const complete = async (name, kind) => {
+    const panel = page.getByRole('tabpanel', { name });
+    const input = panel.locator('[data-terminal-input]');
+    await panel.locator('.xterm-rows').getByText('Turn fixture ready').waitFor();
+    for (const state of ['working', 'done']) {
+      await input.focus();
+      await page.keyboard.insertText(state);
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(async ({ root, kind, state }) => (await window.workspace.getAgentActivity(root))
+        .some(entry => entry.context.kind === kind && entry.activity.state === state), { root, kind, state });
+    }
+    return desktop.evaluate(() => globalThis.turnDelivery.splice(0));
+  };
+  await applicationMenuItem(desktop, notification, { checked: true });
+  await applicationMenuItem(desktop, sound, { checked: true });
+  await openWorkspaceFromMenu(desktop);
+  await page.getByRole('button', { name: 'New general tab' }).click();
+  await page.getByRole('textbox', { name: 'Tab name' }).fill('General agent');
+  await page.getByRole('button', { name: 'Create tab', exact: true }).click();
+  const combined = await complete('General agent', 'workspace');
+  assert.equal(combined.length, 1);
+  assert.equal(combined[0].body, 'General tab');
+  assert.equal(combined[0].silent, false);
+  if (process.platform === 'darwin') assert.equal(combined[0].sound, 'Glass');
+
+  await page.getByRole('tab', { name: 'The Workspace', exact: true }).click();
+  await page.getByRole('button', { name: /^First task/ }).click();
+  await setOption(sound, false);
+  const silent = await complete(/^First task/, 'task');
+  assert.equal(silent.length, 1);
+  assert.equal(silent[0].body, 'first');
+  assert.equal(silent[0].silent, true);
+  await setOption(notification, false);
+  assert.deepEqual(await complete(/^First task/, 'task'), []);
+  await setOption(sound, true);
+  const soundOnly = process.platform === 'darwin' ? '/System/Library/Sounds/Glass.aiff' : 'beep';
+  assert.deepEqual(await complete(/^First task/, 'task'), [soundOnly]);
+
+  await desktop.close();
+  desktop = undefined;
+  desktop = await launch();
+  await applicationMenuItem(desktop, notification, { checked: false });
+  await applicationMenuItem(desktop, sound, { checked: true });
+});
+
 test('new terminals are independent and saved terminals survive Electron restart', { timeout: 60_000, skip: !hcBinary || !piBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-hc-'));
   const root = path.join(scratch, 'workspace');

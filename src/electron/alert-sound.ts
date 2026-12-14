@@ -2,6 +2,14 @@ import { execFile } from 'node:child_process';
 import { shell } from 'electron';
 
 export const macCriticalSound = 'Funk';
+export const macTurnCompletionSound = 'Glass';
+
+export function playTurnCompletionSound() {
+  if (process.platform !== 'darwin') { shell.beep(); return; }
+  execFile('/usr/bin/afplay', [`/System/Library/Sounds/${macTurnCompletionSound}.aiff`], { timeout: 5000 }, error => {
+    if (error) shell.beep();
+  });
+}
 
 export function createCriticalSoundPlayer() {
   let playing = false;

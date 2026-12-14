@@ -26,7 +26,8 @@ import { createBrowserViews, readBrowserRequest } from './browser-views';
 import browserGuestLinkPreload from './browser-guest-link-preload.cjs?asset';
 import { createBrowserHistoryStore, readBrowserHistoryRoot } from './browser-history';
 import { browserProfile } from './browser-profile';
-import { createCriticalSoundPlayer, macCriticalSound } from './alert-sound';
+import { createCriticalSoundPlayer, macCriticalSound, macTurnCompletionSound, playTurnCompletionSound } from './alert-sound';
+import { createTurnCompletionPreferences } from './turn-completion-preferences';
 import { createCanvasViews } from './canvas-views';
 import { createCanvasCapture } from './canvas-capture';
 import { installMcpAppLinkGestures } from './mcp-app-links';
@@ -832,6 +833,7 @@ app.whenReady().then(async () => {
   const notifications = new Set<Notification>();
   const alertNotifications = new Map<string, Notification>();
   const playCriticalSound = createCriticalSoundPlayer();
+  const turnCompletion = createTurnCompletionPreferences(join(profile, 'turn-completion.json'));
   const validateActiveRoot = (event: IpcMainInvokeEvent, root: unknown) => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
@@ -916,9 +918,16 @@ app.whenReady().then(async () => {
     });
     notification.show();
   });
-  server.onTurnCompleted(({ root, taskId, subagentName }) => {
-    if (activeRoot !== root || !Notification.isSupported()) return;
-    const notification = new Notification({ title: `${subagentName ?? 'Pi'} finished its turn`, body: taskId, silent: false, ...(process.platform === 'darwin' ? { sound: 'Glass' } : {}) });
+  server.onTurnCompleted(({ root, context, subagentName }) => {
+    if (activeRoot !== root) return;
+    const { systemNotification, sound } = turnCompletion.get();
+    if (!systemNotification || !Notification.isSupported()) {
+      if (sound) playTurnCompletionSound();
+      return;
+    }
+    const notification = new Notification({ title: `${subagentName ?? 'Pi'} finished its turn`,
+      body: context.kind === 'task' ? context.id : 'General tab', silent: !sound,
+      ...(sound && process.platform === 'darwin' ? { sound: macTurnCompletionSound } : {}) });
     notifications.add(notification);
     notification.on('click', () => {
       if (window && !window.isDestroyed()) { window.show(); window.focus(); }
@@ -963,7 +972,7 @@ app.whenReady().then(async () => {
   app.on('activate', () => {
     if (!window) void openWindow().catch(reportStartupError);
   });
-  installApplicationMenu(requestSettings, () => void requestBrowserReset(), runMenuCommand);
+  installApplicationMenu(requestSettings, () => void requestBrowserReset(), runMenuCommand, turnCompletion);
   await openWindow();
 }).catch(reportStartupError);
 

@@ -90,7 +90,7 @@ type Commands = {
 export function createServer(workspace: WorkspaceReader & WorkspaceWriter = createWorkspaceCli(), options: { profile?: string; terminalProfileId?: string; readJiraCredentials?: Parameters<typeof createJiraSync>[0]['readCredentials']; jiraRequest?: Parameters<typeof createJiraSync>[0]['request']; piExtensions?: PiLaunchProfile; terminalProvider?: TerminalProvider; isWindowAttentive?: () => boolean;
   captureCanvas?(input: CanvasCaptureInput, signal: AbortSignal): Promise<string>;
   onBrowserTaskScope?(root: string, taskId: string, directory: BrowserTaskDirectory | undefined): void } & PiCanvasPresentation = {}) {
-  type CompletedTurn = { root: string; taskId: string; subagentName?: string };
+  type CompletedTurn = { root: string; context: TerminalContext; subagentName?: string };
   type AlertsChanged = { snapshot: PiAlertsSnapshot; announce?: PiAlert };
   const bus = new MessageBus<Commands, { 'inbox.changed': InboxSnapshot; 'agent.alerts-changed': AlertsChanged; 'agent.activity-changed': string; 'agent.subagents-changed': string; 'agent.turn-completed': CompletedTurn; 'agent.task-pi-started': TaskPiStarted; 'agent.pi-conversation-opened': PiConversationOpened; 'repositories.changed': RepositoryStatus; 'workspace.settings-changed': string; 'workspace.tasks-changed': TasksChanged; 'canvas.changed': CanvasesChanged; 'jira.updated': JiraSyncUpdate }>();
   let sync: ReturnType<typeof createRepositorySync> | undefined;
@@ -152,8 +152,8 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   const terminal = createTerminalSessions(options.terminalProvider ?? herdrProvider, workspace, options.profile ?? 'standalone', options.piExtensions, (root) => {
     if (active?.root === root) active.inbox.reconcile('pi', active.inboxPi(terminal.getInboxActivity(root)));
     void bus.publish('agent.activity-changed', root).catch((error: unknown) => console.error('Could not deliver agent activity:', error));
-  }, (root, taskId, subagentName) => {
-    void bus.publish('agent.turn-completed', { root, taskId, subagentName }).catch((error: unknown) => console.error('Could not deliver completed turn:', error));
+  }, (root, context, subagentName) => {
+    void bus.publish('agent.turn-completed', { root, context, subagentName }).catch((error: unknown) => console.error('Could not deliver completed turn:', error));
   }, (root) => {
     void bus.publish('agent.subagents-changed', root).catch((error: unknown) => console.error('Could not deliver subagent activity:', error));
   }, options.terminalProfileId, notify, inboxDirectory, options.profile ? { profile: options.profile } : undefined, options.onBrowserTaskScope);

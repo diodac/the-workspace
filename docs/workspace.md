@@ -97,7 +97,7 @@ New workspaces come with an editable `.the-workspace/settings.json`. If you open
 
 ## Workspace status
 
-- Pi turn completions send a native notification with sound when allowed by the OS. Pending questions stay visible until answered in Pi.
+- In the **Notifications** menu, toggle **System Notification on Turn Completion** and **Sound on Turn Completion** independently. Both are on by default and saved in the local app profile. They apply to Pi agents in task and general tabs. With both on, the OS controls notification delivery and sound; with only sound on, Workspace plays it without showing a notification. These settings do not affect agent alerts, Inbox, or pending questions.
 - The bottom bar counts attached and detached Pi sessions observed in the current workspace, even when the performance monitor is hidden. Click **Pi sessions** to see detached sessions, their state, and resident memory (RSS) where available. Hidden but still connected terminal views count as attached.
 - The bottom bar also shows repository synchronization and performance. The app fetches `origin` on workspace open and once an hour; it only fast-forwards clean reference checkouts in `repos/` that track the default branch. It never advances task worktrees.
 
