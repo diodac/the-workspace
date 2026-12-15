@@ -1,6 +1,6 @@
 import { CornerUpLeft, GitBranch } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { Subagent } from '../../shared/desktop-api';
+import type { Subagent, SubagentReply } from '../../shared/desktop-api';
 import { ModuleReference } from '../layout/module-reference';
 import { addModule, findZone } from '../layout/zone-tree';
 import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
@@ -13,6 +13,7 @@ export const childValue = (id: string) => `subagent:${id}` as const;
 export const parentValue = (key: string) => `parent:${key}` as const;
 
 export function isParentOf({ id, value }: ZoneModule<TaskModule>, child: Subagent) {
+  if (child.parentSubagentId) return value === childValue(child.parentSubagentId);
   return (value === 'pi' && id === child.parentTerminalKey) || (child.parentKey !== undefined && value === parentValue(child.parentKey));
 }
 
@@ -21,15 +22,23 @@ export function discoverSubagentTabs(layout: { tree: ZoneTree<TaskModule>; seenS
   const seen = new Set(layout.seenSubagents);
   const live = new Set(children.map(({ id }) => id));
   for (const id of seen) if (!live.has(id)) seen.delete(id);
-  for (const child of children) {
-    if (seen.has(child.id)) continue;
+  // Herdr does not guarantee parent-before-child ordering.
+  const byId = new Map(children.map(child => [child.id, child]));
+  const visited = new Set<string>();
+  function discover(child: Subagent) {
+    if (visited.has(child.id)) return;
+    visited.add(child.id);
+    const parent = child.parentSubagentId && byId.get(child.parentSubagentId);
+    if (parent) discover(parent);
+    if (seen.has(child.id)) return;
     if (!findZone(tree, ({ modules }) => modules.some(({ value }) => value === childValue(child.id)))) {
       const zone = findZone(tree, ({ modules }) => modules.some((module) => isParentOf(module, child)));
-      if (!zone) continue;
+      if (!zone) return;
       tree = addModule<TaskModule>(tree, zone.id, { id: child.id, value: childValue(child.id) }, false);
     }
     seen.add(child.id);
   }
+  children.forEach(discover);
   return tree === layout.tree && seen.size === layout.seenSubagents.length && layout.seenSubagents.every((id) => seen.has(id))
     ? layout : { tree, seenSubagents: [...seen] };
 }
@@ -63,6 +72,43 @@ export function SubagentMenu({ children, signalsFor, moduleIdFor, onSelect }: {
       })}
     </PopoverContent>
   </Popover>;
+}
+
+function ParentReplyPicker({ root, taskId, childId }: { root: string; taskId: string; childId: string }) {
+  const [choices, setChoices] = useState<SubagentReply[]>();
+  const [choice, setChoice] = useState<SubagentReply>();
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  async function request(selected?: SubagentReply) {
+    if (busy) return;
+    setBusy(true);
+    setStatus('');
+    try {
+      const replies = await window.workspace.subagentReplies(root, taskId, childId,
+        selected && { sessionId: selected.sessionId, entryId: selected.entryId });
+      setChoices(selected ? undefined : replies);
+      setChoice(undefined);
+      if (selected) setStatus('Sent to parent.');
+      else if (!replies.length) setStatus('No completed replies yet.');
+    } catch (error) { setStatus(displayError(error)); }
+    finally { setBusy(false); }
+  }
+  return <>
+    {!choices?.length ? <button type="button" className="zone-module-option" disabled={busy} onClick={() => void request()}>Send to parent…</button>
+      : <div className="flex w-64 max-w-full flex-col gap-2 p-2">
+        <label>Choose a reply (newest first)
+          <select className="mt-1 w-full bg-background" value={choice?.entryId ?? ''} disabled={busy}
+            onChange={event => setChoice(choices.find(item => item.entryId === event.target.value))}>
+            <option value="">Select a reply…</option>
+            {choices.map((item, index) => <option key={item.entryId} value={item.entryId}>{index + 1}. {item.label}</option>)}
+          </select>
+        </label>
+        {choice && <p className="break-words text-muted-foreground">{choice.label}{choice.label.length === 160 && '…'}
+          {choice.truncated && <strong className="block">Only the first 24k characters will be sent.</strong>}</p>}
+        <button type="button" className="action" disabled={!choice || busy} onClick={() => void request(choice)}>Send selected reply once</button>
+      </div>}
+    {status && <p role="status" className="max-w-64 px-2 py-1 text-muted-foreground">{status}</p>}
+  </>;
 }
 
 function ParentAgentOff() {
@@ -120,6 +166,7 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
         Forward manual exchanges
         <span aria-hidden="true" className="text-muted-foreground">{forwarding === undefined ? '—' : forwarding ? 'On' : 'Off'}</span>
       </button>
+      <ParentReplyPicker root={root} taskId={taskId} childId={childId} />
       {error && <p role="status" className="max-w-52 px-2 py-1 text-muted-foreground">{error}</p>}
     </PopoverContent>
   </Popover>;

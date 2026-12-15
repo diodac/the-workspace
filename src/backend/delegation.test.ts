@@ -234,7 +234,7 @@ test('a subagent forwards only submitted terminal text and its completed answers
     try {
       install({
         on: (name, handler) => { listener.set(name, handler); },
-        events: { on: (name, handler) => { if (name === 'workspace:manual-forwarding:v1') updateForwarding = request => handler(request); } },
+        events: { on: (name, handler) => { if (name === 'workspace:manual-forwarding:v1') updateForwarding = handler as typeof updateForwarding; } },
         sendMessage: () => assert.fail(), registerTool: () => assert.fail(),
       });
     } finally {

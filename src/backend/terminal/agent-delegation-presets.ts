@@ -29,18 +29,35 @@ export function parseAgentDelegationPresets(value: unknown): AgentDelegationPres
   });
 }
 
-export async function readAgentDelegationPresets(settingsFile: string): Promise<AgentDelegationPreset[]> {
+export const maxDelegationDepth = 8;
+export function parseDelegationDepth(value: unknown): number {
+  if (value === undefined) return 2;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > maxDelegationDepth) {
+    throw new Error(`app.agentDelegationMaxDepth must be an integer from 1 to ${maxDelegationDepth}.`);
+  }
+  return value;
+}
+
+async function readApp(settingsFile: string): Promise<Record<string, unknown>> {
   const source = await readFile(settingsFile, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw new Error('Could not read the workspace settings for agent delegation.', { cause: error });
   });
-  if (source === undefined) return [];
+  if (source === undefined) return {};
   let settings: unknown;
   try { settings = JSON.parse(source); }
   catch { throw new Error('Workspace settings must be valid JSON.'); }
   if (!isRecord(settings) || settings.version !== 1) throw new Error('Unsupported workspace settings version.');
-  if (settings.app === undefined) return [];
+  if (settings.app === undefined) return {};
   if (!isRecord(settings.app)) throw new Error('The app settings must be an object.');
-  return parseAgentDelegationPresets(settings.app.agentDelegationPresets);
+  return settings.app;
+}
+
+export async function readAgentDelegationPresets(settingsFile: string): Promise<AgentDelegationPreset[]> {
+  return parseAgentDelegationPresets((await readApp(settingsFile)).agentDelegationPresets);
+}
+
+export async function readDelegationDepth(settingsFile: string): Promise<number> {
+  return parseDelegationDepth((await readApp(settingsFile)).agentDelegationMaxDepth);
 }
 
 export function delegationPresetGuidance(presets: readonly AgentDelegationPreset[]): string | undefined {

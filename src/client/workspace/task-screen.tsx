@@ -277,23 +277,21 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
   }
 
   function renderAgentActions(module: ZoneModule<TaskModule>, zoneId: string) {
-    if (isSubagentModule(module.value)) {
-      const child = subagents?.find(({ id }) => childValue(id) === module.value);
-      const key = child?.parentKey;
-      if (!child || !key) return null;
-      const matches = (entry: ZoneModule<TaskModule>) => isParentOf(entry, child);
-      const parentModuleId = findZone(tree, ({ modules }) => modules.some(matches))?.modules.find(matches)?.id;
-      return <ParentAgentMenu root={root} taskId={task.id} childId={child.id} parentModuleId={parentModuleId}
-        onNavigate={() => goToAgent(zoneId, parentValue(key), matches)} />;
-    }
-    const children = subagents?.filter((child) => isParentOf(module, child));
-    return children?.length ? <SubagentMenu children={children} signalsFor={subagentSignals} moduleIdFor={({ id }) => {
+    const child = isSubagentModule(module.value) ? children.get(module.value) : undefined;
+    const parent = child?.parentSubagentId ? childValue(child.parentSubagentId) : child?.parentKey ? parentValue(child.parentKey) : undefined;
+    const matches = (entry: ZoneModule<TaskModule>) => !!child && isParentOf(entry, child);
+    const parentModuleId = parent && findZone(tree, ({ modules }) => modules.some(matches))?.modules.find(matches)?.id;
+    const direct = subagents?.filter((entry) => isParentOf(module, entry));
+    if (!parent && !direct?.length) return null;
+    return <>{child && parent && <ParentAgentMenu root={root} taskId={task.id} childId={child.id} parentModuleId={parentModuleId}
+      onNavigate={() => goToAgent(zoneId, parent, matches)} />}
+    {!!direct?.length && <SubagentMenu children={direct} signalsFor={subagentSignals} moduleIdFor={({ id }) => {
       const value = childValue(id);
       return findZone(tree, ({ modules }) => modules.some((entry) => entry.value === value))?.modules.find((entry) => entry.value === value)?.id;
     }} onSelect={({ id }) => {
       const value = childValue(id);
       goToAgent(zoneId, value, (entry) => entry.value === value);
-    }} /> : null;
+    }} />}</>;
   }
 
   const sleeping = canRun && active ? agents?.flatMap(agent => {

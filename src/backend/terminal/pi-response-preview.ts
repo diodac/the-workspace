@@ -7,7 +7,7 @@ import { requestWorkspaceHost } from './pi-host-request';
 import { inboxPromptTitle, writeInboxConversation, type InboxConversation } from './pi-inbox-state';
 import { createDraftImages, DraftFileError, prepareDraftFile, type DraftFileKind } from './pi-draft-files';
 
-type Message = { role: string; content?: string | { type: string; text?: string }[] };
+type Message = { role: string; stopReason?: string; content?: string | { type: string; text?: string }[] };
 type Entry = { type: string; id: string; message?: Message; customType?: string; data?: { entryId?: string } };
 type Session = { getSessionId(): string; getSessionFile(): string | undefined; getEntry(id: string): Entry | undefined; getBranch(): Entry[]; getHeader(): unknown;
   getLeafId(): string | null; getEntries(): Entry[] };
@@ -36,6 +36,7 @@ type AppHostRequest = {
 type Pi = {
   events?: {
     on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void;
+    emit(name: 'workspace:send-to-parent:v1', request: { answer: string; sent?: Promise<boolean> }): void;
     emit(name: 'workspace:manual-forwarding:v1', request: { enabled?: boolean; current?: boolean }): void;
     emit(name: 'workspace:can-sleep:v1', request: { allowed?: boolean }): void;
   };
@@ -55,6 +56,17 @@ const buttonLabel = `[ ${title} ]`;
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length <= 128 && value.length > 0 && !/[^a-zA-Z0-9_.-]/.test(value);
 const url = (sessionId: string, entryId: string) => `workspace://pi/response/${sessionId}/${entryId}`;
 const blocks = (message: Message) => Array.isArray(message.content) ? message.content.flatMap((block) => block.type === 'text' && typeof block.text === 'string' && block.text.trim() ? [block.text] : []) : [];
+
+export function parentReplyChoices(branch: Entry[]) {
+  const choices: { entryId: string; answer: string }[] = [];
+  for (let i = branch.length - 1; i >= 0 && choices.length < 50; i--) {
+    const { type, message, id } = branch[i];
+    if (type !== 'message' || message?.role !== 'assistant' || message.stopReason !== 'stop' || !validId(id)) continue;
+    const answer = (typeof message.content === 'string' ? message.content : blocks(message).join('\n\n')).trim();
+    if (answer) choices.push({ entryId: id, answer });
+  }
+  return choices;
+}
 
 export function appendToDraft(draft: string, text: string): string {
   const separator = draft.slice(draft.lastIndexOf('\n') + 1).trim() ? '\n' : '';
@@ -187,6 +199,24 @@ export default function installResponsePreview(pi: Pi): void {
         if (request?.command === 'list-mcp-apps') {
           socket.end(JSON.stringify({ sessionId: session?.getSessionId(), historySessionId,
             apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
+          return;
+        }
+        if (request?.command === 'parent-replies') {
+          if (!session || !process.env.WORKSPACE_DELEGATION_ID) { socket.end('{"error":"not-a-child"}'); return; }
+          const sessionId = session.getSessionId();
+          const choices = parentReplyChoices(session.getBranch());
+          if (request.ref === undefined) {
+            socket.end(JSON.stringify({ replies: choices.map(({ entryId, answer }) => ({ sessionId, entryId,
+              label: answer.slice(0, 160).replace(/\s+/g, ' '), truncated: answer.length + 'Selected subagent reply:\n'.length > 24 * 1024 })) }));
+            return;
+          }
+          // Resolve the selection again in the live branch; never send renderer-supplied text.
+          const choice = request.ref?.sessionId === sessionId && choices.find(item => item.entryId === request.ref.entryId);
+          if (!choice) { socket.end('{"error":"reply-unavailable"}'); return; }
+          const selection: { answer: string; sent?: Promise<boolean> } = { answer: choice.answer };
+          socket.setTimeout(17_000);
+          pi.events?.emit('workspace:send-to-parent:v1', selection);
+          void Promise.resolve(selection.sent).then(sent => socket.end(JSON.stringify({ sent: sent === true })), () => socket.end('{"sent":false}'));
           return;
         }
         if (request?.command === 'manual-forwarding') {

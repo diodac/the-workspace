@@ -628,6 +628,14 @@ app.whenReady().then(async () => {
     if (!activeRoot || root !== activeRoot || typeof taskId !== 'string') throw new Error('Invalid task or workspace selection.');
     return server.listSubagents(activeRoot, taskId);
   });
+  ipcMain.handle(channels.subagentReplies, (event, root: unknown, taskId: unknown, subagentId: unknown, ref: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTaskId(taskId) || !isTerminalKey(subagentId)) throw new Error('Invalid subagent.');
+    if (ref === undefined) return server.subagentReplies(activeRoot, taskId, subagentId);
+    const { sessionId, entryId } = (ref ?? {}) as { sessionId?: unknown; entryId?: unknown };
+    if (!isPiLinkId(sessionId) || !isPiLinkId(entryId)) throw new Error('Invalid subagent response.');
+    return server.subagentReplies(activeRoot, taskId, subagentId, { sessionId, entryId });
+  });
   ipcMain.handle(channels.subagentForwarding, (event, root: unknown, taskId: unknown, subagentId: unknown, enabled: unknown) => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTerminalKey(subagentId) || (enabled !== undefined && typeof enabled !== 'boolean')) {

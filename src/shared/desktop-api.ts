@@ -2,7 +2,7 @@ import type { JiraCredentials, JiraSettings } from './jira-config';
 import type { JiraLink } from './jira-links';
 import type { JiraSyncStatus, PerformanceSample, RepositoryStatus } from './runtime-status';
 import type { WorkspaceSettings } from './workspace-settings';
-import { isTerminalLink, type TerminalLink } from './workspace-links';
+import { isTerminalLink, type TerminalLink, type PiResponseRef } from './workspace-links';
 import type { WorkshopChange } from './canvas-workshop.mts';
 import type { CanvasBatch } from './canvas-batch.mts';
 import type { CanvasCreateNode, CanvasResize, CanvasDelete, CanvasSelectionStyle, CanvasStyleEdit, CanvasItemEdit, CanvasFileName, CanvasesChanged, CanvasPositions, CanvasSnapshot } from './canvas.mts';
@@ -52,7 +52,8 @@ export type AgentState = 'unknown' | 'idle' | 'working' | 'done' | 'blocked' | '
 export type AgentActivity = { state: AgentState; question: boolean; completionId?: string; questionId?: string };
 export type AgentSession = { kind: 'pi-session'; key: string; terminalKey?: string } | { kind: 'subagent'; id: string };
 export type SessionActivity = { context: TerminalContext; address: string; session: AgentSession; activity: AgentActivity; sleepingTitle?: string };
-export type Subagent = { id: string; name: string; address: string; parent: string; parentKey?: string; parentTerminalKey?: string; activity: AgentActivity; supportsBrowser?: boolean; supportsPreview?: boolean };
+export type SubagentReply = PiResponseRef & { label: string; truncated: boolean };
+export type Subagent = { id: string; name: string; address: string; parent: string; parentSubagentId?: string; parentKey?: string; parentTerminalKey?: string; activity: AgentActivity; supportsBrowser?: boolean; supportsPreview?: boolean };
 export type SubagentMcpApps = { subagentId: string; apps: McpApp[] | null };
 
 export function isPiSessionKey(value: unknown): value is string {
@@ -191,6 +192,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   getAgentActivity(root: string): Promise<SessionActivity[]>;
   onAgentActivityChanged(listener: () => void): () => void;
   listSubagents(root: string, taskId: string): Promise<Subagent[]>;
+  subagentReplies(root: string, taskId: string, id: string, send?: PiResponseRef): Promise<SubagentReply[]>;
   subagentForwarding(root: string, taskId: string, id: string, enabled?: boolean): Promise<boolean>;
   onSubagentsChanged(listener: () => void): () => void;
 }
@@ -287,5 +289,6 @@ export const channels = {
   agentActivityChanged: 'agent:activity-changed',
   subagents: 'agent:subagents',
   subagentForwarding: 'agent:subagent-forwarding',
+  subagentReplies: 'agent:subagent-replies',
   subagentsChanged: 'agent:subagents-changed',
 } as const;

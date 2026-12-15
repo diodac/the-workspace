@@ -82,7 +82,7 @@ Creating a task does not start Pi on its own. The tool requires an explicit requ
 
 ## Delegate a task to Pi
 
-In a task's Pi terminal, ask Pi to delegate a specific task, for example: “Delegate a read-only review of this diff to a separate Pi, then check its findings.” `workspace_delegate` uses `spawn` to start a subagent, `continue` to send another assignment to it, and `peer` to ask an independent Pi. The app loads the tool in its lead Pi terminals, not in subagents or your global Pi setup. Spawning a subagent requires a task terminal.
+In a task's Pi terminal, ask Pi to delegate a specific task, for example: “Delegate a read-only review of this diff to a separate Pi, then check its findings.” `workspace_delegate` uses `spawn` to start a subagent, `continue` to send another assignment to it, and `peer` to ask an independent Pi. The app loads the tool in lead Pi terminals and explicitly authorized coordinators, not in ordinary workers or your global Pi setup. Spawning a subagent requires a task terminal.
 
 To delegate in a different directory, ask Pi to use `spawn` with `cwd`, for example: “Delegate this review in `tasks/my-subtask`.” The path is absolute or relative to the lead Pi’s working directory and can point to any existing local directory. If you omit `cwd`, the worker starts in the lead Pi’s directory. Its tab and reports stay with the lead task, and `continue` reuses the worker without changing its directory. After an app update, run `/reload` in an existing lead Pi to load the updated tool once its pending assignments have reported.
 
@@ -102,6 +102,16 @@ Use `peer` with a copied reference to an independent Workspace Pi on the same lo
 
 Both modes return reports without Electron. An idle sender starts a turn on receipt; a busy sender queues the report by default, unless steering was requested. Reloading, switching conversations, or exiting either Pi closes its pending channels; requests are not resumed.
 
+### Separate threads and nested agents
+
+Ask the lead to “split the database discussion into a separate thread I’ll take over.” It uses `spawn` with `detached: true`, a short topic-specific handoff in `task`, and no `delivery`. This starts a new conversation, not a copy of the full transcript. It remains in the tab hierarchy, but there is no initial assignment to wait for, steer, or cancel. The initial answer is not sent to the parent and **Forward manual exchanges** starts off. Turn it on for future manual exchanges. A later explicit `continue` is a new, reportable assignment.
+
+For a single answer, use **Parent agent → Send to parent…**, select one of the last 50 completed replies on the current branch and confirm. Only the answer text is sent to the immediate parent, not the user question or tool output. Long replies are marked and truncated at the report limit. This starts or queues a parent turn without changing forwarding. Like automatic forwarding it needs the original parent connection; reloading Pi or switching conversations breaks that connection.
+
+By default a root (depth 0) may grant a child (depth 1) permission to start its own workers (depth 2). Set `app.agentDelegationMaxDepth` in `.the-workspace/settings.json` to an integer from 1 to 8. `1` restores flat delegation. **Each spawn defaults to a leaf**: the parent must explicitly pass `allowDelegation: true` for a coordinator, independently of `detached`. The grant applies to that child's lifetime. An authorized coordinator can grant the next level only within its inherited ceiling. Lowering the setting blocks new launches beyond it, without terminating existing agents; raising it does not expand existing grants. The limit controls Workspace delegation, not shell access.
+
+Each coordinator has both **Parent agent** and **Subagents** menus. Child reports go to the direct parent, not the root. When a coordinator finishes a turn while waiting for its own assignments, its upstream report waits for the subsequent turn after their reports arrive. Corrections and cancellation target direct assignments only; they do not cascade. Only leads can send or receive `peer` requests.
+
 ### Choose models for delegated work
 
 Add `app.agentDelegationPresets` to the workspace’s `.the-workspace/settings.json`. Merge this example into the existing file and replace `provider/model` with a model ID available in your Pi setup:
@@ -110,6 +120,7 @@ Add `app.agentDelegationPresets` to the workspace’s `.the-workspace/settings.j
 {
   "version": 1,
   "app": {
+    "agentDelegationMaxDepth": 2,
     "agentDelegationPresets": [
       {
         "taskType": "code-review",

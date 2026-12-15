@@ -5,6 +5,22 @@ import { isLegacyManualBrowserId } from '../../shared/browser';
 import { addModule, createZone, findZone, setModuleState, splitZone } from '../layout/zone-tree';
 import { canvasDocument, restoreTaskLayout, saveTaskLayout, type TaskModule } from './task-layout';
 
+import { childValue, discoverSubagentTabs, isParentOf } from './subagent-tabs';
+
+test('nested subagents discovered out of order link to their immediate parent without taking focus', () => {
+  const root = { id: randomUUID(), value: 'pi' } as const;
+  const activity = { state: 'unknown', question: false } as const;
+  const child = { id: randomUUID(), name: 'Coordinator', address: 't2', parent: 't1', parentTerminalKey: root.id, activity };
+  const leaf = { id: randomUUID(), name: 'Review', address: 't3', parent: 't2', parentSubagentId: child.id, activity };
+  const layout = discoverSubagentTabs({ tree: createZone<TaskModule>('zone', root), seenSubagents: [] }, [leaf, child]);
+  assert.equal(layout.tree.kind, 'zone');
+  assert.equal(layout.tree.activeId, root.id);
+  assert.deepEqual(layout.tree.modules.map(module => module.value), ['pi', childValue(child.id), childValue(leaf.id)]);
+  assert.equal(isParentOf(root, leaf), false);
+  assert.equal(isParentOf({ id: randomUUID(), value: childValue(child.id) }, leaf), true);
+  assert.equal(discoverSubagentTabs(layout, [child, leaf]), layout);
+});
+
 function useMemoryStorage(t: TestContext) {
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   const disk = new Map<string, string>();

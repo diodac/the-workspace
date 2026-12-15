@@ -387,13 +387,14 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     if (!terminals.length) return [];
     const parents = new Map((await Promise.all(keys.map(key => listAppSessions(peer, { [piTaskLabel]: key }))))
       .flat().filter(session => matchesPiTask(session, cwd, keys)).map(session => [session.address, session]));
+    const childIds = new Map(terminals.map(terminal => [terminal.address, subagentFromTerminal(terminal, cwd)?.id]));
     return terminals.flatMap((terminal) => {
       const child = subagentFromTerminal(terminal, cwd);
       if (!child) return [];
       const parentLabels = parents.get(child.parent)?.labels;
       const parentKey = parentLabels?.[sessionLabel];
       const parentTerminalKey = parentLabels?.[moduleLabel];
-      return [{ ...child, terminal,
+      return [{ ...child, terminal, parentSubagentId: childIds.get(child.parent),
         supportsBrowser: terminal.labels[piBrowserLabel] === '1', supportsPreview: Boolean(piChannelFromLabels(terminal.labels)),
         parentKey: isPiSessionKey(parentKey) ? parentKey : undefined,
         parentTerminalKey: isTerminalKey(parentTerminalKey) && typeof parentKey === 'string' && identities(root, taskId, cwd, 'pi', parentTerminalKey).includes(parentKey) ? parentTerminalKey : undefined }];

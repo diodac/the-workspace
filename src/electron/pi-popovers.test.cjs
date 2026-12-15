@@ -26,7 +26,7 @@ async function clickAppMenu(desktop, id) {
   }, id);
 }
 
-async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = false, disconnectSubagent = false } = {}) {
+async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = false, disconnectSubagent = false, nested = false } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'ws-pi-popovers-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -52,7 +52,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   // Drive the real renderer and xterm with fixture replies instead of starting any Pi or Herdr sessions.
-  const terminalCalls = await desktop.evaluateHandle(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent }) => {
+  const terminalCalls = await desktop.evaluateHandle(({ BrowserWindow, dialog, ipcMain }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent, nested }) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
     const webContents = BrowserWindow.getAllWindows()[0].webContents;
     const parentKey = 'a'.repeat(64);
@@ -73,15 +73,24 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, reply);
     };
-    mock('agent:subagents', () => [child]);
+    const leaf = { id: 'bb663df1-94de-4ac7-a2d5-3d98c2949a95', name: 'Leaf', address: 't3', parent: child.address,
+      parentSubagentId: childId, activity: child.activity };
+    mock('agent:subagents', () => nested ? [leaf, child] : [child]);
     let activity;
     mock('agent:activity', () => activity ? [{ ...source, activity }] : []);
     globalThis.updateFixtureActivity = update => {
       activity = update;
       webContents.send('agent:activity-changed');
     };
-    let forwarding = true;
+    let forwarding = !nested;
+    globalThis.sentReplies = [];
+    mock('agent:subagent-replies', (_event, workspace, taskId, id, ref) => {
+      if (workspace !== root || taskId !== 'rollout' || id !== childId) throw new Error('Unexpected reply target.');
+      if (ref) { sentReplies.push(ref); return []; }
+      return ['latest', 'earlier'].map(entryId => ({ entryId, sessionId: 'session', label: entryId, truncated: false }));
+    });
     mock('agent:subagent-forwarding', (_event, workspace, taskId, id, enabled) => {
+      if (nested && id === leaf.id) return true;
       if (workspace !== root || taskId !== 'rollout' || id !== childId) throw new Error('Unexpected forwarding target.');
       if (typeof enabled === 'boolean') forwarding = enabled;
       return forwarding;
@@ -121,7 +130,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
     mock('terminal:end', (_event, id) => { terminalCalls.ended.push(id); });
     mock('terminal:detach', (_event, id) => { terminalCalls.detached.push(id); });
     return terminalCalls;
-  }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent });
+  }, { root, terminalKey, childId, delayTerminalAttach, disconnectSubagent, nested });
   await clickAppMenu(desktop, 'open-workspace');
   const task = page.getByRole('button', { name: /^Rollout review/ });
   await task.waitFor();
@@ -149,6 +158,33 @@ async function capture(panel, name, width, height) {
     `${name} must fit in ${width}x${height}: ${JSON.stringify(box)}`);
   if (screenshots) await panel.page().screenshot({ path: path.join(screenshots, `${name}.png`), animations: 'disabled', scale: 'css' });
 }
+
+test('a coordinator navigates both ways and sends one chosen reply without enabling forwarding', { timeout: 20_000 }, async t => {
+  const { desktop, page } = await openFixture(t, { nested: true });
+  const tab = name => page.getByRole('tab', { name, exact: true });
+  const actions = name => page.getByRole('button', { name, exact: true });
+  await tab('Fixture reviewer').click();
+  await actions('Parent agent').first().press('Enter');
+  const off = page.getByRole('button', { name: 'Forward manual exchanges', pressed: false });
+  await off.waitFor();
+  await actions('Send to parent…').click();
+  await page.getByRole('combobox', { name: /Choose a reply/ }).selectOption('earlier');
+  await actions('Send selected reply once').click();
+  await page.getByText('Sent to parent.', { exact: true }).waitFor();
+  await off.waitFor();
+  assert.deepEqual(await desktop.evaluate(() => sentReplies), [{ sessionId: 'session', entryId: 'earlier' }]);
+  await page.keyboard.press('Escape');
+  await assertFocus(actions('Parent agent').first());
+  await actions('Subagents').last().press('Enter');
+  await assertFocus(actions('Leaf'));
+  await page.keyboard.press('Enter');
+  await page.getByRole('tab', { name: 'Leaf', selected: true }).waitFor();
+  await page.getByRole('dialog', { name: 'Subagents' }).waitFor({ state: 'hidden' });
+  await actions('Parent agent').last().press('Enter');
+  await assertFocus(actions('Go to parent agent'));
+  await page.keyboard.press('Enter');
+  await page.getByRole('tab', { name: 'Fixture reviewer', selected: true }).waitFor();
+});
 
 test('a late Pi attachment does not take focus from an already open popover', { timeout: 15_000 }, async t => {
   const { desktop, page } = await openFixture(t, { delayTerminalAttach: true });

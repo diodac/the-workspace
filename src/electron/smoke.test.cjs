@@ -580,7 +580,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       'openBrowserExternally', 'openInboxItem', 'openMcpAppLink', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
       'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories',
       'removeJiraSettings', 'resizeTerminal', 'resolvePiFileLink', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow',
-      'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag',
+      'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentForwarding', 'subagentReplies', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag',
       'updateTerminalColors', 'writeTerminal',
     ] });
     await assert.rejects(page.evaluate(() => window.workspace.readTask('/other', 'first')), /Invalid task or workspace selection/);

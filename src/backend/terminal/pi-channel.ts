@@ -13,10 +13,11 @@ type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
   | { command: 'snapshot-history'; sessionId: string; destination: string }
   | { command: 'append-history-draft'; sessionId: string; text: string }
   | { command: 'append-file-draft'; sessionId: string; path: string; version: string }
+  | { command: 'parent-replies'; ref?: PiResponseRef }
   | { command: 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
   | { command: 'prepare-sleep' | 'prepare-restart' } | ({ command: 'sleep' | 'restart' } & PiSleepPoint);
 
-type PiReply = { markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown;
+type PiReply = { replies?: unknown; sent?: unknown; markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown;
   saved?: unknown; forwarding?: unknown; sessionId?: unknown; point?: unknown; sleeping?: unknown; restarting?: unknown; reason?: unknown; fileKind?: unknown };
 
 const restartReasons = {
@@ -103,6 +104,20 @@ export async function requestPiRestart(path: string, point: PiSleepPoint): Promi
   if (reply?.restarting === true) return { accepted: true };
   const reason = restartRefusal(reply?.reason);
   return reason ? { accepted: false, reason } : undefined;
+}
+
+export async function subagentReplies(path: string, ref?: PiResponseRef, checkScope?: () => void) {
+  const reply = await request(path, { command: 'parent-replies', ref }, 96 * 1024, ref ? 18_000 : 2000, checkScope);
+  if (ref) {
+    if (reply?.sent !== true) throw new Error('Delivery not confirmed. Check the parent conversation before retrying.');
+    return [];
+  }
+  if (!Array.isArray(reply?.replies) || reply.replies.length > 50) throw new Error('Reply selection is unavailable. Start a new subagent.');
+  return reply.replies.map(item => {
+    if (!isPiLinkId(item?.sessionId) || !isPiLinkId(item.entryId) || typeof item.label !== 'string' || item.label.length > 160
+      || typeof item.truncated !== 'boolean') throw new Error('Invalid subagent reply.');
+    return { sessionId: item.sessionId, entryId: item.entryId, label: item.label as string, truncated: item.truncated as boolean };
+  });
 }
 
 export async function subagentForwarding(path: string, enabled?: boolean): Promise<boolean> {

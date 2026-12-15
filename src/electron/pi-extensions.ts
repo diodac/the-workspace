@@ -20,7 +20,7 @@ import { piProfileFile, type PiExtensionSpec, type PiLaunchProfile } from '../ba
 const registry: (PiExtensionSpec & { asset: string })[] = [
   { file: 'workspace-question-status.ts', asset: questionAsset },
   { file: 'workspace-response-preview.ts', asset: previewAsset, feature: 'preview' },
-  // Both sides need the report protocol. The extension only exposes its tool to leads.
+  // All agents exchange reports; only leads and granted coordinators expose the tool.
   { file: 'workspace-delegation.ts', asset: delegationAsset, feature: 'delegation' },
   { file: 'workspace-browser.ts', asset: browserAsset, feature: 'browser' },
   { file: 'workspace-notify.ts', asset: notifyAsset, feature: 'notify' },
