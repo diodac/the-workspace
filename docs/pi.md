@@ -90,7 +90,11 @@ Herdr runs the child in a separate, interactive terminal in the same task direct
 
 New subagents support the same Workspace features as a lead terminal: MCP Apps, Browser, response previews, history, drafts, questions, alerts, and the app restart tool. Browser still requires an attached terminal and the usual sharing or origin approval. After an update, reload the lead before spawning a new subagent. Let active assignments finish before reloading the lead.
 
-Use `continue` with the original subagent ID to give the same Pi another assignment without losing its conversation. Wait for the child's report before sending it more work. Different children can work in parallel.
+Use `continue` with the original subagent ID to give the same Pi another assignment without losing its conversation. Wait for the child's report before sending it more work. Different children can work in parallel. The lead's tool guidelines recommend self-contained assignments, separate writers, independent review and verification; they do not grant permission to delegate.
+
+To correct a running child, ask the lead to steer it. `workspace_delegate` takes `mode: "steer"`, the exact `assignmentId` and a correction in `task`. The child adds it at the next completed turn boundary, not in the middle of a tool call. Only one correction can be queued at a time. This is separate from `delivery: "steer"`, which controls when the **lead** sees the report.
+
+To stop that work, use `mode: "cancel"` with just `assignmentId`. This requests a Pi interruption, not a terminal kill or a rollback. Wait for the final report before reusing the child. Both controls are limited to the lead's active assignment, not peers or manual work. The initial assignment ID equals the child ID; every `continue` returns a new assignment ID. Reload the lead after outstanding work finishes and spawn fresh children to use these controls.
 
 When you type a plain-text message in a subagent's terminal, the lead receives your message and the subagent's reply after the worker finishes. That exchange starts a turn in the lead Pi or queues behind its current turn. Attachments and tool output are not forwarded. Forwarding is on by default. To pause it for this subagent, turn off **Forward manual exchanges** in the **Parent agent** menu. The crossed-out arrow indicates that forwarding is off. Turning it back on does not send missed messages. The setting does not affect assignment reports, other subagents, or `peer` requests.
 

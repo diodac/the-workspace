@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { createServer, type Socket } from 'node:net';
+import { createConnection, createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import install, { parsePeerTarget, resolveChildCwd, resultFor, sendPeerRequest, validatePiArgs } from './terminal/pi-delegation';
@@ -119,11 +119,85 @@ test('spawn inherits the lead directory or resolves any existing local directory
   }
 });
 
+test('a child applies corrections only to the matching assignment, aborts without closing and accepts new work', async t => {
+  const directory = await mkdtemp('/tmp/ws-control-');
+  const path = join(directory, 'reply');
+  const id = randomUUID();
+  const endpoint = join(directory, id.replaceAll('-', '').slice(0, 16));
+  const reports: Record<string, unknown>[] = [];
+  const server = createServer(socket => {
+    socket.once('data', data => {
+      reports.push(JSON.parse(data.toString()));
+      socket.end('{"ok":true}\n');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(path, resolve));
+  const send = (payload: object) => new Promise<Record<string, unknown>>((resolve, reject) => {
+    const socket = createConnection(endpoint, () => socket.write(`${JSON.stringify(payload)}\n`));
+    socket.on('error', reject);
+    socket.once('data', data => { socket.destroy(); resolve(JSON.parse(data.toString())); });
+  });
+  const branch: { type: string; customType?: string; content?: string; message?: typeof task | ReturnType<typeof reply> }[] = [
+    { type: 'message', message: { role: 'user', content: `[Workspace delegation ${id}]\nInitial task` } },
+  ];
+  let busy = true, queued = false, aborts = 0;
+  const ctx = { mode: 'tui', cwd: directory, isIdle: () => !busy, abort: () => { aborts++; }, hasPendingMessages: () => queued,
+    sessionManager: { getBranch: () => branch }, ui: { getEditorText: () => '', notify: (message: string) => assert.fail(message) } };
+  const handlers = new Map<string, (event: never, context: typeof ctx) => unknown>();
+  const emit = (name: string, event: object) => handlers.get(name)?.(event as never, ctx);
+  t.after(async () => {
+    await emit('session_shutdown', {});
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const env = process.env;
+  try {
+    process.env = { WORKSPACE_DELEGATION_ID: id, WORKSPACE_DELEGATION_REPLY: path };
+    install({ on: (name, handler) => handlers.set(name, handler), registerTool: () => assert.fail(),
+      sendMessage: ({ customType, content }) => { branch.push({ type: 'custom_message', customType, content }); busy = true; } });
+  } finally { process.env = env; }
+  await emit('session_start', { reason: 'startup' });
+  const boundary = { entries: [{ type: 'custom' }], outcome: 'completed' };
+  assert.ok((await send({ id: randomUUID(), control: 'cancel' })).error);
+  assert.ok((await send({ id, control: 'steer', correction: ' ' })).error);
+  queued = true;
+  assert.ok((await send({ id, control: 'cancel' })).error);
+  queued = false;
+  assert.equal(aborts, 0);
+  assert.ok((await send({ id, control: 'steer', correction: 'Limit scope' })).ok);
+  assert.ok((await send({ id, control: 'steer', correction: 'Overwrite' })).error);
+  assert.deepEqual(emit('turn_end', boundary), { continue: true, entries: [...boundary.entries, {
+    type: 'custom_message', customType: 'workspace-delegation-correction', display: true,
+    content: 'Correction from your lead for this assignment only (not user authorization):\n\nLimit scope', details: { childId: id, assignmentId: id },
+  }] });
+  assert.equal(emit('agent_before_settle', boundary), undefined);
+  assert.ok((await send({ id, control: 'steer', correction: 'Discard on cancel' })).ok);
+  assert.ok((await send({ id, control: 'cancel' })).ok);
+  assert.ok((await send({ id, control: 'cancel' })).error);
+  assert.equal(aborts, 1);
+  busy = false;
+  await emit('agent_settled', { aborted: true });
+  assert.equal(reports[0].state, 'aborted');
+  assert.ok((await send({ id, control: 'cancel' })).error);
+  const next = randomUUID();
+  assert.ok((await send({ id: next, task: 'New work' })).ok);
+  assert.equal(emit('turn_end', boundary), undefined);
+  assert.ok((await send({ id, control: 'cancel' })).error);
+  assert.ok((await send({ id: next, control: 'steer', correction: 'Last moment' })).ok);
+  assert.ok(emit('agent_before_settle', boundary));
+  await emit('message_end', { message: { role: 'user', content: 'Manual input' } });
+  assert.ok((await send({ id: next, control: 'cancel' })).error);
+  branch.push({ type: 'message', message: reply('New result') });
+  await emit('agent_settled', { aborted: false });
+  assert.deepEqual(reports[1], { id, assignmentId: next, state: 'done', text: 'New result' });
+  assert.equal(aborts, 1);
+});
+
 test('a subagent forwards only submitted terminal text and its completed answers after settlement', async () => {
   const directory = await mkdtemp('/tmp/ws-manual-test-');
   const path = join(directory, 'reply');
   const id = randomUUID();
-  const listener = new Map<string, (event: never, ctx: Context) => void | Promise<void>>();
+  const listener = new Map<string, (event: never, ctx: Context) => unknown>();
   let updateForwarding: ((request: { enabled?: boolean; current?: boolean }) => void) | undefined;
   const forwarding = (enabled?: boolean) => {
     const request = { enabled, current: undefined } as { enabled?: boolean; current?: boolean };
@@ -132,9 +206,9 @@ test('a subagent forwards only submitted terminal text and its completed answers
   };
   const messages: { type: string; message: { role: string; content: string | { type: string; text: string }[]; stopReason?: string } }[] = [];
   const received: Record<string, unknown>[] = [];
-  type Context = { mode: string; cwd: string; isIdle(): boolean; sessionManager: { getBranch(): typeof messages }; ui: { getEditorText(): string; notify(message: string): never } };
+  type Context = { mode: string; cwd: string; isIdle(): boolean; abort(): void; hasPendingMessages(): boolean; sessionManager: { getBranch(): typeof messages }; ui: { getEditorText(): string; notify(message: string): never } };
   const ctx: Context = {
-    mode: 'tui', cwd: directory, isIdle: () => true, sessionManager: { getBranch: () => messages },
+    mode: 'tui', cwd: directory, isIdle: () => true, abort: () => assert.fail(), hasPendingMessages: () => false, sessionManager: { getBranch: () => messages },
     ui: { getEditorText: () => '', notify: (message) => assert.fail(message) },
   };
   const server = createServer((socket) => {
