@@ -54,7 +54,11 @@ async function fixture(t: TestContext) {
   function newRuntime() {
     const handlers = new Map<string, unknown>();
     let tool!: Parameters<Parameters<typeof install>[0]['registerTool']>[0];
-    install({ on(event, handler) { handlers.set(event, handler); }, registerTool: registered => { tool = registered; } });
+    install({ on(event, handler) { handlers.set(event, handler); }, registerTool: registered => { tool = registered; },
+      getAllTools: () => [], getActiveTools: () => [], setActiveTools: () => assert.fail('No search tool available'),
+    });
+    (handlers.get('session_start') as () => void)();
+    assert.equal(tool.exposure, undefined);
     return {
       context: (messages = [userMessage] as Message[], signal?: AbortSignal) => (handlers.get('context') as ContextHook)({ messages }, { signal }),
       lifecycle: (event: string) => (handlers.get(event) as () => unknown)(), tool,

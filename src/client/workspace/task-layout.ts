@@ -7,11 +7,12 @@ import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-stora
 import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { isMcpAppsModule, type McpAppsModule } from './mcp-apps';
 import { decodePiHistoryState, isPiHistoryModule, type PiHistoryModule } from './pi-history';
+import type { HtmlBrowserModule } from './html-browser';
 
 export type SubagentModule = `subagent:${string}`;
 export type ParentModule = `parent:${string}`;
 export type TaskPreviewModule = 'pi-response' | 'image-preview' | 'canvas-preview';
-export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule | TerminalLink;
+export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule | TerminalLink | HtmlBrowserModule;
 export const isSubagentModule = (value: unknown): value is SubagentModule => typeof value === 'string' && value.startsWith('subagent:') && isTerminalKey(value.slice(9));
 export const isParentModule = (value: unknown): value is ParentModule => typeof value === 'string' && value.startsWith('parent:') && isPiSessionKey(value.slice(7));
 export const isLeadPiModule = (value: TaskModule) => value === 'pi' || isParentModule(value);
@@ -73,7 +74,7 @@ export function addStartedPi(layout: TaskLayout, keys: string[], select: boolean
 
 export function saveTaskLayout(key: string, layout: TaskLayout) {
   // Persist Browser source destinations, not live views, popups, grants or Canvas paths.
-  const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && !isTerminalLink(value) && value !== 'canvas-preview');
+  const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && !isTerminalLink(value) && value !== 'canvas-preview' && value !== 'html-browser');
   localStorage.setItem(key, JSON.stringify({ ...saved, seenSubagents: layout.seenSubagents, browserUrls: readBrowserUrls(saved.tree, layout.browserUrls),
     filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
 }

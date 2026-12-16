@@ -84,7 +84,7 @@ type Commands = {
   'pi.close-subagent-mcp-app': { request: { root: string; taskId: string; subagentId: string; id: string }; response: void };
   'pi.subagent-reply-preview': { request: { root: string; taskId: string; subagentId: string; ref: PiResponseRef }; response: string };
   'pi.subagent-replies': { request: { root: string; taskId: string; subagentId: string; ref?: SubagentReplySelection }; response: Awaited<ReturnType<typeof subagentReplies>> };
-  'pi.subagent-delegation': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: Awaited<ReturnType<typeof subagentDelegation>> };
+  'pi.subagent-delegation': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean | 'reconnect' }; response: Awaited<ReturnType<typeof subagentDelegation>> };
   'pi.subagent-forwarding': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: boolean };
   'pi.insert-draft': { request: { root: string; taskId: string; text: string; target?: PiTarget }; response: void };
   'pi.append-draft': Commands['pi.insert-draft'];
@@ -558,7 +558,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     listSubagents: terminal.listSubagents,
     subagentReplyPreview: (root: string, taskId: string, subagentId: string, ref: PiResponseRef) => bus.execute('pi.subagent-reply-preview', { root, taskId, subagentId, ref }),
     subagentReplies: (root: string, taskId: string, subagentId: string, ref?: SubagentReplySelection) => bus.execute('pi.subagent-replies', { root, taskId, subagentId, ref }),
-    subagentDelegation: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-delegation', { root, taskId, subagentId, enabled }),
+    subagentDelegation: (root: string, taskId: string, subagentId: string, enabled?: boolean | 'reconnect') => bus.execute('pi.subagent-delegation', { root, taskId, subagentId, enabled }),
     subagentForwarding: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-forwarding', { root, taskId, subagentId, enabled }),
     onSubagentsChanged: (listener: (root: string) => void) => bus.subscribe('agent.subagents-changed', listener),
     getAgentActivity: terminal.getActivity,

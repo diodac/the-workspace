@@ -1,6 +1,7 @@
-import { Check, Send } from 'lucide-react';
+import { Check, Send, TriangleAlert } from 'lucide-react';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { SubagentReply } from '../../shared/desktop-api';
+import { formatLocalDateTime } from '../../shared/local-date-time';
 import { parsePiResponseLink, type PiResponseRef } from '../../shared/workspace-links';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { Button } from '../ui/shadcn/button';
@@ -9,7 +10,6 @@ import { Textarea } from '../ui/shadcn/textarea';
 import { displayError } from './display-error';
 
 type Source = { root: string; taskId: string; childId: string };
-const date = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 export function SendPreviewButton({ href, ...source }: Source & { href: string }) {
   const [open, setOpen] = useState(false);
@@ -87,7 +87,7 @@ export function ParentReplyDialog({ root, taskId, childId, initial, opener, onCl
             className="mb-1 block w-full rounded-md border border-transparent p-2.5 text-left text-xs hover:bg-accent focus-visible:outline-ring aria-pressed:border-primary/35 aria-pressed:bg-primary/10"
             onClick={() => { if (choice !== item) { setMarkdown(undefined); setError(''); setChoice(item); } }}>
             <span className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
-              {item.timestamp ? date.format(new Date(item.timestamp)) : `Reply ${choices.length - index}`}
+              {item.timestamp ? formatLocalDateTime(Date.parse(item.timestamp)) : `Reply ${choices.length - index}`}
               {index === 0 && <span className="font-medium text-foreground">Latest</span>}
             </span>
             <span className="line-clamp-3 leading-relaxed [overflow-wrap:anywhere]">{item.label.replace(/^#+\s+/, '')}</span>
@@ -99,7 +99,13 @@ export function ParentReplyDialog({ root, taskId, childId, initial, opener, onCl
       </div>
       <div className="space-y-3 border-t border-border px-5 py-4">
         {choice?.truncated && <p role="status" className="text-xs text-muted-foreground">This reply exceeds the 24k character limit. Only the beginning will be sent.</p>}
-        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {error && <div role="alert" className="flex items-start gap-2.5 rounded-md border border-[var(--warning-indicator)] bg-[color-mix(in_srgb,var(--warning-indicator)_12%,transparent)] px-3 py-2.5 text-sm text-foreground">
+          <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-[var(--warning-indicator)]" />
+          <div className="max-h-24 min-w-0 overflow-auto wrap-anywhere">
+            {markdown && <p className="font-semibold">Delivery not confirmed</p>}
+            <p>{error.replace(/^Delivery not confirmed\.\s+/, '')}</p>
+          </div>
+        </div>}
         <label className="block text-xs font-medium">Comment for parent <span className="font-normal text-muted-foreground">(optional)</span>
           <Textarea rows={2} maxLength={2000} disabled={sending || sent} className="mt-2 h-16 min-h-0 resize-none" placeholder="What should the parent know about this reply?" value={comment} onChange={event => setComment(event.target.value)} />
         </label>

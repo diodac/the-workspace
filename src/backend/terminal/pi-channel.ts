@@ -15,7 +15,7 @@ type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
   | { command: 'append-history-draft'; sessionId: string; text: string }
   | { command: 'append-file-draft'; sessionId: string; path: string; version: string }
   | { command: 'parent-replies'; ref?: SubagentReplySelection }
-  | { command: 'delegation-access' | 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
+  | { command: 'delegation-access'; enabled?: boolean | 'reconnect' } | { command: 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
   | { command: 'prepare-sleep' | 'prepare-restart' } | ({ command: 'sleep' | 'restart' } & PiSleepPoint);
 
 type PiReply = { replies?: unknown; sent?: unknown; markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown;
@@ -122,10 +122,10 @@ export async function subagentReplies(path: string, ref?: SubagentReplySelection
   });
 }
 
-export async function subagentDelegation(path: string, enabled: boolean | undefined, checkScope: () => void): Promise<'enabled' | 'disabled' | 'limit'> {
+export async function subagentDelegation(path: string, enabled: boolean | 'reconnect' | undefined, checkScope: () => void): Promise<'enabled' | 'disabled' | 'limit'> {
   const reply = await request(path, { command: 'delegation-access', enabled }, 1024, 3000, checkScope);
   const access = reply?.access;
-  if (access !== 'enabled' && access !== 'disabled' && access !== 'limit') throw new Error('Delegation controls unavailable. Check workspace settings or start a new subagent.');
+  if (access !== 'enabled' && access !== 'disabled' && access !== 'limit') throw new Error('Wait for the child to finish. Run /reload in the original parent and child sessions, then reconnect.');
   return access;
 }
 

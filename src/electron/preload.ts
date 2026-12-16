@@ -140,6 +140,7 @@ const api: DesktopApi = {
   browserCommand: (scope, command) => ipcRenderer.invoke(channels.browserCommand, scope, command),
   confirmBrowserPlacement: (scope) => ipcRenderer.invoke(channels.confirmBrowserPlacement, scope),
   canvasCommand: (root, id, command) => ipcRenderer.invoke(channels.canvasCommand, root, id, command),
+  htmlPreviewCommand: (root, id, command) => ipcRenderer.invoke(channels.htmlPreviewCommand, root, id, command),
   browserPopupCommand: (scope, command) => ipcRenderer.invoke(channels.browserPopupCommand, scope, command),
   openBrowserExternally: (scope, page) => {
     if (!navigator.userActivation.isActive) return Promise.reject(new Error('Use the Browser toolbar to open this page.'));

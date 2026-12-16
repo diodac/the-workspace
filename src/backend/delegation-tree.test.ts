@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type installDelegation from './terminal/pi-delegation';
@@ -27,10 +28,18 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   const socket = join(dir, 'hc');
   type Launch = { env: NodeJS.ProcessEnv; argv: string[]; parent: string; labels: Record<string, string> };
   const launches: Launch[] = [];
+  const previewDir = await mkdtemp('/tmp/workspace-pi-');
+  let parentAddress = 't0';
   const server = createServer(client => {
     client.on('error', () => {});
     client.once('data', data => {
       const { method, params } = JSON.parse(data.toString());
+      if (method === 'terminal.get') {
+        const address = params.terminal;
+        const labels = address === 't0' ? { 'workspace-app-pi-task': 'task', 'workspace-pi-preview': previewDir.split('/').pop() }
+          : launches[Number(address.slice(1)) - 1]?.labels;
+        client.end(JSON.stringify({ result: { address, state: 'live', labels, parent: parentAddress } }) + '\n');
+      }
       if (method === 'terminal.run') {
         launches.push(params);
         client.end(JSON.stringify({ result: { address: `t${launches.length}` } }) + '\n');
@@ -41,6 +50,7 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   t.after(async () => {
     for (const stop of cleanup.reverse()) await stop();
     await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(previewDir, { recursive: true, force: true });
     await rm(dir, { recursive: true, force: true });
   });
   await new Promise<void>(resolve => server.listen(socket, resolve));
@@ -52,17 +62,17 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   await writeFile(join(dir, 'workspace-pi-launch.json'), '[{"file":"pi-delegation.ts","feature":"delegation"}]');
   const install: typeof installDelegation = (await import(join(dir, 'pi-delegation.ts'))).default;
   type Handler = (...args: never[]) => unknown;
-  async function agent(index: number) {
+  async function agent(index: number, reason = 'startup') {
     const launch = launches[index - 1];
     const hooks = new Map<string, Handler[]>();
     const on = (name: string, fn: Handler) => { hooks.set(name, [...(hooks.get(name) ?? []), fn]); };
     let busy = false;
     const liveTools = new Set(['read']);
     const messages: string[] = [];
-    const branch: { type: string; customType?: string; content?: string; message?: { role: string; content: string; stopReason?: string } }[] = [
+    const branch: { type: string; customType?: string; content?: string; message?: { role: string; content: string; stopReason?: string; toolName?: string; details?: object } }[] = [
       { type: 'message', message: { role: 'user', content: launch?.argv.at(-1) ?? '' } },
     ];
-    const ctx = { cwd: dir, mode: 'tui', isIdle: () => !busy, sessionManager: { getBranch: () => branch },
+    const ctx = { cwd: dir, mode: 'tui', isIdle: () => !busy, sessionManager: { getSessionId: () => `session-${index}`, getBranch: () => branch },
       hasPendingMessages: () => false, abort: () => assert.fail(), ui: { getEditorText: () => '', notify: (warning: string) => assert.fail(warning) } };
     type Execute = (input: object) => Promise<unknown>;
     let run: Execute | undefined, message: Execute | undefined;
@@ -83,7 +93,7 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
     const emit = async (name: string, data: object = {}) => {
       for (const fn of hooks.get(name) ?? []) await fn(data as never, ctx as never);
     };
-    await emit('session_start', { reason: 'startup' });
+    await emit('session_start', { reason });
     cleanup.push(() => emit('session_shutdown'));
     const answer = async (content: string) => {
       branch.push({ type: 'message', message: { role: 'assistant', content, stopReason: 'stop' } });
@@ -94,8 +104,8 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
       await emit('before_agent_start', { messageType, systemPromptOptions: { sections } });
       return sections;
     };
-    const access = async (enabled?: boolean) => {
-      const state: { enabled?: boolean; result?: Promise<string> } = { enabled };
+    const access = async (enabled?: boolean | 'reconnect') => {
+      const state: { enabled?: boolean | 'reconnect'; result?: Promise<string> } = { enabled };
       await emit('workspace:delegation-access:v1', state);
       return state.result;
     };
@@ -206,4 +216,104 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   assert.equal(ordinary.run, undefined);
   await configure(1);
   assert.equal(await ordinary.access(true), 'limit');
+
+  // A result completed during the parent's reload must survive even a second
+  // reload of the child. No later answer may replace its original payload.
+  const { WORKSPACE_DELEGATION_ID: id, WORKSPACE_DELEGATION_REPLY: path } = launches[6].env;
+  await root.emit('session_shutdown', { reason: 'reload' });
+  await ordinary.answer('Original result');
+  await ordinary.emit('session_shutdown', { reason: 'reload' });
+  const worker = await agent(7, 'reload');
+  await worker.answer('Later text');
+  const restored = await agent(0, 'reload');
+  for (let n = 0; n < 60 && !restored.messages.length; n++) await delay(50);
+  assert.equal(restored.messages.length, 1);
+  assert.match(restored.messages[0], /Original result/);
+  assert.doesNotMatch(restored.messages[0], /Later text/);
+  const repeat = () => new Promise<boolean>((resolve, reject) => {
+    const client = createConnection(path!);
+    client.on('error', reject);
+    client.once('connect', () => client.write(JSON.stringify({ id, assignmentId: id, state: 'done', text: 'Original result' }) + '\n'));
+    client.once('data', data => { client.destroy(); resolve(JSON.parse(data.toString()).ok); });
+  });
+  assert.equal(await repeat(), true);
+  assert.equal(restored.messages.length, 1);
+  await restored.run!({ mode: 'continue', id, task: 'Second phase' });
+  await restored.emit('session_shutdown', { reason: 'reload' });
+  const next = await agent(0, 'reload');
+  assert.equal(await repeat(), true);
+  await assert.rejects(next.run!({ mode: 'continue', id, task: 'Too early' }), /owes a report/);
+  await worker.answer('Second result');
+  assert.equal(next.messages.length, 1);
+  assert.match(next.messages[0], /Second result/);
+  assert.equal(launches.length, 7);
+  await thread.emit('session_shutdown', { reason: 'reload' });
+  const detachedAgain = await agent(1, 'reload');
+  const status: { current?: boolean } = {};
+  await detachedAgain.emit('workspace:manual-forwarding:v1', status);
+  assert.equal(status.current, true);
+  await detachedAgain.answer('No repeated initial assignment');
+  assert.equal(next.messages.length, 1);
+  await configure(2);
+  await restricted.emit('session_shutdown', { reason: 'reload' });
+  const coordinatorAgain = await agent(5, 'reload');
+  assert.ok(coordinatorAgain.run);
+  assert.equal(await coordinatorAgain.access(), 'enabled');
+  await coordinatorAgain.access(false);
+  await coordinatorAgain.emit('session_shutdown', { reason: 'reload' });
+  const revoked = await agent(5, 'reload');
+  assert.equal(await revoked.access(), 'disabled');
+  assert.equal(revoked.run, undefined);
+  await next.emit('session_shutdown', { reason: 'fork' });
+  const fork = await agent(0, 'fork');
+  await assert.rejects(fork.run!({ mode: 'continue', id, task: 'Wrong conversation' }), /No live subagent/);
+
+  // Simulate upgrading two old extension runners: no saved state, no
+  // inherited launch profile in the child and no original inbox directory.
+  await worker.emit('session_shutdown', { reason: 'quit' });
+  launches[6].env = { WORKSPACE_DELEGATION_ID: id, WORKSPACE_DELEGATION_REPLY: path, WORKSPACE_DELEGATION_LIMIT: '0' };
+  const legacy = await agent(7, 'reload');
+  const lead = await agent(0, 'reload');
+  const preview = createServer(client => client.once('data', async bytes => {
+    const request = JSON.parse(bytes.toString());
+    assert.equal(request.command, 'recover-child');
+    await lead.emit('workspace:recover-child:v1', request);
+    client.end(JSON.stringify(await request.result ?? {}) + '\n');
+  }));
+  await new Promise<void>(resolve => preview.listen(join(previewDir, 'pi.sock'), resolve));
+  cleanup.push(async () => preview.close());
+  assert.equal(await legacy.access(), undefined);
+  await assert.rejects(legacy.access('reconnect'), /Invalid recovery offer/);
+  lead.branch.push({ type: 'message', message: { role: 'toolResult', content: '', toolName: 'workspace_delegate', details: { id, terminal: 't7', cwd: dir } } });
+  parentAddress = 't9';
+  await assert.rejects(legacy.access('reconnect'), /Wrong child/);
+  parentAddress = 't0';
+  legacy.setBusy(true);
+  await assert.rejects(legacy.access('reconnect'), /idle original/);
+  legacy.setBusy(false);
+  const launch = legacy.branch.shift()!;
+  await assert.rejects(legacy.access('reconnect'), /idle original/);
+  legacy.branch.push(launch);
+  assert.equal(await legacy.access('reconnect'), 'disabled');
+  assert.equal(await legacy.access(), 'disabled');
+  assert.equal(await legacy.access(true), 'enabled');
+  const forwarding: { current?: boolean } = {};
+  await legacy.emit('workspace:manual-forwarding:v1', forwarding);
+  assert.equal(forwarding.current, false);
+  await legacy.answer('Old result');
+  assert.deepEqual(lead.messages, []);
+  await legacy.emit('session_shutdown', { reason: 'reload' });
+  const recovered = await agent(7, 'reload');
+  assert.equal(await recovered.access(), 'enabled');
+  assert.ok(recovered.run);
+  const selected: { answer: string; sent?: Promise<boolean> } = { answer: 'Explicit selection' };
+  await recovered.emit('workspace:send-to-parent:v1', selected);
+  assert.equal(await selected.sent, true);
+  assert.match(lead.messages[0], /Explicit selection/);
+  await lead.run!({ mode: 'continue', id, task: 'Recovered work' });
+  await assert.rejects(recovered.access('reconnect'), /idle original/);
+  await recovered.answer('Only the new result');
+  assert.equal(lead.messages.length, 2);
+  assert.match(lead.messages[1], /Only the new result/);
+  assert.equal(launches.length, 7);
 });

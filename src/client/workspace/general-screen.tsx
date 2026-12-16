@@ -21,6 +21,7 @@ import { MarkdownPreview } from '../ui/markdown-preview';
 import { agentSignals } from './agent-activity';
 import { useAcknowledgeVisibleCompletions } from './seen-activity';
 import { FileBrowser } from './file-browser';
+import { HtmlBrowser, htmlBrowserTitle, openHtmlBrowser, type HtmlBrowserModule } from './html-browser';
 import { useFileDraftRecipients } from './file-draft-recipients';
 import { decodePiHistoryState, isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
 import { isMcpAppsModule, useMcpAppModules, type McpAppsModule } from './mcp-apps';
@@ -37,9 +38,9 @@ const choices = [
 ] as const;
 
 type StartModule = typeof choices[number]['value'];
-type GeneralModule = StartModule | 'pi-response' | 'image-preview' | 'canvas-preview' | McpAppsModule | PiHistoryModule | TerminalLink;
+type GeneralModule = StartModule | 'pi-response' | 'image-preview' | 'canvas-preview' | McpAppsModule | PiHistoryModule | TerminalLink | HtmlBrowserModule;
 type GeneralLayout = PreviewLayout<GeneralModule> & { browserUrls: Record<string, string> };
-const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | TerminalLink>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas', browser: 'Browser' };
+const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | TerminalLink | HtmlBrowserModule>, string> = { pi: 'Pi', shell: 'Shell', files: 'Files', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas', browser: 'Browser' };
 const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
 const piModules = (tree: ZoneTree<GeneralModule>): ZoneModule<GeneralModule>[] => tree.kind === 'split'
   ? [...piModules(tree.first), ...piModules(tree.second)] : tree.modules.filter(({ value }) => value === 'pi');
@@ -109,7 +110,7 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
 
   useLayoutEffect(() => {
     try {
-      const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && !isTerminalLink(value) && value !== 'canvas-preview');
+      const saved = persistedZoneLayout(layout, (value) => !isMcpAppsModule(value) && !isTerminalLink(value) && value !== 'canvas-preview' && value !== 'html-browser');
       localStorage.setItem(key, JSON.stringify({ ...saved, browserUrls: readBrowserUrls(saved.tree, layout.browserUrls),
         filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
       setSaveFailed(false);
@@ -141,9 +142,9 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
       onOpenPiHistory={history.open}
       moduleReference={history.sourceModuleId}
-      renderTabIcon={({ value, id }) => value === 'browser' && !browserTabs.get(id)?.loading ? <Globe size={14} /> : null}
-      moduleTitle={(module, id) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History'
-        : isTerminalLink(module) ? terminalObserverTitle(module) : titles[module]}
+      renderTabIcon={({ value, id }) => value === 'html-browser' || value === 'browser' && !browserTabs.get(id)?.loading ? <Globe size={14} aria-hidden="true" /> : null}
+      moduleTitle={(module, id, state) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History'
+        : isTerminalLink(module) ? terminalObserverTitle(module) : module === 'html-browser' ? htmlBrowserTitle(state) : titles[module]}
       moduleSignals={(module) => module.value === 'browser' ? (browserTabs.get(module.id)?.loading ? ['browser-loading'] : [])
         : agentSignals(agents?.findLast((agent) => matchesAgent(module, agent))?.activity)}
       renderEmpty={(zoneId) => <div className="flex flex-wrap gap-2 p-4">
@@ -152,7 +153,8 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
       moduleHandlesClose={(module) => module === 'pi' || module === 'shell'}
       renderModule={(module, { moduleId, zoneId, selected, state, restartRevision, actionsHost, setCloseAction, onAttachmentChange }) => {
         if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]} fileRecipients={fileRecipients}
-          onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />;
+          onSelect={(path) => previews.selectFile(moduleId, path)} onOpenHtml={path => openHtmlBrowser(showPreview, moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />;
+        if (module === 'html-browser') return <HtmlBrowser root={root} state={state} visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
         if (module === 'browser') return <BrowserView root={root} workspaceTabId={id} id={moduleId}
           requested={browserRequests?.some(({ id }) => id === moduleId)} onRequestResult={(mounted) => {
             if (!mounted) close(moduleId);

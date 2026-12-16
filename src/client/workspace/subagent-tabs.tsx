@@ -44,29 +44,44 @@ export function discoverSubagentTabs(layout: { tree: ZoneTree<TaskModule>; seenS
     ? layout : { tree, seenSubagents: [...seen] };
 }
 
-function DelegationToggle({ root, taskId, child }: { root: string; taskId: string; child: Subagent }) {
+function DelegationToggle({ root, taskId, childId, name, onReconnect }: {
+  root: string; taskId: string; childId: string; name?: string; onReconnect?(): void;
+}) {
   const [access, setAccess] = useState<'enabled' | 'disabled' | 'limit'>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
-    void window.workspace.subagentDelegation(root, taskId, child.id).then(value => {
+    void window.workspace.subagentDelegation(root, taskId, childId).then(value => {
       if (live) setAccess(value);
     }, reason => { if (live) setError(displayError(reason)); });
     return () => { live = false; };
-  }, [root, taskId, child.id]);
+  }, [root, taskId, childId]);
+  const [failed, setFailed] = useState(false);
   async function toggle() {
     setBusy(true);
-    setError('');
-    try { setAccess(await window.workspace.subagentDelegation(root, taskId, child.id, access !== 'enabled')); }
-    catch (reason) { setError(displayError(reason)); }
+    setFailed(false);
+    try {
+      setAccess(await window.workspace.subagentDelegation(root, taskId, childId, error ? 'reconnect' : access !== 'enabled'));
+      if (error) onReconnect?.();
+      setError('');
+    } catch (reason) { setFailed(true); setError(displayError(reason)); }
     finally { setBusy(false); }
   }
-  const label = access === 'limit' ? 'Depth limit' : access === 'enabled' ? 'Delegation on' : access === 'disabled' ? 'Delegation off' : error ? 'Unavailable' : 'Checking…';
-  return <button type="button" className="zone-module-option shrink-0 text-muted-foreground disabled:cursor-default"
-    aria-label={`Allow delegation for ${child.name}`} aria-pressed={access === 'enabled'} disabled={!access || access === 'limit' || busy}
-    title={error || (access === 'limit' ? 'Inherited delegation depth limit reached' : 'Allow this agent to delegate work to its own subagents')}
-    onClick={() => void toggle()}>{error ? 'Unavailable' : label}</button>;
+  if (error) return <div className="flex shrink-0 flex-col items-end gap-1">
+    <button type="button" className="zone-module-option text-[var(--warning-indicator)]" disabled={busy}
+      aria-label={name ? `Reconnect ${name}` : 'Reconnect to parent'} title={error} onClick={() => void toggle()}>{busy ? 'Connecting…' : 'Reconnect'}</button>
+    {failed && <span role="alert" className="max-w-48 whitespace-normal text-xs text-[var(--warning-indicator)]">{error}</span>}
+  </div>;
+  const state = access === 'enabled' ? 'On' : access === 'disabled' ? 'Off' : undefined;
+  const label = state ? (name ? `Delegation ${state.toLowerCase()}` : state) : access === 'limit' ? 'Depth limit' : 'Checking…';
+  return <button type="button" className={name ? 'zone-module-option shrink-0 text-muted-foreground disabled:cursor-default' : 'zone-module-option flex items-center justify-between gap-3 disabled:opacity-60'}
+    aria-label={name ? `Allow delegation for ${name}` : 'Allow creating subagents'} aria-pressed={access === 'enabled'} disabled={!state || busy}
+    title={access === 'limit' ? 'Inherited delegation depth limit reached' : 'Allow this agent to create subagents from its next turn'}
+    onClick={() => void toggle()}>
+    {!name && <span className="flex items-center gap-2"><GitBranch aria-hidden className="size-3.5 text-muted-foreground" />Allow creating subagents</span>}
+    <span className="text-muted-foreground">{label}</span>
+  </button>;
 }
 
 export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, onSelect }: {
@@ -96,7 +111,7 @@ export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, 
             <span className="min-w-0 truncate">{child.name}</span>
           </PopoverClose>}
           </ModuleReference>
-          <DelegationToggle root={root} taskId={taskId} child={child} />
+          <DelegationToggle root={root} taskId={taskId} childId={child.id} name={child.name} />
         </div>;
       })}
     </PopoverContent>
@@ -160,6 +175,10 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
         <span className="flex items-center gap-2"><ArrowLeftRight aria-hidden className="size-3.5 text-muted-foreground" />Forward manual exchanges</span>
         <span aria-hidden="true" className="text-muted-foreground">{forwarding === undefined ? '—' : forwarding ? 'On' : 'Off'}</span>
       </button>
+      <DelegationToggle root={root} taskId={taskId} childId={childId} onReconnect={() => {
+        setError(undefined);
+        void window.workspace.subagentForwarding(root, taskId, childId).then(setForwarding, reason => setError(displayError(reason)));
+      }} />
       <div className="my-1 border-t border-border" />
       <PopoverClose className="zone-module-option flex items-center gap-2" onClick={() => { navigated.current = true; setShowReplies(true); }}>
         <Send aria-hidden className="size-3.5 text-muted-foreground" />Send to parent…

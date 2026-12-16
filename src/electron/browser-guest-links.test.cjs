@@ -8,7 +8,7 @@ const { test } = require('node:test');
 // Trusted Chromium input is injected into the real guest while the application
 // stays hidden. Only visibility/focus predicates are simulated; never call a
 // native show/activate/focus method from this fixture.
-test('Browser guest preserves popup sign-in and verifies modified-click destinations', { timeout: 30_000 }, async t => {
+async function openGuestFixture(t) {
   delete process.env.PWDEBUG;
   delete process.env.npm_config_pwdebug;
   delete process.env.npm_package_config_pwdebug;
@@ -109,6 +109,29 @@ test('Browser guest preserves popup sign-in and verifies modified-click destinat
     }
     throw new Error('Wait for the native source placement before delivering Chromium input');
   }, url);
+  return { desktop, page, source, target, origin, visits, waitForSource, task, moduleId, server };
+}
+
+test('Browser stays live until reload commits and restores the native view afterwards', { timeout: 15_000 }, async t => {
+  const { desktop, page, source, waitForSource } = await openGuestFixture(t);
+  const originalId = await waitForSource(source);
+  await desktop.evaluate(({ BrowserWindow }, id) => {
+    const [win] = BrowserWindow.getAllWindows();
+    win.webContents.once('did-start-navigation', () => {
+      globalThis.sourceAliveDuringReload = win.contentView.children.some(view => view.webContents?.id === id);
+    });
+  }, originalId);
+  await page.reload();
+  assert.equal(await desktop.evaluate(() => globalThis.sourceAliveDuringReload), true,
+    'The outgoing renderer can still place its Browser during provisional navigation');
+  assert.equal(await desktop.evaluate(({ webContents }, id) => !!webContents.fromId(id), originalId), false,
+    'The committed reload retires the previous native view');
+  await page.getByRole('tab', { name: 'Source fixture' }).waitFor();
+  assert.notEqual(await waitForSource(source), originalId);
+});
+
+test('Browser guest preserves popup sign-in and verifies modified-click destinations', { timeout: 30_000 }, async t => {
+  const { desktop, page, source, target, origin, visits, waitForSource, task, moduleId, server } = await openGuestFixture(t);
   const guestId = await waitForSource(source);
   await desktop.evaluate(({ webContents }, guestId) => {
     const guest = webContents.fromId(guestId);

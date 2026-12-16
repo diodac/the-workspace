@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { isLegacyManualBrowserId } from '../../shared/browser';
-import { addModule, createZone, findZone, setModuleState, splitZone } from '../layout/zone-tree';
+import { addModule, colorModule, createZone, findZone, setModuleState, splitZone } from '../layout/zone-tree';
 import { canvasDocument, restoreTaskLayout, saveTaskLayout, type TaskModule } from './task-layout';
 
 import { childValue, discoverSubagentTabs, isParentOf } from './subagent-tabs';
@@ -34,6 +34,23 @@ function useMemoryStorage(t: TestContext) {
   });
   return disk;
 }
+
+test('module colors persist independently, reset and reject unknown palette entries', t => {
+  const disk = useMemoryStorage(t);
+  const id = randomUUID();
+  const tree = createZone<TaskModule>(randomUUID(), { id, value: 'pi', title: 'Review' });
+  tree.modules.push({ id: randomUUID(), value: 'pi' });
+  const layout = restoreTaskLayout('layout', true);
+  saveTaskLayout('layout', { ...layout, tree: colorModule(tree, id, 'indigo') });
+  const restored = restoreTaskLayout('layout', true);
+  assert.equal(restored.tree.kind, 'zone');
+  assert.deepEqual(restored.tree.modules, [{ ...tree.modules[0], color: 'indigo' }, tree.modules[1]]);
+  const saved = disk.get('layout')!;
+  saveTaskLayout('layout', { ...restored, tree: colorModule(restored.tree, id) });
+  assert.deepEqual(restoreTaskLayout('layout', true).tree, tree);
+  disk.set('layout', saved.replace('indigo', 'invalid'));
+  assert.deepEqual(restoreTaskLayout('layout', true).tree, tree);
+});
 
 test('legacy manual tabs keep their placement but start blank and become normal Browser tabs', t => {
   const disk = useMemoryStorage(t);

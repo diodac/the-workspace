@@ -1,9 +1,11 @@
+import type { ScreenTabColor } from '../../shared/screen-tabs';
+
 export type SplitDirection = 'side-by-side' | 'top-and-bottom';
 export type SplitPlacement = 'before' | 'after';
 
 type JsonValue = null | boolean | number | string | readonly JsonValue[] | ModuleState;
 export type ModuleState = { readonly [key: string]: JsonValue };
-export type ZoneModule<Module> = { id: string; value: Module; title?: string; state?: ModuleState };
+export type ZoneModule<Module> = { id: string; value: Module; title?: string; color?: ScreenTabColor; state?: ModuleState };
 export type Zone<Module> = { kind: 'zone'; id: string; modules: ZoneModule<Module>[]; activeId: string | undefined; keepWhenEmpty?: true };
 export type ZoneTree<Module> =
   | Zone<Module>
@@ -47,6 +49,14 @@ export function renameModule<Module>(tree: ZoneTree<Module>, moduleId: string, t
     const module = zone.modules.find(({ id }) => id === moduleId);
     if (!module || module.title === title) return zone;
     return { ...zone, modules: zone.modules.map((entry) => entry === module ? { ...entry, title } : entry) };
+  });
+}
+
+export function colorModule<Module>(tree: ZoneTree<Module>, moduleId: string, color?: ScreenTabColor): ZoneTree<Module> {
+  return updateZones(tree, (zone) => {
+    const module = zone.modules.find(({ id }) => id === moduleId);
+    if (!module || module.color === color) return zone;
+    return { ...zone, modules: zone.modules.map((entry) => entry === module ? { ...entry, color } : entry) };
   });
 }
 

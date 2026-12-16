@@ -97,6 +97,7 @@ async function openFixture(t, { browser = false, iframe = false } = {}) {
     // Exercise tab-menu routing without opening an OS popup in the hidden window.
     Menu.prototype.popup = function ({ x, y, callback }) {
       globalThis.lastZoneMenu = { x, y, labels: this.items.map(item => item.label) };
+      if (globalThis.pickZoneColor) this.items.find(item => item.label === 'Set Tab Color…').click();
       callback();
     };
     return attachments;
@@ -277,6 +278,30 @@ test('zone pointer activation waits for click and context menus leave selection 
   assert.deepEqual(pointerMenu.labels, keyboardMenu.labels);
   assert.ok(pointerMenu.y < keyboardMenu.y);
   await tab(left, 'Files', true).waitFor();
+});
+
+test('module colors are solid and use contrasting text without selecting the tab', { timeout: 25_000 }, async t => {
+  const { desktop, page, left } = await openFixture(t);
+  const pi = tab(left, taskId);
+  await desktop.evaluate(() => { globalThis.pickZoneColor = true; });
+  await pi.click({ button: 'right' });
+  const picker = page.getByRole('dialog', { name: /^Set tab color:/ });
+  await picker.getByRole('button', { name: 'Yellow', exact: true }).click();
+  await tab(left, 'Files', true).waitFor();
+  for (const scheme of ['light', 'dark']) {
+    const style = await pi.evaluate((label, scheme) => {
+      const tab = label.parentElement;
+      tab.style.colorScheme = scheme;
+      const css = getComputedStyle(tab);
+      return [css.backgroundImage, css.backgroundColor, getComputedStyle(label).color];
+    }, scheme);
+    assert.equal(style[0], 'none');
+    assert.notEqual(style[1], 'rgba(0, 0, 0, 0)');
+    assert.equal(style[2], scheme === 'light' ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)');
+  }
+  await pi.press('Shift+F10');
+  await picker.getByRole('button', { name: 'No color' }).click();
+  assert.equal(await pi.evaluate(label => label.parentElement.hasAttribute('data-tab-color')), false);
 });
 
 test('zone switches and cross-zone drags preserve xterm, the file view and the native Browser', { timeout: 35_000 }, async t => {

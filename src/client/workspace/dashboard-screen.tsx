@@ -1,10 +1,10 @@
-import { Search } from 'lucide-react';
+import { Globe, Search } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { isTerminalKey, type SessionActivity, type TaskSummary } from '../../shared/desktop-api';
 import { screenTabKey } from '../../shared/screen-tabs';
 import { useZoneLayout, type ZoneLayoutState } from '../layout/use-zone-layout';
 import { ZoneLayout } from '../layout/zone-layout';
-import { decodeZoneTree } from '../layout/zone-layout-storage';
+import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { addModule, createZone, findZone } from '../layout/zone-tree';
 import { Button } from '../ui/shadcn/button';
 import { Empty, EmptyContent, EmptyDescription } from '../ui/shadcn/empty';
@@ -12,6 +12,7 @@ import { Input } from '../ui/shadcn/input';
 import { Label } from '../ui/shadcn/label';
 import { DashboardCard } from './dashboard-card';
 import { FileBrowser } from './file-browser';
+import { HtmlBrowser, htmlBrowserTitle, openHtmlBrowser, type HtmlBrowserModule } from './html-browser';
 import { readFilePreviews, type FilePreviews } from './preview-history';
 import { useFilePreviews } from './workspace-previews';
 
@@ -19,9 +20,9 @@ const choices = [
   { value: 'tasks', label: 'Show Tasks' },
   { value: 'files', label: 'Browse files' },
 ] as const;
-type DashboardModule = typeof choices[number]['value'];
+type DashboardModule = typeof choices[number]['value'] | HtmlBrowserModule;
 type DashboardLayout = ZoneLayoutState<DashboardModule> & { filePreviews: FilePreviews };
-const titles: Record<DashboardModule, string> = { tasks: 'Tasks', files: 'Files' };
+const titles: Record<Exclude<DashboardModule, HtmlBrowserModule>, string> = { tasks: 'Tasks', files: 'Files' };
 const isDashboardModule = (value: unknown): value is DashboardModule => choices.some((choice) => choice.value === value);
 const layoutKey = (root: string) => `workspace-dashboard-layout:v1:${root}`;
 const pinsKey = (root: string) => `workspace-pins:${root}`;
@@ -95,7 +96,7 @@ export function DashboardScreen({ active, ...catalog }: TaskCatalogProps & { act
   const key = layoutKey(root);
   const [layout, setLayout] = useState(() => restoreLayout(key));
   const [saveFailed, setSaveFailed] = useState(false);
-  const { controls, setTree } = useZoneLayout<DashboardModule, DashboardLayout>(setLayout);
+  const { controls, setTree, showPreview } = useZoneLayout<DashboardModule, DashboardLayout>(setLayout);
   const previews = useFilePreviews(key, setLayout);
   const [pins, setPins] = useState(() => readPins(root));
   const pinned = useMemo(() => new Set(pins), [pins]);
@@ -103,7 +104,8 @@ export function DashboardScreen({ active, ...catalog }: TaskCatalogProps & { act
 
   useLayoutEffect(() => {
     try {
-      localStorage.setItem(key, JSON.stringify({ ...layout, filePreviews: readFilePreviews(layout.tree, layout.filePreviews) }));
+      const saved = persistedZoneLayout(layout, value => value !== 'html-browser');
+      localStorage.setItem(key, JSON.stringify({ ...saved, filePreviews: readFilePreviews(saved.tree, layout.filePreviews) }));
       setSaveFailed(false);
     } catch { setSaveFailed(true); }
   }, [key, layout]);
@@ -139,16 +141,18 @@ export function DashboardScreen({ active, ...catalog }: TaskCatalogProps & { act
     {previews.error && <p role="status" className="px-2 text-xs text-muted-foreground">{previews.error}</p>}
     <ZoneLayout tree={layout.tree} maximizedZone={layout.maximizedZone} {...controls} moduleChoices={choices} onAddModule={add}
       showTabMenu={(x, y, canDetach, attachment) => window.workspace.showTabMenu(root, x, y, canDetach, attachment)}
-      moduleTitle={module => titles[module]}
+      moduleTitle={(module, _, state) => module === 'html-browser' ? htmlBrowserTitle(state) : titles[module]}
+      renderTabIcon={({ value }) => value === 'html-browser' ? <Globe size={14} aria-hidden="true" /> : null}
       renderEmpty={(id) => <Empty className="items-start justify-start gap-0 p-4">
         <EmptyContent className="max-w-full flex-row flex-wrap gap-2">
           {choices.map(({ value, label }) => <Button key={value} type="button" variant="compact-outline" size="status"
             className="h-auto rounded-md px-2.5 py-1 text-muted-foreground hover:text-accent-foreground" onClick={() => add(id, value)}>{label}</Button>)}
         </EmptyContent>
       </Empty>}
-      renderModule={(module, { moduleId }) => {
+      renderModule={(module, { moduleId, zoneId, selected, state }) => {
         if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]}
-          onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId)} />;
+          onSelect={(path) => previews.selectFile(moduleId, path)} onOpenHtml={path => openHtmlBrowser(showPreview, moduleId, path)} toolbarEnd={previews.menu(moduleId)} />;
+        if (module === 'html-browser') return <HtmlBrowser root={root} state={state} visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
         return <TasksModule {...catalog} tasks={activeTasks} pinned={pinned}
           togglePin={(id) => setPins(current => current.includes(id) ? current.filter(pin => pin !== id) : [...current, id])} />;
       }} />

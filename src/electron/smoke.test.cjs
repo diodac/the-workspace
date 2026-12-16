@@ -6,7 +6,7 @@ const { createServer: createHttpServer } = require('node:http');
 const { createServer: createNetServer } = require('node:net');
 const { createSocket } = require('node:dgram');
 const { pathToFileURL } = require('node:url');
-const { mkdir, mkdtemp, readFile, readdir, realpath, rename: movePath, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, readdir, realpath, rename: movePath, rm, symlink, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -120,7 +120,7 @@ async function selectDetachMenuItem(desktop, tab, { pi = true, open = () => tab.
   // A background subagent may finish attaching before its tab menu opens.
   const hasReference = pi === 'either' ? items.includes(copyPiReferenceLabel) : pi;
   const history = 'Open Conversation History';
-  assert.deepEqual(items, ['Rename Tab…', ...(hasReference && items.includes(history) ? [history] : []),
+  assert.deepEqual(items, ['Rename Tab…', 'Set Tab Color…', ...(hasReference && items.includes(history) ? [history] : []),
     ...(hasReference ? [copyPiReferenceLabel] : []), ...(hasReference && items.includes(restartPiLabel) ? [restartPiLabel] : []), 'Detach Session']);
 }
 
@@ -573,7 +573,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       'canvasCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'confirmBrowserPlacement', 'copyDroppedFiles', 'createCanvas',
       'deleteInboxItem', 'detachTerminal', 'editCanvasItem', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus',
       'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus',
-      'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'insertPiDraft', 'listCanvases', 'listFiles',
+      'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'htmlPreviewCommand', 'insertPiDraft', 'listCanvases', 'listFiles',
       'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
       'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onCanvasOpenRequested', 'onInboxChanged', 'onJiraSyncUpdate',
       'onOpenSettings', 'onPiAlertsChanged', 'onPiConversationOpened', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
@@ -2071,7 +2071,7 @@ test('named general tabs reconnect to the original terminal after a profile move
     await page.getByRole('button', { name: 'End session' }).waitFor();
     await page.getByRole('tab', { name: 'first', exact: true }).click({ button: 'right' });
     await rename.getByLabel('Tab name').fill('Task agent');
-    assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenu), ['Rename Tab…', openPiHistoryLabel, copyPiReferenceLabel, restartPiLabel, 'Detach Session']);
+    assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenu), ['Rename Tab…', 'Set Tab Color…', openPiHistoryLabel, copyPiReferenceLabel, restartPiLabel, 'Detach Session']);
     if (process.platform === 'darwin') assert.deepEqual(await desktop.evaluate(() => globalThis.tabMenuIcons), [true, true, true, true, true]);
     await rename.getByRole('button', { name: 'Save name' }).click();
     await page.getByRole('tab', { name: 'Task agent', exact: true }).waitFor();
@@ -2676,7 +2676,8 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
     const fixture = path.join(scratch, 'fixture.ts');
     await writeFile(fixture, `
       import { existsSync, writeFileSync } from 'node:fs';
-      import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
+      import * as ai from '@earendil-works/pi-ai';
+      const { createAssistantMessageEventStream } = ai;
       export default function (pi) {
         pi.registerCommand('fixture-question', { handler: async (state) => {
           writeFileSync(${JSON.stringify(workerTools)}, JSON.stringify(pi.getAllTools().map(({ name }) => name)));
@@ -2722,6 +2723,12 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
             const user = JSON.stringify(context.messages.findLast(({ role }) => role === 'user')?.content ?? '');
             if (child && user.includes('Open worker browser')) {
               const id = 'worker-browser';
+              const tools = ai.getCurrentTools?.(context.messages) ?? context.tools ?? [];
+              if (!tools.some(tool => tool.name === 'workspace_browser') && tools.some(tool => tool.name === 'tool_search')
+                && !context.messages.some(message => message.toolCallId === 'worker-search')) {
+                finish({ type: 'toolCall', id: 'worker-search', name: 'tool_search', arguments: { query: 'workspace_browser', limit: 1 } }, 'toolUse');
+                return stream;
+              }
               if (context.messages.some(({ toolCallId }) => toolCallId === id)) finish({ type: 'text', text: 'The browser tool returned' }, 'stop');
               else finish({ type: 'toolCall', id, name: 'workspace_browser', arguments: { action: 'open', url: ${JSON.stringify(workerUrl)} } }, 'toolUse');
               return stream;
@@ -3473,6 +3480,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
             const user = context.messages.findLast(({ role }) => role === 'user');
             const { id, ...args } = JSON.parse(typeof user.content === 'string' ? user.content : user.content[0].text);
             const warm = ${checkCacheContext} && options?.disableContinuation && options.maxTokens === 1;
+            const tools = new Set((getCurrentTools?.(context.messages) ?? context.tools ?? []).map(tool => tool.name));
             if (${checkContext}) {
               const blocks = context.messages.flatMap(({ content }) => typeof content === 'string' ? [content] : (content ?? []).map(block => block.text))
                 .filter(text => text?.startsWith('Workspace Browser grants for this Pi'));
@@ -3480,12 +3488,15 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
               else {
                 probeId = id;
                 writeFileSync(fixturePath('browser-context-count'), String(++providerRequests));
-                const browserTool = getCurrentTools(context.messages).some(({ name }) => name === 'workspace_browser');
+                const browserTool = tools.has('workspace_browser') || tools.has('tool_search');
                 writeFileSync(fixturePath(id + '.provider'), JSON.stringify({ blocks, browserTool }));
               }
             }
             const replied = ${checkContext} || context.messages.some(({ toolCallId }) => toolCallId === id);
-            const content = replied ? [{ type: 'text', text: 'Browser fixture done ' + id }] : [{ type: 'toolCall', id, name: 'workspace_browser', arguments: args }];
+            const search = !tools.has('workspace_browser') && tools.has('tool_search') && !context.messages.some(message => message.toolCallId === 'search-' + id);
+            const content = replied ? [{ type: 'text', text: 'Browser fixture done ' + id }]
+              : search ? [{ type: 'toolCall', id: 'search-' + id, name: 'tool_search', arguments: { query: 'workspace_browser', limit: 1 } }]
+              : [{ type: 'toolCall', id, name: 'workspace_browser', arguments: args }];
             const stopReason = replied ? 'stop' : 'toolUse';
             const usageInput = ${checkCacheContext ? 2_000 : 1};
             const message = { role: 'assistant', content, stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
@@ -4574,6 +4585,125 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
       finally { await rm(scratch, { recursive: true, force: true }); }
     }
   }
+});
+
+test('Files renders local HTML in an offline Browser tab and reuses it per file', { timeout: 30_000 }, async t => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-html-files-')));
+  const root = path.join(scratch, 'workspace');
+  const report = path.join(root, 'tasks/first/report');
+  let hits = 0;
+  const site = createHttpServer((_request, reply) => { hits++; reply.end('unexpected network request'); });
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); }
+    finally { site.close(); await rm(scratch, { recursive: true, force: true }); }
+  });
+  await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+  const remote = `http://127.0.0.1:${site.address().port}/outside`;
+  await createFixture(root);
+  await mkdir(path.join(report, 'assets'), { recursive: true });
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="17" height="12"><rect width="17" height="12"/></svg>';
+  await writeFile(path.join(report, 'assets/main.css'), 'h1 {color: rgb(17, 34, 51)}');
+  await writeFile(path.join(report, 'assets/image #1.svg'), svg);
+  await writeFile(path.join(root, 'tasks/first/parent.svg'), svg);
+  await symlink(path.join(root, 'tasks/first/parent.svg'), path.join(report, 'linked.svg'));
+  const html = title => `<!doctype html><meta charset="utf-8"><title>${title}</title><link rel="stylesheet" href="assets/main.css">
+    <h1>${title}</h1><script>document.body.dataset.executed = 'yes'; fetch('${remote}')</script>
+    <img id="image" src="assets/image%20%231.svg"><img id="parent" src="../parent.svg"><img id="linked" src="linked.svg">
+    <img id="external" src="${remote}"><iframe src="${remote}"></iframe><a id="leave" href="${remote}">Leave preview</a>`;
+  const name = 'Raport #1.HTM';
+  await writeFile(path.join(report, name), html('Local report'));
+  await writeFile(path.join(report, 'other.html'), '<h1>Other report</h1>');
+  await writeFile(path.join(root, 'index.html'), '<h1>Workspace report</h1>');
+  await writeFile(path.join(report, 'notes.md'), '# Ordinary note');
+  desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+  await desktop.evaluate(({ dialog }, root) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] }); }, root);
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(5000);
+  await openWorkspaceFromMenu(desktop);
+  await page.getByRole('button', { name: /^First task/ }).click();
+  await page.getByRole('region', { name: 'Zone', exact: true }).getByRole('button', { name: 'Add module' }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  const files = page.getByLabel('Task files', { exact: true });
+  const entries = files.getByRole('group', { name: 'Directory entries' });
+  const entry = name => entries.getByRole('button', { name, exact: true });
+  const open = files.getByRole('button', { name: 'Open in Browser', exact: true });
+  await entry('report').click();
+  await entry('notes.md').click();
+  await files.getByRole('heading', { name: 'Ordinary note' }).waitFor();
+  assert.equal(await open.count(), 0);
+  await entry(name).click();
+  await open.click();
+  const tab = page.getByRole('tab', { name, exact: true });
+  await tab.waitFor();
+  const tabId = await tab.getAttribute('id');
+  const surface = page.getByRole('region', { name: 'Local HTML in Browser' });
+  await surface.getByText('Offline', { exact: true }).waitFor();
+  assert.equal(await surface.getByRole('button', { name: 'Share with Pi' }).count(), 0);
+  const inspect = (name, title, probe) => desktop.evaluate(async ({ BrowserWindow }, { name, title, probe }) => {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const view = BrowserWindow.getAllWindows()[0].contentView.children.find(v => v.webContents?.getURL().startsWith('workspace-html://')
+        && v.webContents.getURL().endsWith('/' + encodeURIComponent(name)) && v.getVisible());
+      if (view) {
+        const contents = view.webContents;
+        // DevTools can inspect a document whose own JavaScript is disabled.
+        const debug = contents.debugger;
+        if (!debug.isAttached()) debug.attach('1.3');
+        const evaluate = async expression => {
+          const reply = await debug.sendCommand('Runtime.evaluate', { expression, returnByValue: true });
+          if (reply.exceptionDetails) throw new Error(JSON.stringify(reply.exceptionDetails));
+          return reply.result.value;
+        };
+        const heading = await evaluate('document.querySelector("h1")?.textContent').catch(() => undefined);
+        if (heading === title) return { id: contents.id, ...(probe && await evaluate(probe)) };
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error(`Local Browser did not render ${title}.`);
+  }, { name, title, probe });
+  const initial = await inspect(name, 'Local report', `({ css: getComputedStyle(document.querySelector('h1')).color,
+    sizes: ['image', 'parent', 'linked', 'external'].map(id => document.getElementById(id).naturalWidth),
+    executed: document.body.dataset.executed ?? false, preload: typeof window.workspace, node: typeof require })`);
+  const { id: initialId, ...rendered } = initial;
+  assert.deepEqual(rendered, { css: 'rgb(17, 34, 51)', sizes: [17, 0, 0, 0], executed: false, preload: 'undefined', node: 'undefined' });
+  await desktop.evaluate(async ({ webContents }, id) => {
+    await webContents.fromId(id).debugger.sendCommand('Runtime.evaluate', { expression: 'document.querySelector("#leave").click()' });
+  }, initialId);
+  assert.equal((await inspect(name, 'Local report')).id, initial.id, 'A remote link cannot replace the local preview');
+
+  await entry('other.html').click();
+  await open.click();
+  const other = await inspect('other.html', 'Other report');
+  assert.notEqual(other.id, initial.id);
+  await entry(name).click();
+  await open.click();
+  assert.equal(await tab.count(), 1);
+  assert.equal(await tab.getAttribute('id'), tabId);
+  assert.equal((await inspect(name, 'Local report')).id, initial.id);
+  await writeFile(path.join(report, name), html('Reloaded report'));
+  await surface.getByRole('button', { name: 'Reload local HTML' }).click();
+  assert.notEqual((await inspect(name, 'Reloaded report')).id, initial.id);
+  await assert.rejects(page.evaluate(({ root, id }) => window.workspace.htmlPreviewCommand(root, id, { action: 'mount', path: '../outside.html' }),
+    { root, id: randomUUID() }), /Invalid local Browser preview request/);
+
+  await page.getByRole('tab', { name: 'The Workspace', exact: true }).click();
+  const openWorkspaceHtml = async () => {
+    await page.getByRole('region', { name: 'Zone', exact: true }).getByRole('button', { name: 'Add module' }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+    const workspaceFiles = page.getByLabel('Workspace files', { exact: true }).filter({ visible: true });
+    await workspaceFiles.getByRole('button', { name: 'index.html', exact: true }).click();
+    await workspaceFiles.getByRole('button', { name: 'Open in Browser', exact: true }).click();
+    return inspect('index.html', 'Workspace report');
+  };
+  const dashboard = await openWorkspaceHtml();
+  await page.getByRole('button', { name: 'New general tab' }).click();
+  const create = page.getByRole('dialog', { name: 'New general tab' });
+  await create.getByLabel('Tab name').fill('Reports');
+  await create.getByRole('button', { name: 'Create tab' }).click();
+  const general = await openWorkspaceHtml();
+  assert.notEqual(general.id, dashboard.id);
+  assert.equal(hits, 0);
 });
 
 test('Files opens the exact nested task Canvas and reuses its existing tab', { timeout: 30_000 }, async t => {

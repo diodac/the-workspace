@@ -13,6 +13,7 @@ import type { ChangedRepo, PatchRequest } from './git-changes';
 import type { PiAlertNavigation, PiAlertsSnapshot, PiAlertsUpdate } from './pi-alerts';
 import type { BrowserCommand, BrowserFindEvent, BrowserOpenRequest, BrowserPopupCommand, BrowserScope, BrowserState, BrowserVisit } from './browser';
 import type { CanvasCommand } from './canvas-preview';
+import type { HtmlPreviewCommand } from './html-preview';
 import type { CanvasOpenRequest } from './canvas-inspection';
 import type { FileDropResult } from './workspace-file-drop';
 import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxNowChange, InboxRef, InboxSnapshot } from './inbox';
@@ -141,6 +142,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   browserCommand(scope: BrowserScope, command: BrowserCommand): Promise<void>;
   confirmBrowserPlacement(scope: BrowserScope): Promise<boolean>;
   canvasCommand(root: string, id: string, command: CanvasCommand): Promise<void>;
+  htmlPreviewCommand(root: string, id: string, command: HtmlPreviewCommand): Promise<void>;
   // A positive placement is complete only on a literal true response.
   browserPopupCommand?(scope: BrowserScope, command: BrowserPopupCommand): Promise<boolean | void>;
   openBrowserExternally?(scope: BrowserScope, page: string): Promise<void>;
@@ -195,7 +197,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   listSubagents(root: string, taskId: string): Promise<Subagent[]>;
   subagentReplyPreview(root: string, taskId: string, id: string, ref: PiResponseRef): Promise<string>;
   subagentReplies(root: string, taskId: string, id: string, send?: SubagentReplySelection): Promise<SubagentReply[]>;
-  subagentDelegation(root: string, taskId: string, id: string, enabled?: boolean): Promise<'enabled' | 'disabled' | 'limit'>;
+  subagentDelegation(root: string, taskId: string, id: string, enabled?: boolean | 'reconnect'): Promise<'enabled' | 'disabled' | 'limit'>;
   subagentForwarding(root: string, taskId: string, id: string, enabled?: boolean): Promise<boolean>;
   onSubagentsChanged(listener: () => void): () => void;
 }
@@ -254,6 +256,7 @@ export const channels = {
   browserCommand: 'browser:command',
   confirmBrowserPlacement: 'browser:confirm-placement',
   canvasCommand: 'canvas:command',
+  htmlPreviewCommand: 'html-preview:command',
   browserPopupCommand: 'browser:popup-command',
   openBrowserExternally: 'browser:open-externally',
   browserHistory: 'browser:history',

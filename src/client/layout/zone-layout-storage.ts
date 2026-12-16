@@ -1,4 +1,4 @@
-import { isScreenTitle } from '../../shared/screen-tabs';
+import { isScreenTabColor, isScreenTitle } from '../../shared/screen-tabs';
 import { createZone, findZone } from './zone-tree';
 import type { ModuleState, ZoneTree } from './zone-tree';
 import type { ZoneLayoutState } from './use-zone-layout';
@@ -27,12 +27,13 @@ export function decodeZoneTree<Module>(value: unknown, isId: (id: unknown) => id
       const modules = [];
       for (const module of node.modules) {
         if (!module || !isId(module.id) || moduleIds.has(module.id)) return;
-        const { id, value, title } = module;
+        const { id, value, title, color } = module;
         moduleIds.add(id);
         if (retiredModule !== undefined && value === retiredModule) continue;
         if (!isModule(value)) return;
         const state = decodeModuleState?.(value, module.state);
-        modules.push({ id, value, ...(isScreenTitle(title) ? { title } : {}), ...(state && { state }) });
+        modules.push({ id, value, ...(isScreenTitle(title) ? { title } : {}),
+          ...(isScreenTabColor(color) ? { color } : {}), ...(state && { state }) });
       }
       return { kind: 'zone', id, modules, activeId: modules.find((module) => module.id === node.activeId)?.id ?? modules[0]?.id,
         ...(node.keepWhenEmpty === true ? { keepWhenEmpty: true } : {}) };

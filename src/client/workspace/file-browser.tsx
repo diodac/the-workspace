@@ -2,6 +2,7 @@ import { ChevronRight, ChevronUp, File, Folder, Paperclip, PanelLeftClose, Panel
 import { ContextMenu } from 'radix-ui';
 import { lazy, Suspense, useContext, useEffect, useId, useRef, useState, type ComponentProps, type DragEvent, type ReactElement, type ReactNode } from 'react';
 import type { FileDirectory, TextFile } from '../../shared/desktop-api';
+import { isHtmlPreviewPath } from '../../shared/html-preview';
 import type { FileDropResult } from '../../shared/workspace-file-drop';
 import { displayError } from './display-error';
 import { MarkdownPreview } from '../ui/markdown-preview';
@@ -60,9 +61,9 @@ function FileCopyStatus({ copy }: { copy: { directory: string; result?: FileDrop
   </div>;
 }
 
-export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd, fileRecipients = [] }: {
+export function FileBrowser({ root, taskId, selected, onSelect, onOpenHtml, toolbarEnd, fileRecipients = [] }: {
   root: string; taskId: string | null; selected?: string; onSelect(path?: string): void; toolbarEnd: ReactNode;
-  fileRecipients?: readonly FileDraftRecipient[];
+  onOpenHtml?(path: string): void; fileRecipients?: readonly FileDraftRecipient[];
 }) {
   const [folder, setFolder] = useState<string | null>(null);
   const path = selected ? selected.split('/').slice(0, -1).join('/') : folder;
@@ -138,6 +139,7 @@ export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd, file
   const markdown = opened && /\.(md|markdown|mdown)$/i.test(opened.path);
   const canvasFileAction = useContext(CanvasFileNavigation);
   const openCanvas = opened && canvasFileAction?.(opened.path);
+  const htmlPath = opened?.path;
   const find = useFileFind(opened ? JSON.stringify([root, opened.path, source]) : undefined);
   const copying = !!copy && !copy.result && !copy.error;
   const dropPath = listing && showFileList && !copying && typeof window.workspace.copyDroppedFiles === 'function'
@@ -208,6 +210,8 @@ export function FileBrowser({ root, taskId, selected, onSelect, toolbarEnd, file
           {selected && <span className="min-w-0 flex-1 truncate px-1" title={selected}>{selected.split('/').at(-1)}</span>}
           {markdown && <Button type="button" variant="compact-outline" size="status" className={toolbarButton} onClick={() => setSourcePath(source ? undefined : selected)}>{source ? 'Preview' : 'Source'}</Button>}
           {openCanvas && <Button type="button" variant="compact-outline" size="status" className={`${toolbarButton} shrink-0`} onClick={openCanvas}>Open in Canvas</Button>}
+          {onOpenHtml && isHtmlPreviewPath(htmlPath) && <Button type="button" variant="compact-outline" size="status"
+            className={`${toolbarButton} shrink-0`} onClick={() => onOpenHtml(htmlPath)}>Open in Browser</Button>}
           {find.trigger}
           {toolbarEnd}
         </div>

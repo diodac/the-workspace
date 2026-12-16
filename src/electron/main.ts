@@ -29,6 +29,7 @@ import { browserProfile } from './browser-profile';
 import { createCriticalSoundPlayer, macCriticalSound, macTurnCompletionSound, playTurnCompletionSound } from './alert-sound';
 import { createTurnCompletionPreferences } from './turn-completion-preferences';
 import { createCanvasViews } from './canvas-views';
+import { createHtmlPreviewViews } from './html-preview-views';
 import { createCanvasCapture } from './canvas-capture';
 import { installMcpAppLinkGestures } from './mcp-app-links';
 
@@ -45,6 +46,7 @@ let rendererReady = false;
 let settingsRequested = false;
 const browserHistory = createBrowserHistoryStore(join(app.getPath('userData'), 'browser-history'));
 const canvas = createCanvasViews();
+const htmlPreview = createHtmlPreviewViews();
 const browser = createBrowserViews({
   View: WebContentsView,
   profile: browserProfile,
@@ -147,6 +149,7 @@ function resetWindowViews(): void {
   terminalGeneration++;
   browser.resetViews();
   canvas.reset();
+  htmlPreview.reset();
   server.terminal.detachAll();
 }
 
@@ -209,8 +212,9 @@ async function openWindow(): Promise<void> {
     saveWindowState(stateFile, next);
   });
   next.on('blur', () => browser.suspendPopups(next, false));
-  next.on('hide', () => { canvas.hide(next); browser.suspendPopups(next, true); });
-  next.on('minimize', () => { canvas.hide(next); browser.suspendPopups(next, true); });
+  const hideSurfaces = () => { canvas.hide(next); htmlPreview.hide(next); browser.suspendPopups(next, true); };
+  next.on('hide', hideSurfaces);
+  next.on('minimize', hideSurfaces);
   next.on('resize', () => browser.resizePopupSurfaces(next));
   next.on('show', () => browser.suspendPopups(next, true));
   next.on('restore', () => browser.suspendPopups(next, true));
@@ -222,13 +226,16 @@ async function openWindow(): Promise<void> {
     rendererReady = false;
     updateApplicationMenu();
   });
-  next.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-    // An embedded MCP App navigates its own frames without reloading Workspace.
-    if (window !== next || !isMainFrame || isSameDocument) return;
+  const retireRenderer = () => {
+    if (window !== next) return;
     rendererReady = false;
     updateApplicationMenu();
     resetWindowViews();
-  });
+  };
+  // The old document still places native views during a provisional load, and
+  // stays active if it is cancelled. Only a main-frame document commit replaces it.
+  next.webContents.on('did-navigate', retireRenderer);
+  next.webContents.on('render-process-gone', retireRenderer);
   next.webContents.on('will-frame-navigate', event => {
     if (event.frame?.url.startsWith(viewerOrigin + '/')) event.preventDefault();
   });
@@ -422,7 +429,7 @@ app.whenReady().then(async () => {
         label: 'Rename Tab…', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('pencil') : undefined,
         click: () => resolve('rename'),
       });
-      if (screenKind) items.push({
+      items.push({
         label: 'Set Tab Color…', icon: process.platform === 'darwin' ? nativeImage.createMenuSymbol('paintpalette') : undefined,
         click: () => resolve('set-color'),
       });
@@ -645,7 +652,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle(channels.subagentDelegation, (event, root: unknown, taskId: unknown, subagentId: unknown, enabled: unknown) => {
     requireApplicationWindow(event);
-    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTaskId(taskId) || !isTerminalKey(subagentId) || (enabled !== undefined && typeof enabled !== 'boolean')) {
+    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTaskId(taskId) || !isTerminalKey(subagentId) || (enabled !== undefined && enabled !== 'reconnect' && typeof enabled !== 'boolean')) {
       throw new Error('Invalid subagent delegation request.');
     }
     return server.subagentDelegation(activeRoot, taskId, subagentId, enabled);
@@ -661,6 +668,11 @@ app.whenReady().then(async () => {
     const owner = requireApplicationWindow(event);
     if (!rendererReady || !activeRoot || root !== activeRoot || !isTerminalKey(id)) throw new Error('Invalid Canvas scope.');
     return canvas.command(owner, id, command);
+  });
+  ipcMain.handle(channels.htmlPreviewCommand, (event, root: unknown, id: unknown, command: unknown) => {
+    const owner = requireApplicationWindow(event);
+    if (!rendererReady || !activeRoot || root !== activeRoot || !isTerminalKey(id)) throw new Error('Invalid local Browser scope.');
+    return htmlPreview.command(owner, activeRoot, id, command);
   });
   ipcMain.handle(channels.browserCommand, (event, scope: unknown, command: unknown) => {
     const owner = requireApplicationWindow(event);

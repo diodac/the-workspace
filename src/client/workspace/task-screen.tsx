@@ -7,6 +7,7 @@ import { Button } from '../ui/shadcn/button';
 import { ReviewProvider, ReviewSurface } from '../ui/review';
 import { GitChanges } from './git-changes';
 import { FileBrowser } from './file-browser';
+import { HtmlBrowser, htmlBrowserTitle, openHtmlBrowser } from './html-browser';
 import { useFileDraftRecipients } from './file-draft-recipients';
 import { Canvas } from './canvas';
 import { ImageViewer } from '../ui/image-viewer';
@@ -345,9 +346,9 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
         moduleReference={history.sourceModuleId}
         moduleTitle={(module, id, state) => module === 'canvas' ? canvasDocument(state)?.slice(0, -canvasSuffix.length) || 'Canvas' : module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
           ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? mcpApps.title(module) : isPiHistoryModule(module) ? 'Pi History'
-          : isTerminalLink(module) ? terminalObserverTitle(module) : moduleTitles[module]}
-        renderTabIcon={({ value, id }) => value === 'canvas' ? <Workflow size={14} aria-hidden="true" /> : value === 'browser' && !browserTabs.get(id)?.loading
-          ? <Globe size={14} /> : null}
+          : isTerminalLink(module) ? terminalObserverTitle(module) : module === 'html-browser' ? htmlBrowserTitle(state) : moduleTitles[module]}
+        renderTabIcon={({ value, id }) => value === 'canvas' ? <Workflow size={14} aria-hidden="true" />
+          : value === 'html-browser' || value === 'browser' && !browserTabs.get(id)?.loading ? <Globe size={14} aria-hidden="true" /> : null}
         moduleSignals={moduleSignals}
         renderTabActions={renderAgentActions}
         moduleHandlesClose={(module) => isPiModule(module) || module === 'shell'}
@@ -360,7 +361,8 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
             showCreate={canvasCreateTab === moduleId} setShowCreate={open => setCanvasCreateTab(open ? moduleId : undefined)}
             onSelect={(file) => setTree(current => setModuleState(current, moduleId, { file }))} />
           : module === 'files' ? <FileBrowser root={root} taskId={task.id} selected={filePreviews[moduleId]} fileRecipients={fileRecipients}
-            onSelect={(path) => previews.selectFile(moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />
+            onSelect={(path) => previews.selectFile(moduleId, path)} onOpenHtml={path => openHtmlBrowser(showPreview, moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />
+          : module === 'html-browser' ? <HtmlBrowser root={root} state={state} visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
           : module === 'browser' ? <BrowserView root={root} taskId={task.id} id={moduleId}
             requested={browserRequests?.some(({ id }) => id === moduleId)} onRequestResult={(mounted) => {
               if (!mounted) close(moduleId);

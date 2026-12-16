@@ -37,7 +37,8 @@ type Pi = {
   events?: {
     on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void;
     emit(name: 'workspace:send-to-parent:v1', request: { answer: string; comment?: string; sent?: Promise<boolean> }): void;
-    emit(name: 'workspace:delegation-access:v1', request: { enabled?: boolean; result?: Promise<string> }): void;
+    emit(name: 'workspace:recover-child:v1', request: { id: string; terminal: string; result?: Promise<object> }): void;
+    emit(name: 'workspace:delegation-access:v1', request: { enabled?: boolean | 'reconnect'; result?: Promise<string> }): void;
     emit(name: 'workspace:manual-forwarding:v1', request: { enabled?: boolean; current?: boolean }): void;
     emit(name: 'workspace:can-sleep:v1', request: { allowed?: boolean }): void;
   };
@@ -222,11 +223,17 @@ export default function installResponsePreview(pi: Pi): void {
           void Promise.resolve(selection.sent).then(sent => socket.end(JSON.stringify({ sent: sent === true })), () => socket.end('{"sent":false}'));
           return;
         }
+        if (request?.command === 'recover-child') {
+          const state: { id: string; terminal: string; result?: Promise<object> } = { id: request.id, terminal: request.terminal };
+          if (session) pi.events?.emit('workspace:recover-child:v1', state);
+          void Promise.resolve(state.result).then(value => socket.end(`${JSON.stringify(value ?? {})}\n`), () => socket.end('{}\n'));
+          return;
+        }
         if (request?.command === 'delegation-access') {
-          if (!session || !process.env.WORKSPACE_DELEGATION_ID || (request.enabled !== undefined && typeof request.enabled !== 'boolean')) {
+          if (!session || !process.env.WORKSPACE_DELEGATION_ID || (request.enabled !== undefined && request.enabled !== 'reconnect' && typeof request.enabled !== 'boolean')) {
             socket.end('{"error":"invalid-access-request"}'); return;
           }
-          const state: { enabled?: boolean; result?: Promise<string> } = { enabled: request.enabled };
+          const state: { enabled?: boolean | 'reconnect'; result?: Promise<string> } = { enabled: request.enabled };
           pi.events?.emit('workspace:delegation-access:v1', state);
           void Promise.resolve(state.result).then(access => socket.end(JSON.stringify({ access })), () => socket.end('{"error":"access-unavailable"}'));
           return;

@@ -83,10 +83,13 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       webContents.send('agent:activity-changed');
     };
     let delegation = false;
+    let connected = !nested;
     mock('agent:subagent-delegation', (_event, workspace, taskId, id, enabled) => {
       if (workspace !== root || taskId !== 'rollout') throw new Error('Unexpected delegation scope.');
       if (id === leaf.id) return 'limit';
       if (id !== childId) throw new Error('Unexpected delegation target.');
+      if (enabled === 'reconnect') connected = true;
+      if (!connected) throw new Error('Reload both original sessions.');
       if (typeof enabled === 'boolean') delegation = enabled;
       return delegation ? 'enabled' : 'disabled';
     });
@@ -94,6 +97,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
     globalThis.sentReplies = [];
     mock('agent:subagent-replies', (_event, workspace, taskId, id, ref) => {
       if (workspace !== root || taskId !== 'rollout' || id !== childId) throw new Error('Unexpected reply target.');
+      if (ref && globalThis.failDelivery) throw new Error('Delivery not confirmed. Check the parent conversation before retrying.');
       if (ref) { sentReplies.push(ref); return []; }
       return ['latest', 'earlier'].map((entryId, i) => ({ entryId, sessionId: 'session', timestamp: `2026-12-15T1${5 - i}:25:00Z`,
         label: i ? 'API choice and migration notes' : 'Review complete. The rollout checklist is ready for approval.', truncated: false }));
@@ -192,6 +196,8 @@ test('a coordinator navigates both ways and sends one chosen reply without enabl
   const tab = name => page.getByRole('tab', { name, exact: true });
   const actions = name => page.getByRole('button', { name, exact: true });
   await actions('Subagents').first().press('Enter');
+  await actions('Reconnect Fixture reviewer').click();
+  await page.getByRole('button', { name: 'Allow delegation for Fixture reviewer', pressed: false }).waitFor();
   const toggle = actions('Allow delegation for Fixture reviewer');
   await toggle.click();
   await page.getByRole('button', { name: 'Allow delegation for Fixture reviewer', pressed: true }).waitFor();
@@ -201,6 +207,9 @@ test('a coordinator navigates both ways and sends one chosen reply without enabl
   await assertFocus(actions('Subagents').first());
   await tab('Fixture reviewer').click();
   await actions('Parent agent').first().press('Enter');
+  const permission = pressed => page.getByRole('button', { name: 'Allow creating subagents', pressed });
+  await permission(false).click();
+  await permission(true).waitFor();
   const off = page.getByRole('button', { name: 'Forward manual exchanges', pressed: false });
   await off.waitFor();
   await actions('Send to parent…').click();
@@ -228,12 +237,20 @@ test('a coordinator navigates both ways and sends one chosen reply without enabl
   if (screenshots) await dialog.screenshot({ path: path.join(screenshots, 'send-reply-dark.png'), animations: 'disabled', scale: 'css' });
   await window.evaluate(view => view.setContentSize(480, 560));
   await page.waitForFunction(() => innerWidth === 480 && innerHeight === 560);
+  await desktop.evaluate(() => { globalThis.failDelivery = true; });
+  await actions('Send').click();
+  const warning = dialog.getByRole('alert');
+  await warning.getByText('Delivery not confirmed', { exact: true }).waitFor();
+  await warning.getByText(/Check the parent conversation/).waitFor();
+  assert.ok(await warning.locator('svg').isVisible());
   await capture(dialog, 'send-reply-small', 480, 560);
   await actions('Cancel').click();
   await window.evaluate((view, [w, h]) => view.setContentSize(w, h), original);
   await tab('Fixture reviewer').click();
   await actions('Parent agent').first().press('Enter');
   await off.waitFor();
+  await permission(true).click();
+  await permission(false).waitFor();
   assert.deepEqual(await desktop.evaluate(() => sentReplies), [{ sessionId: 'session', entryId: 'earlier', comment: 'API choice' }]);
   await page.keyboard.press('Escape');
   await assertFocus(actions('Parent agent').first());
@@ -245,6 +262,8 @@ test('a coordinator navigates both ways and sends one chosen reply without enabl
   await page.getByRole('tab', { name: 'Leaf', selected: true }).waitFor();
   await page.getByRole('dialog', { name: 'Subagents' }).waitFor({ state: 'hidden' });
   await actions('Parent agent').last().press('Enter');
+  await page.getByText('Depth limit', { exact: true }).waitFor();
+  assert.equal(await permission(false).isDisabled(), true);
   await assertFocus(actions('Go to parent agent'));
   await page.keyboard.press('Enter');
   await page.getByRole('tab', { name: 'Fixture reviewer', selected: true }).waitFor();

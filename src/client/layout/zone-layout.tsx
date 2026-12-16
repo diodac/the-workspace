@@ -1,5 +1,7 @@
 import { Button } from '@/ui/shadcn/button';
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
+import type { ScreenTabColor } from '../../shared/screen-tabs';
+import { ScreenTabColorPicker } from './screen-tab-color-picker';
+import { Popover, PopoverAnchor, PopoverClose, PopoverContent, PopoverTrigger } from '@/ui/shadcn/popover';
 import { Columns2, Maximize, Minimize, Plus, Rows2, X } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, MouseEventHandler, PointerEvent, ReactNode } from 'react';
@@ -33,6 +35,7 @@ interface ZoneLayoutProps<Module> {
   renderTabIcon?(module: ZoneModule<Module>): ReactNode;
   showTabMenu(x: number, y: number, canDetach: boolean, attachment: string | undefined, module: ZoneModule<Module>, zoneId: string): Promise<TabMenuAction | null>;
   onOpenPiHistory?(moduleId: string, ref: PiHistoryRef): void;
+  onColorModule(moduleId: string, color?: ScreenTabColor): void;
   onRenameModule(moduleId: string, title?: string): void;
   moduleSignals?(module: ZoneModule<Module>): readonly ViewSignal[];
   moduleReference?(module: Module): string | undefined;
@@ -192,7 +195,7 @@ const dropZone = (target: EventTarget | null) => target instanceof Element
   ? target.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
 
 export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
-  onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule,
+  onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule, onColorModule,
   renderTabIcon, moduleSignals, moduleReference, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
   const prefix = useId();
   const { setHint, moduleId: referencedModule } = useModuleReferences();
@@ -202,6 +205,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   const attachments = useRef(new Map<string, string>());
   const [restarts, setRestarts] = useState<Record<string, number>>({});
   const [target, setTarget] = useState<string>();
+  const [colorEditor, setColorEditor] = useState<string>();
   const [nameEditor, setNameEditor] = useState<{ id: string; title: string; customized: boolean }>();
   const [closeActions, setCloseActions] = useState(() => new Map<string, ModuleCloseAction>());
   const setCloseAction: SetCloseAction = useCallback((id, action) => {
@@ -220,6 +224,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
       const attachment = attachments.current.get(module.id);
       const action = await showTabMenu(x, y, canDetach, attachment, module, zoneId);
       if (action === 'rename') setNameEditor({ id: module.id, title, customized: module.title !== undefined });
+      else if (action === 'set-color') setColorEditor(module.id);
       else if (action === 'detach' && canDetach) onCloseModule(zoneId, module.id);
       else if (action === 'restart-pi' && attachment) {
         const current = attachments.current.get(module.id);
@@ -330,7 +335,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                 const panel = panelId(module.id);
                 const selected = module.id === activeId;
                 const indicatorId = signals?.length ? `${panel}-indicator` : undefined;
-                return <div key={module.id} className="zone-tab" data-active={selected}>
+                const tab = <div className="zone-tab" data-active={selected} data-tab-color={module.color}>
                   <ModuleReference moduleId={moduleReference?.(module.value)}>{(reference) => <button {...reference}
                     type="button" id={triggerId} role="tab" aria-selected={selected} aria-controls={panel}
                     aria-label={title} aria-describedby={indicatorId} aria-haspopup="menu"
@@ -371,6 +376,16 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                   <span id={`${panel}-actions`} />
                   {!customClose && closeButton(module.id, title)}
                 </div>;
+                return <Popover key={module.id} open={!hidden && colorEditor === module.id}
+                  onOpenChange={open => { if (!open) setColorEditor(undefined); }}>
+                  <PopoverAnchor asChild>{tab}</PopoverAnchor>
+                  <ScreenTabColorPicker title={title} color={module.color}
+                    focusTab={() => document.getElementById(triggerId)?.focus()}
+                    pick={color => {
+                      onColorModule(module.id, color);
+                      setColorEditor(undefined);
+                    }} />
+                </Popover>;
               })}
             </ZoneTabStrip>}
           <div role="group" aria-label="Zone layout" className="zone-controls">{controls}</div>
