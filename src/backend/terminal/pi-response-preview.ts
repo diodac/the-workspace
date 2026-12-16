@@ -36,7 +36,8 @@ type AppHostRequest = {
 type Pi = {
   events?: {
     on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void;
-    emit(name: 'workspace:send-to-parent:v1', request: { answer: string; sent?: Promise<boolean> }): void;
+    emit(name: 'workspace:send-to-parent:v1', request: { answer: string; comment?: string; sent?: Promise<boolean> }): void;
+    emit(name: 'workspace:delegation-access:v1', request: { enabled?: boolean; result?: Promise<string> }): void;
     emit(name: 'workspace:manual-forwarding:v1', request: { enabled?: boolean; current?: boolean }): void;
     emit(name: 'workspace:can-sleep:v1', request: { allowed?: boolean }): void;
   };
@@ -213,10 +214,21 @@ export default function installResponsePreview(pi: Pi): void {
           // Resolve the selection again in the live branch; never send renderer-supplied text.
           const choice = request.ref?.sessionId === sessionId && choices.find(item => item.entryId === request.ref.entryId);
           if (!choice) { socket.end('{"error":"reply-unavailable"}'); return; }
-          const selection: { answer: string; sent?: Promise<boolean> } = { answer: choice.answer };
+          const { comment } = request.ref;
+          if (comment !== undefined && (typeof comment !== 'string' || comment.length > 2000)) { socket.end('{"error":"invalid-comment"}'); return; }
+          const selection: { answer: string; comment?: string; sent?: Promise<boolean> } = { answer: choice.answer, comment };
           socket.setTimeout(17_000);
           pi.events?.emit('workspace:send-to-parent:v1', selection);
           void Promise.resolve(selection.sent).then(sent => socket.end(JSON.stringify({ sent: sent === true })), () => socket.end('{"sent":false}'));
+          return;
+        }
+        if (request?.command === 'delegation-access') {
+          if (!session || !process.env.WORKSPACE_DELEGATION_ID || (request.enabled !== undefined && typeof request.enabled !== 'boolean')) {
+            socket.end('{"error":"invalid-access-request"}'); return;
+          }
+          const state: { enabled?: boolean; result?: Promise<string> } = { enabled: request.enabled };
+          pi.events?.emit('workspace:delegation-access:v1', state);
+          void Promise.resolve(state.result).then(access => socket.end(JSON.stringify({ access })), () => socket.end('{"error":"access-unavailable"}'));
           return;
         }
         if (request?.command === 'manual-forwarding') {

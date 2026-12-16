@@ -43,8 +43,33 @@ export function discoverSubagentTabs(layout: { tree: ZoneTree<TaskModule>; seenS
     ? layout : { tree, seenSubagents: [...seen] };
 }
 
-export function SubagentMenu({ children, signalsFor, moduleIdFor, onSelect }: {
-  children: Subagent[];
+function DelegationToggle({ root, taskId, child }: { root: string; taskId: string; child: Subagent }) {
+  const [access, setAccess] = useState<'enabled' | 'disabled' | 'limit'>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void window.workspace.subagentDelegation(root, taskId, child.id).then(value => {
+      if (live) setAccess(value);
+    }, reason => { if (live) setError(displayError(reason)); });
+    return () => { live = false; };
+  }, [root, taskId, child.id]);
+  async function toggle() {
+    setBusy(true);
+    setError('');
+    try { setAccess(await window.workspace.subagentDelegation(root, taskId, child.id, access !== 'enabled')); }
+    catch (reason) { setError(displayError(reason)); }
+    finally { setBusy(false); }
+  }
+  const label = access === 'limit' ? 'Depth limit' : access === 'enabled' ? 'Delegation on' : access === 'disabled' ? 'Delegation off' : error ? 'Unavailable' : 'Checking…';
+  return <button type="button" className="zone-module-option shrink-0 text-muted-foreground disabled:cursor-default"
+    aria-label={`Allow delegation for ${child.name}`} aria-pressed={access === 'enabled'} disabled={!access || access === 'limit' || busy}
+    title={error || (access === 'limit' ? 'Inherited delegation depth limit reached' : 'Allow this agent to delegate work to its own subagents')}
+    onClick={() => void toggle()}>{error ? 'Unavailable' : label}</button>;
+}
+
+export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, onSelect }: {
+  root: string; taskId: string; children: Subagent[];
   signalsFor(child: Subagent): readonly ViewSignal[];
   moduleIdFor(child: Subagent): string | undefined;
   onSelect(child: Subagent): void;
@@ -59,22 +84,26 @@ export function SubagentMenu({ children, signalsFor, moduleIdFor, onSelect }: {
       onCloseAutoFocus={(event) => { if (navigated.current) event.preventDefault(); }}>
       {children.map((child) => {
         const signals = signalsFor(child);
-        return <ModuleReference key={child.id} moduleId={moduleIdFor(child)}>
+        return <div key={child.id} className="flex min-w-0 items-center">
+          <ModuleReference moduleId={moduleIdFor(child)}>
           {(events) => <PopoverClose {...events} title={child.name} aria-label={child.name} aria-description={describeSignals(signals)}
-            className="zone-module-option flex items-center gap-2" onClick={() => {
+            className="zone-module-option flex min-w-0 flex-1 items-center gap-2" onClick={() => {
               navigated.current = true;
               onSelect(child);
             }}>
             <SignalIndicators signals={signals} />
             <span className="min-w-0 truncate">{child.name}</span>
           </PopoverClose>}
-        </ModuleReference>;
+          </ModuleReference>
+          <DelegationToggle root={root} taskId={taskId} child={child} />
+        </div>;
       })}
     </PopoverContent>
   </Popover>;
 }
 
 function ParentReplyPicker({ root, taskId, childId }: { root: string; taskId: string; childId: string }) {
+  const [comment, setComment] = useState('');
   const [choices, setChoices] = useState<SubagentReply[]>();
   const [choice, setChoice] = useState<SubagentReply>();
   const [busy, setBusy] = useState(false);
@@ -85,7 +114,8 @@ function ParentReplyPicker({ root, taskId, childId }: { root: string; taskId: st
     setStatus('');
     try {
       const replies = await window.workspace.subagentReplies(root, taskId, childId,
-        selected && { sessionId: selected.sessionId, entryId: selected.entryId });
+        selected && { sessionId: selected.sessionId, entryId: selected.entryId, ...(comment.trim() && { comment: comment.trim() }) });
+      setComment('');
       setChoices(selected ? undefined : replies);
       setChoice(undefined);
       if (selected) setStatus('Sent to parent.');
@@ -105,6 +135,10 @@ function ParentReplyPicker({ root, taskId, childId }: { root: string; taskId: st
         </label>
         {choice && <p className="break-words text-muted-foreground">{choice.label}{choice.label.length === 160 && '…'}
           {choice.truncated && <strong className="block">Only the first 24k characters will be sent.</strong>}</p>}
+        <label>Comment for parent (optional)
+          <textarea className="mt-1 w-full resize-none bg-background" rows={3} maxLength={2000} disabled={busy}
+            value={comment} onChange={event => setComment(event.target.value)} />
+        </label>
         <button type="button" className="action" disabled={!choice || busy} onClick={() => void request(choice)}>Send selected reply once</button>
       </div>}
     {status && <p role="status" className="max-w-64 px-2 py-1 text-muted-foreground">{status}</p>}

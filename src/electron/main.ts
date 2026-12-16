@@ -632,9 +632,16 @@ app.whenReady().then(async () => {
     requireApplicationWindow(event);
     if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTaskId(taskId) || !isTerminalKey(subagentId)) throw new Error('Invalid subagent.');
     if (ref === undefined) return server.subagentReplies(activeRoot, taskId, subagentId);
-    const { sessionId, entryId } = (ref ?? {}) as { sessionId?: unknown; entryId?: unknown };
-    if (!isPiLinkId(sessionId) || !isPiLinkId(entryId)) throw new Error('Invalid subagent response.');
-    return server.subagentReplies(activeRoot, taskId, subagentId, { sessionId, entryId });
+    const { sessionId, entryId, comment } = (ref ?? {}) as { sessionId?: unknown; entryId?: unknown; comment?: unknown };
+    if (!isPiLinkId(sessionId) || !isPiLinkId(entryId) || (comment !== undefined && (typeof comment !== 'string' || comment.length > 2000))) throw new Error('Invalid subagent response.');
+    return server.subagentReplies(activeRoot, taskId, subagentId, { sessionId, entryId, comment });
+  });
+  ipcMain.handle(channels.subagentDelegation, (event, root: unknown, taskId: unknown, subagentId: unknown, enabled: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof taskId !== 'string' || !isTaskId(taskId) || !isTerminalKey(subagentId) || (enabled !== undefined && typeof enabled !== 'boolean')) {
+      throw new Error('Invalid subagent delegation request.');
+    }
+    return server.subagentDelegation(activeRoot, taskId, subagentId, enabled);
   });
   ipcMain.handle(channels.subagentForwarding, (event, root: unknown, taskId: unknown, subagentId: unknown, enabled: unknown) => {
     requireApplicationWindow(event);

@@ -82,6 +82,14 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
       activity = update;
       webContents.send('agent:activity-changed');
     };
+    let delegation = false;
+    mock('agent:subagent-delegation', (_event, workspace, taskId, id, enabled) => {
+      if (workspace !== root || taskId !== 'rollout') throw new Error('Unexpected delegation scope.');
+      if (id === leaf.id) return 'limit';
+      if (id !== childId) throw new Error('Unexpected delegation target.');
+      if (typeof enabled === 'boolean') delegation = enabled;
+      return delegation ? 'enabled' : 'disabled';
+    });
     let forwarding = !nested;
     globalThis.sentReplies = [];
     mock('agent:subagent-replies', (_event, workspace, taskId, id, ref) => {
@@ -163,19 +171,30 @@ test('a coordinator navigates both ways and sends one chosen reply without enabl
   const { desktop, page } = await openFixture(t, { nested: true });
   const tab = name => page.getByRole('tab', { name, exact: true });
   const actions = name => page.getByRole('button', { name, exact: true });
+  await actions('Subagents').first().press('Enter');
+  const toggle = actions('Allow delegation for Fixture reviewer');
+  await toggle.click();
+  await page.getByRole('button', { name: 'Allow delegation for Fixture reviewer', pressed: true }).waitFor();
+  await toggle.click();
+  await page.getByRole('button', { name: 'Allow delegation for Fixture reviewer', pressed: false }).waitFor();
+  await page.keyboard.press('Escape');
+  await assertFocus(actions('Subagents').first());
   await tab('Fixture reviewer').click();
   await actions('Parent agent').first().press('Enter');
   const off = page.getByRole('button', { name: 'Forward manual exchanges', pressed: false });
   await off.waitFor();
   await actions('Send to parent…').click();
   await page.getByRole('combobox', { name: /Choose a reply/ }).selectOption('earlier');
+  await page.getByRole('textbox', { name: /Comment for parent/ }).fill('  API choice  ');
   await actions('Send selected reply once').click();
   await page.getByText('Sent to parent.', { exact: true }).waitFor();
   await off.waitFor();
-  assert.deepEqual(await desktop.evaluate(() => sentReplies), [{ sessionId: 'session', entryId: 'earlier' }]);
+  assert.deepEqual(await desktop.evaluate(() => sentReplies), [{ sessionId: 'session', entryId: 'earlier', comment: 'API choice' }]);
   await page.keyboard.press('Escape');
   await assertFocus(actions('Parent agent').first());
   await actions('Subagents').last().press('Enter');
+  await page.getByText('Depth limit', { exact: true }).waitFor();
+  assert.equal(await actions('Allow delegation for Leaf').isDisabled(), true);
   await assertFocus(actions('Leaf'));
   await page.keyboard.press('Enter');
   await page.getByRole('tab', { name: 'Leaf', selected: true }).waitFor();

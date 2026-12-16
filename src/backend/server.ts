@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative, sep } from 'node:path';
 import type { BrowserTaskDirectory } from '../shared/browser';
-import type { BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiConversationOpened, PiTarget, TaskPiStarted, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
+import type { SubagentReplySelection, BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiConversationOpened, PiTarget, TaskPiStarted, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
 import { isPiLinkId, isTaskId, livePiLink, parsePiSessionReference, piConversationLink, taskLink, type PiConversationResult, type PiNavigationLink, type PiResponseRef, type WorkspaceLinkResult } from '../shared/workspace-links';
 import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status';
 import { createRepositorySync } from './repository-sync';
@@ -21,7 +21,7 @@ import { createWorkspaceCli } from './workspace-cli';
 import type { WorkspaceReader, WorkspaceWriter } from './workspace-cli';
 import { createTerminalSessions } from './terminal/sessions';
 import type { RestartConfirmation } from './terminal/pi-restart';
-import { appendPiDraft, appendPiFileDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse, subagentForwarding, subagentReplies } from './terminal/pi-channel';
+import { appendPiDraft, appendPiFileDraft, appendPiHistoryDraft, closePiMcpApp, insertPiDraft, readPiViewState, readPiResponse, subagentDelegation, subagentForwarding, subagentReplies } from './terminal/pi-channel';
 import { hasPiFeature, type PiLaunchProfile } from './terminal/pi-launch';
 import { exportPiHistory, readPiHistory } from './terminal/pi-history';
 import type { PiHistory, PiHistoryRef } from '../shared/pi-history';
@@ -82,7 +82,8 @@ type Commands = {
   'pi.close-mcp-app': { request: { attachment: string; id: string }; response: void };
   'pi.subagent-mcp-apps': { request: { root: string; taskId: string }; response: { subagentId: string; apps: Awaited<ReturnType<typeof readPiViewState>>['apps'] | null }[] };
   'pi.close-subagent-mcp-app': { request: { root: string; taskId: string; subagentId: string; id: string }; response: void };
-  'pi.subagent-replies': { request: { root: string; taskId: string; subagentId: string; ref?: PiResponseRef }; response: Awaited<ReturnType<typeof subagentReplies>> };
+  'pi.subagent-replies': { request: { root: string; taskId: string; subagentId: string; ref?: SubagentReplySelection }; response: Awaited<ReturnType<typeof subagentReplies>> };
+  'pi.subagent-delegation': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: Awaited<ReturnType<typeof subagentDelegation>> };
   'pi.subagent-forwarding': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: boolean };
   'pi.insert-draft': { request: { root: string; taskId: string; text: string; target?: PiTarget }; response: void };
   'pi.append-draft': Commands['pi.insert-draft'];
@@ -261,6 +262,10 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   bus.register('pi.subagent-replies', async ({ root, taskId, subagentId, ref }) => {
     const channel = await terminal.findPiChannel(root, taskId, { kind: 'subagent', id: subagentId });
     return subagentReplies(channel, ref, () => { if (active?.root !== root) throw new Error('The active workspace changed.'); });
+  });
+  bus.register('pi.subagent-delegation', async ({ root, taskId, subagentId, enabled }) => {
+    const channel = await terminal.findPiChannel(root, taskId, { kind: 'subagent', id: subagentId });
+    return subagentDelegation(channel, enabled, () => { if (active?.root !== root) throw new Error('The active workspace changed.'); });
   });
   bus.register('pi.subagent-forwarding', async ({ root, taskId, subagentId, enabled }) => {
     const channel = await terminal.findPiChannel(root, taskId, { kind: 'subagent', id: subagentId });
@@ -545,7 +550,8 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     updateTag: (root: string, id: string, action: 'add' | 'remove', tag: string) => bus.execute('workspace.update-tag', { root, id, action, tag }),
     readTask: (root: string, id: string) => bus.execute('workspace.read-task', { root, id }),
     listSubagents: terminal.listSubagents,
-    subagentReplies: (root: string, taskId: string, subagentId: string, ref?: PiResponseRef) => bus.execute('pi.subagent-replies', { root, taskId, subagentId, ref }),
+    subagentReplies: (root: string, taskId: string, subagentId: string, ref?: SubagentReplySelection) => bus.execute('pi.subagent-replies', { root, taskId, subagentId, ref }),
+    subagentDelegation: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-delegation', { root, taskId, subagentId, enabled }),
     subagentForwarding: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-forwarding', { root, taskId, subagentId, enabled }),
     onSubagentsChanged: (listener: (root: string) => void) => bus.subscribe('agent.subagents-changed', listener),
     getAgentActivity: terminal.getActivity,

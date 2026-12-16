@@ -285,7 +285,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     if (!parent && !direct?.length) return null;
     return <>{child && parent && <ParentAgentMenu root={root} taskId={task.id} childId={child.id} parentModuleId={parentModuleId}
       onNavigate={() => goToAgent(zoneId, parent, matches)} />}
-    {!!direct?.length && <SubagentMenu children={direct} signalsFor={subagentSignals} moduleIdFor={({ id }) => {
+    {!!direct?.length && <SubagentMenu root={root} taskId={task.id} children={direct} signalsFor={subagentSignals} moduleIdFor={({ id }) => {
       const value = childValue(id);
       return findZone(tree, ({ modules }) => modules.some((entry) => entry.value === value))?.modules.find((entry) => entry.value === value)?.id;
     }} onSelect={({ id }) => {

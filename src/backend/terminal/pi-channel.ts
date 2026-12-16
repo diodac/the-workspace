@@ -1,6 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
+import type { SubagentReplySelection } from '../../shared/desktop-api';
 import { isPiLinkId, type PiResponseRef } from '../../shared/workspace-links';
 import { readMcpApps } from '../../shared/mcp-app';
 import { readPiSleepPoint, type PiSleepPoint } from './pi-sleep-store';
@@ -13,12 +14,12 @@ type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
   | { command: 'snapshot-history'; sessionId: string; destination: string }
   | { command: 'append-history-draft'; sessionId: string; text: string }
   | { command: 'append-file-draft'; sessionId: string; path: string; version: string }
-  | { command: 'parent-replies'; ref?: PiResponseRef }
-  | { command: 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
+  | { command: 'parent-replies'; ref?: SubagentReplySelection }
+  | { command: 'delegation-access' | 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
   | { command: 'prepare-sleep' | 'prepare-restart' } | ({ command: 'sleep' | 'restart' } & PiSleepPoint);
 
 type PiReply = { replies?: unknown; sent?: unknown; markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown;
-  saved?: unknown; forwarding?: unknown; sessionId?: unknown; point?: unknown; sleeping?: unknown; restarting?: unknown; reason?: unknown; fileKind?: unknown };
+  saved?: unknown; access?: unknown; forwarding?: unknown; sessionId?: unknown; point?: unknown; sleeping?: unknown; restarting?: unknown; reason?: unknown; fileKind?: unknown };
 
 const restartReasons = {
   'integration-unavailable': 'The Workspace restart integration is not active in this terminal.',
@@ -106,7 +107,7 @@ export async function requestPiRestart(path: string, point: PiSleepPoint): Promi
   return reason ? { accepted: false, reason } : undefined;
 }
 
-export async function subagentReplies(path: string, ref?: PiResponseRef, checkScope?: () => void) {
+export async function subagentReplies(path: string, ref?: SubagentReplySelection, checkScope?: () => void) {
   const reply = await request(path, { command: 'parent-replies', ref }, 96 * 1024, ref ? 18_000 : 2000, checkScope);
   if (ref) {
     if (reply?.sent !== true) throw new Error('Delivery not confirmed. Check the parent conversation before retrying.');
@@ -118,6 +119,13 @@ export async function subagentReplies(path: string, ref?: PiResponseRef, checkSc
       || typeof item.truncated !== 'boolean') throw new Error('Invalid subagent reply.');
     return { sessionId: item.sessionId, entryId: item.entryId, label: item.label as string, truncated: item.truncated as boolean };
   });
+}
+
+export async function subagentDelegation(path: string, enabled: boolean | undefined, checkScope: () => void): Promise<'enabled' | 'disabled' | 'limit'> {
+  const reply = await request(path, { command: 'delegation-access', enabled }, 1024, 3000, checkScope);
+  const access = reply?.access;
+  if (access !== 'enabled' && access !== 'disabled' && access !== 'limit') throw new Error('Delegation controls unavailable. Check workspace settings or start a new subagent.');
+  return access;
 }
 
 export async function subagentForwarding(path: string, enabled?: boolean): Promise<boolean> {
