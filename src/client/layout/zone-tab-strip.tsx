@@ -3,7 +3,9 @@ import { Check, ChevronDown } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { describeSignals, SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 
-type Tab = { id: string; title: string; triggerId: string; signals?: readonly ViewSignal[]; customClose: boolean };
+import type { ZoneModule } from './zone-tree';
+
+type Tab = { module: ZoneModule<unknown>; id: string; title: string; triggerId: string; signals?: readonly ViewSignal[]; customClose: boolean };
 
 function revealTab(list: HTMLElement, tab: HTMLElement) {
   const visible = list.getBoundingClientRect();
@@ -89,7 +91,7 @@ export function ZoneTabStrip({ tabs, activeId, onSelect, renderClose, children }
           {tabs.map((tab, index) => {
             const { id, title, triggerId, signals } = tab;
             return <div key={id} className="flex items-center gap-1" onFocus={() => { focusedRow.current = { id, index }; }}>
-              <Popover.Close title={title} aria-label={title} data-zone-tab-choice
+              <Popover.Close title={title} aria-label={title} data-zone-tab-choice data-tab-color={tab.module.color}
                 aria-description={describeSignals(signals)} aria-current={id === activeId || undefined}
                 className="zone-module-option flex min-w-0 flex-1 items-center gap-2" onClick={() => {
                   picked.current = true;

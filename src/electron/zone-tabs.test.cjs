@@ -299,6 +299,19 @@ test('module colors are solid and use contrasting text without selecting the tab
     assert.notEqual(style[1], 'rgba(0, 0, 0, 0)');
     assert.equal(style[2], scheme === 'light' ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)');
   }
+  await focused(pi);
+  await pi.evaluate(label => { label.parentElement.style.colorScheme = ''; });
+  await page.addStyleTag({ content: 'div:has(> .zone-tabs) { max-width: 180px } .zone-tab { min-width: 150px }' });
+  const overflow = left.getByRole('button', { name: /show zone tabs/ });
+  await overflow.click();
+  const choices = page.getByRole('dialog', { name: 'Zone tabs' });
+  const choice = button(choices, taskId);
+  await choice.hover();
+  const colors = element => [getComputedStyle(element).backgroundColor, getComputedStyle(element).color];
+  assert.deepEqual(await choice.evaluate(colors), await pi.locator('..').evaluate(colors));
+  assert.equal(await button(choices, 'Files').getAttribute('data-tab-color'), null);
+  await page.keyboard.press('Escape');
+  await focused(overflow);
   await pi.press('Shift+F10');
   await picker.getByRole('button', { name: 'No color' }).click();
   assert.equal(await pi.evaluate(label => label.parentElement.hasAttribute('data-tab-color')), false);

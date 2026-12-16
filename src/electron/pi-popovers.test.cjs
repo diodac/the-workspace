@@ -284,6 +284,29 @@ test('a late Pi attachment does not take focus from an already open popover', { 
     'Connecting Pi must not close the popover or steal its keyboard focus');
 });
 
+test('Subagents closes only the chosen child after confirmation without selecting it', { timeout: 20_000 }, async t => {
+  const { page, terminalCalls } = await openFixture(t);
+  const child = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
+  await child.waitFor();
+  await page.getByRole('button', { name: 'Subagents', exact: true }).click();
+  const menu = page.getByRole('dialog', { name: 'Subagents' });
+  const close = menu.getByRole('button', { name: 'Close Fixture reviewer', exact: true });
+  const messages = [];
+  page.on('dialog', async dialog => {
+    messages.push(dialog.message());
+    if (messages.length === 1) await dialog.dismiss();
+    else await dialog.accept();
+  });
+  await close.click();
+  assert.equal(await child.getAttribute('aria-selected'), 'false');
+  assert.deepEqual((await terminalCalls.jsonValue()).ended, []);
+  await close.press('Enter');
+  await child.waitFor({ state: 'detached' });
+  assert.deepEqual(messages, Array(2).fill('End this session and close its terminal tab?'));
+  assert.deepEqual((await terminalCalls.jsonValue()).ended, [`subagent:${childId}`]);
+  await page.getByRole('tab', { name: 'rollout', exact: true, selected: true }).waitFor();
+});
+
 test('the close button removes a disconnected subagent tab without ending a session', { timeout: 20_000 }, async t => {
   const { page, terminalCalls } = await openFixture(t, { disconnectSubagent: true });
   const childTab = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
@@ -321,6 +344,7 @@ test('a detached subagent and overflowed module show the same live signals as th
   await page.getByRole('button', { name: 'Subagents', exact: true }).press('Enter');
   const subagent = page.getByRole('dialog', { name: 'Subagents' }).getByRole('button', { name: 'Fixture reviewer', exact: true });
   await subagent.locator(working).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Close Fixture reviewer', exact: true }).count(), 0);
   await subagent.locator(question).waitFor();
   assert.equal(await subagent.getAttribute('aria-description'), description);
   assert.equal(await subagent.evaluate(button => {

@@ -6,7 +6,7 @@ import { previewAsset, previewRequestPath, readPreviewFile } from './html-previe
 
 const scheme = 'workspace-html';
 protocol.registerSchemesAsPrivileged([{ scheme, privileges: { standard: true, secure: true, corsEnabled: true } }]);
-const htmlLimit = 512 * 1024;
+const htmlLimit = 16 * 1024 * 1024;
 const assetLimit = 8 * 1024 * 1024;
 
 type Entry = {

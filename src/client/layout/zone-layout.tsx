@@ -16,6 +16,7 @@ import type { ModuleState, SplitDirection, SplitPlacement, ZoneModule, ZoneTree 
 
 type ModuleChoice<Module> = { value: Module; label: string };
 export type ModuleCloseAction = { title: string; disabled: boolean; run: MouseEventHandler<HTMLButtonElement> };
+export type RenderModuleClose = (moduleId: string, title: string) => ReactNode;
 type SetCloseAction = (id: string, action?: ModuleCloseAction) => void;
 
 interface ZoneLayoutProps<Module> {
@@ -39,7 +40,7 @@ interface ZoneLayoutProps<Module> {
   onRenameModule(moduleId: string, title?: string): void;
   moduleSignals?(module: ZoneModule<Module>): readonly ViewSignal[];
   moduleReference?(module: Module): string | undefined;
-  renderTabActions?(module: ZoneModule<Module>, zoneId: string): ReactNode;
+  renderTabActions?(module: ZoneModule<Module>, zoneId: string, renderCustomClose: RenderModuleClose): ReactNode;
   moduleHandlesClose?(module: Module): boolean;
   renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; state?: ModuleState; restartRevision?: number; actionsHost: HTMLElement;
     setCloseAction(action?: ModuleCloseAction): void; onAttachmentChange(attachment?: string): void }): ReactNode;
@@ -208,6 +209,11 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   const [colorEditor, setColorEditor] = useState<string>();
   const [nameEditor, setNameEditor] = useState<{ id: string; title: string; customized: boolean }>();
   const [closeActions, setCloseActions] = useState(() => new Map<string, ModuleCloseAction>());
+  const renderCustomClose: RenderModuleClose = (id, title) => {
+    const action = closeActions.get(id);
+    return <ZoneIconButton label={`Close ${title}`} title={action?.title ?? 'Connecting…'}
+      disabled={!action || action.disabled} onClick={(event) => action?.run(event)}><X /></ZoneIconButton>;
+  };
   const setCloseAction: SetCloseAction = useCallback((id, action) => {
     setCloseActions((current) => {
       if (current.get(id) === action) return current;
@@ -321,12 +327,8 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
           {/* Zone tabs select on roving keys, enter on click, and leave selection alone when a drag starts.
               Radix Tabs select on mouse-down and only couple roving to selection via focus in automatic mode. */}
           {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
-            : <ZoneTabStrip tabs={tabs} activeId={activeId} renderClose={({ id, title, customClose }) => {
-              if (!customClose) return closeButton(id, title);
-              const action = closeActions.get(id);
-              return <ZoneIconButton label={`Close ${title}`} title={action?.title ?? 'Connecting…'}
-                disabled={!action || action.disabled} onClick={(event) => action?.run(event)}><X /></ZoneIconButton>;
-            }} onSelect={(moduleId) => {
+            : <ZoneTabStrip tabs={tabs} activeId={activeId} renderClose={({ id, title, customClose }) =>
+              customClose ? renderCustomClose(id, title) : closeButton(id, title)} onSelect={(moduleId) => {
               const module = modules.find((entry) => entry.id === moduleId);
               if (module) enterModule(module);
             }}>
@@ -372,7 +374,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                     {indicatorId && <span id={indicatorId} className="inline-flex shrink-0"><SignalIndicators signals={signals} /></span>}
                     <span className="min-w-0 truncate">{title}</span>
                   </button>}</ModuleReference>
-                  {renderTabActions?.(module, id)}
+                  {renderTabActions?.(module, id, renderCustomClose)}
                   <span id={`${panel}-actions`} />
                   {!customClose && closeButton(module.id, title)}
                 </div>;

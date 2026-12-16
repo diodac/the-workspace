@@ -38,6 +38,7 @@ export type TextFile = { path: string; text: string };
 export interface WorkspaceOperations {
   gitChanges(root: string, task: string): Promise<ChangedRepo[]>;
   gitPatch(root: string, task: string, request: PatchRequest): Promise<string>;
+  openWorkspaceFile(root: string, path: string): Promise<void>;
   listFiles(root: string, taskId: string | null, path: string | null): Promise<FileDirectory>;
   copyDroppedFiles(root: string, path: string): Promise<FileDropResult>;
   readFile(root: string, path: string): Promise<TextFile>;
@@ -243,6 +244,7 @@ export const channels = {
   jiraRemoveSettings: 'jira:remove-settings',
   gitChanges: 'workspace:git-changes', gitPatch: 'workspace:git-patch',
   listFiles: 'workspace:list-files',
+  openWorkspaceFile: 'workspace:open-file',
   copyDroppedFiles: 'workspace:copy-dropped-files',
   readFile: 'workspace:read-file',
   fileVersion: 'workspace:file-version',

@@ -1,4 +1,4 @@
-import { ChevronRight, ChevronUp, File, Folder, Paperclip, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react';
+import { ChevronRight, ChevronUp, ExternalLink, File, Folder, Paperclip, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react';
 import { ContextMenu } from 'radix-ui';
 import { lazy, Suspense, useContext, useEffect, useId, useRef, useState, type ComponentProps, type DragEvent, type ReactElement, type ReactNode } from 'react';
 import type { FileDirectory, TextFile } from '../../shared/desktop-api';
@@ -28,9 +28,10 @@ const skipReason = { exists: 'already exists', 'not-file': 'not a regular file',
 const fileAction = 'zone-module-option flex items-center gap-2 outline-none data-highlighted:bg-accent data-[state=open]:bg-accent data-disabled:pointer-events-none data-disabled:opacity-50';
 const fileMenu = 'zone-module-picker max-w-72';
 
-function FileEntryMenu({ children, name, recipients, busy, onAttach }: {
+function FileEntryMenu({ children, name, recipients, busy, onAttach, onOpen }: {
   children: ReactElement; name: string; recipients: readonly FileDraftRecipient[]; busy: boolean;
   onAttach(to: FileDraftRecipient): void;
+  onOpen(): void;
 }) {
   const label = <><Paperclip aria-hidden="true" className="size-3" />Attach to Pi draft</>;
   return <ContextMenu.Root modal={false}>
@@ -45,6 +46,9 @@ function FileEntryMenu({ children, name, recipients, busy, onAttach }: {
       </ContextMenu.Sub> : <ContextMenu.Item className={fileAction} disabled={busy || !recipients.length}
         onSelect={() => { if (recipients[0]) onAttach(recipients[0]); }}>{label}</ContextMenu.Item>}
       {!recipients.length && <ContextMenu.Label className="max-w-56 px-2 py-1 text-muted-foreground">Open a Pi conversation in this tab first.</ContextMenu.Label>}
+      <ContextMenu.Item className={fileAction} disabled={busy} onSelect={onOpen}>
+        <ExternalLink aria-hidden="true" className="size-3" />Open in Default App
+      </ContextMenu.Item>
     </ContextMenu.Content></ContextMenu.Portal>
   </ContextMenu.Root>;
 }
@@ -75,14 +79,18 @@ export function FileBrowser({ root, taskId, selected, onSelect, onOpenHtml, tool
   const [showFileList, setShowFileList] = useState(true);
   const [dropHighlighted, setDropHighlighted] = useState(false);
   const [copy, setCopy] = useState<{ directory: string; result?: FileDropResult; error?: string }>();
-  const [attachStatus, setAttachStatus] = useState<{ text: string; pending?: boolean; error?: boolean }>();
-  const attaching = useRef(false);
-  function attachFile(path: string, recipient: FileDraftRecipient) {
-    if (attaching.current) return;
-    attaching.current = true;
-    setAttachStatus({ text: 'Adding file to Pi draft…', pending: true });
-    void recipient.attach(path).then(kind => setAttachStatus({ text: kind === 'image' ? 'Image attached to the Pi draft.' : 'File reference added to the Pi draft.' }),
-      error => setAttachStatus({ text: displayError(error), error: true })).finally(() => { attaching.current = false; });
+  const [status, setStatus] = useState<{ text: string; pending?: boolean; error?: boolean }>();
+  const busy = useRef(false);
+  async function runAction(message: string, action: () => Promise<string | void>) {
+    if (busy.current) return;
+    busy.current = true;
+    setStatus({ text: message, pending: true });
+    try {
+      const text = await action();
+      setStatus(text ? { text } : undefined);
+    } catch (error) {
+      setStatus({ text: displayError(error), error: true });
+    } finally { busy.current = false; }
   }
   const fileListId = useId();
 
@@ -139,7 +147,6 @@ export function FileBrowser({ root, taskId, selected, onSelect, onOpenHtml, tool
   const markdown = opened && /\.(md|markdown|mdown)$/i.test(opened.path);
   const canvasFileAction = useContext(CanvasFileNavigation);
   const openCanvas = opened && canvasFileAction?.(opened.path);
-  const htmlPath = opened?.path;
   const find = useFileFind(opened ? JSON.stringify([root, opened.path, source]) : undefined);
   const copying = !!copy && !copy.result && !copy.error;
   const dropPath = listing && showFileList && !copying && typeof window.workspace.copyDroppedFiles === 'function'
@@ -187,7 +194,7 @@ export function FileBrowser({ root, taskId, selected, onSelect, onOpenHtml, tool
         }}
         className="w-[34%] min-w-16 max-w-64 overflow-auto border-r border-border p-1 data-[drop-highlighted=true]:bg-accent data-[drop-highlighted=true]:ring-2 data-[drop-highlighted=true]:ring-inset data-[drop-highlighted=true]:ring-primary-action">
         {copy && (copying || copy.directory === listing?.path) && <FileCopyStatus copy={copy} />}
-        {attachStatus && <p role={attachStatus.error ? 'alert' : 'status'} className={`break-words px-2 py-1 text-xs ${attachStatus.error ? 'text-destructive' : 'text-muted-foreground'}`}>{attachStatus.text}</p>}
+        {status && <p role={status.error ? 'alert' : 'status'} className={`break-words px-2 py-1 text-xs ${status.error ? 'text-destructive' : 'text-muted-foreground'}`}>{status.text}</p>}
         {!directoryLoad && <p className="p-2 text-xs">Loading files…</p>}
         {directoryLoad && 'error' in directoryLoad && <p role="alert" className="p-2 text-xs">{directoryLoad.error}</p>}
         {listing?.entries.length === 0 && <p className="p-2 text-xs text-muted-foreground">Empty folder</p>}
@@ -200,8 +207,12 @@ export function FileBrowser({ root, taskId, selected, onSelect, onOpenHtml, tool
               if (entry.kind === 'directory') navigate(entry.path);
               else { if (entry.path !== selected) setSourcePath(undefined); onSelect(entry.path); }
             }}><Icon aria-hidden="true" className="size-3 shrink-0" /><span className="truncate">{entry.name}</span></button>;
-          return entry.kind === 'directory' ? row : <FileEntryMenu key={entry.path} name={entry.name} busy={!!attachStatus?.pending}
-            recipients={fileRecipients} onAttach={recipient => attachFile(entry.path, recipient)}>{row}</FileEntryMenu>;
+          return entry.kind === 'directory' ? row : <FileEntryMenu key={entry.path} name={entry.name} busy={!!status?.pending}
+            recipients={fileRecipients} onOpen={() => runAction('Opening file…', () => window.workspace.openWorkspaceFile(root, entry.path))}
+            onAttach={recipient => runAction('Adding file to Pi draft…', async () => {
+              const kind = await recipient.attach(entry.path);
+              return kind === 'image' ? 'Image attached to the Pi draft.' : 'File reference added to the Pi draft.';
+            })}>{row}</FileEntryMenu>;
         })}
         {listing?.truncated && <p className="p-2 text-xs text-muted-foreground">Showing the first 3,000 entries.</p>}
       </div>
@@ -210,8 +221,8 @@ export function FileBrowser({ root, taskId, selected, onSelect, onOpenHtml, tool
           {selected && <span className="min-w-0 flex-1 truncate px-1" title={selected}>{selected.split('/').at(-1)}</span>}
           {markdown && <Button type="button" variant="compact-outline" size="status" className={toolbarButton} onClick={() => setSourcePath(source ? undefined : selected)}>{source ? 'Preview' : 'Source'}</Button>}
           {openCanvas && <Button type="button" variant="compact-outline" size="status" className={`${toolbarButton} shrink-0`} onClick={openCanvas}>Open in Canvas</Button>}
-          {onOpenHtml && isHtmlPreviewPath(htmlPath) && <Button type="button" variant="compact-outline" size="status"
-            className={`${toolbarButton} shrink-0`} onClick={() => onOpenHtml(htmlPath)}>Open in Browser</Button>}
+          {onOpenHtml && isHtmlPreviewPath(selected) && <Button type="button" variant="compact-outline" size="status"
+            className={`${toolbarButton} shrink-0`} onClick={() => onOpenHtml(selected)}>Open in Browser</Button>}
           {find.trigger}
           {toolbarEnd}
         </div>

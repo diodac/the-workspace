@@ -6,6 +6,7 @@ import { rmSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { resolveDefaultAppFile } from '../backend/workspace-files';
 import { pathToFileURL } from 'node:url';
 import { checkHerdrInstallation, createServer } from '../backend/server';
 import { channels, isAppTheme, isPiTarget, isTerminalContext, isTerminalKey, isTerminalTarget } from '../shared/desktop-api';
@@ -531,6 +532,15 @@ app.whenReady().then(async () => {
       throw new Error('Invalid file browser request.');
     }
     return server.listFiles(activeRoot, taskId, path);
+  });
+  ipcMain.handle(channels.openWorkspaceFile, async (event, root: unknown, path: unknown) => {
+    requireApplicationWindow(event);
+    if (!activeRoot || root !== activeRoot || typeof path !== 'string') throw new Error('Invalid file open request.');
+    const file = await resolveDefaultAppFile(activeRoot, path);
+    requireApplicationWindow(event);
+    if (root !== activeRoot) throw new Error('The active workspace changed.');
+    const error = await shell.openPath(file);
+    if (error) throw new Error(`Could not open the file in the default app: ${error}`);
   });
   let fileCopyInProgress = false;
   ipcMain.handle(channels.copyDroppedFiles, async (event, root: unknown, path: unknown, sources: unknown) => {

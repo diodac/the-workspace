@@ -84,6 +84,7 @@ const api: DesktopApi = {
   },
   gitChanges: (root, task) => ipcRenderer.invoke(channels.gitChanges, root, task),
   gitPatch: (root, task, request) => ipcRenderer.invoke(channels.gitPatch, root, task, request),
+  openWorkspaceFile: (root, path) => ipcRenderer.invoke(channels.openWorkspaceFile, root, path),
   listFiles: (root, task, path) => ipcRenderer.invoke(channels.listFiles, root, task, path),
   async copyDroppedFiles(root, path) {
     const drop = pendingFileDrop;
