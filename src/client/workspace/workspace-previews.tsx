@@ -63,8 +63,8 @@ export function useWorkspacePreviews<Module extends string, Layout extends Previ
   const { history, loading, error, setError, remember, selectFile, lifetime } = usePreviewHistory(key, setLayout);
   const imageRequest = useRef(0);
 
-  function openResponse(sourceId: string, { href, markdown }: { href: string; markdown: string }) {
-    remember({ kind: 'pi-response', href, markdown });
+  function openResponse(sourceId: string, { href, markdown }: { href: string; markdown: string }, subagentId?: string) {
+    remember({ kind: 'pi-response', href, markdown, subagentId });
     showPreview(sourceId, 'pi-response');
   }
 
@@ -97,10 +97,10 @@ export function useWorkspacePreviews<Module extends string, Layout extends Previ
     remember(entry);
   }
 
-  async function followPiLink(sourceId: string, { attachment, href, signal }: { attachment: string; href: string; signal: AbortSignal }) {
+  async function followPiLink(sourceId: string, { attachment, href, signal }: { attachment: string; href: string; signal: AbortSignal }, subagentId?: string) {
     const response = await requestPiResponse(window.workspace, attachment, href);
     if (signal.aborted) return;
-    if (response) return openResponse(sourceId, response);
+    if (response) return openResponse(sourceId, response, subagentId);
     const path = await window.workspace.resolvePiFileLink(attachment, href);
     if (path && !signal.aborted) reopen(sourceId, { kind: 'files', path });
   }

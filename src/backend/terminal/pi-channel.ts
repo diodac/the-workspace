@@ -117,7 +117,8 @@ export async function subagentReplies(path: string, ref?: SubagentReplySelection
   return reply.replies.map(item => {
     if (!isPiLinkId(item?.sessionId) || !isPiLinkId(item.entryId) || typeof item.label !== 'string' || item.label.length > 160
       || typeof item.truncated !== 'boolean') throw new Error('Invalid subagent reply.');
-    return { sessionId: item.sessionId, entryId: item.entryId, label: item.label as string, truncated: item.truncated as boolean };
+    const timestamp = typeof item.timestamp === 'string' && Number.isFinite(Date.parse(item.timestamp)) ? item.timestamp : undefined;
+    return { sessionId: item.sessionId, entryId: item.entryId, timestamp, label: item.label as string, truncated: item.truncated as boolean };
   });
 }
 

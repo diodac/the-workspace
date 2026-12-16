@@ -1,6 +1,7 @@
-import { CornerUpLeft, GitBranch } from 'lucide-react';
+import { ArrowLeftRight, CornerUpLeft, GitBranch, Send } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { Subagent, SubagentReply } from '../../shared/desktop-api';
+import type { Subagent } from '../../shared/desktop-api';
+import { ParentReplyDialog } from './parent-reply-dialog';
 import { ModuleReference } from '../layout/module-reference';
 import { addModule, findZone } from '../layout/zone-tree';
 import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
@@ -102,49 +103,6 @@ export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, 
   </Popover>;
 }
 
-function ParentReplyPicker({ root, taskId, childId }: { root: string; taskId: string; childId: string }) {
-  const [comment, setComment] = useState('');
-  const [choices, setChoices] = useState<SubagentReply[]>();
-  const [choice, setChoice] = useState<SubagentReply>();
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('');
-  async function request(selected?: SubagentReply) {
-    if (busy) return;
-    setBusy(true);
-    setStatus('');
-    try {
-      const replies = await window.workspace.subagentReplies(root, taskId, childId,
-        selected && { sessionId: selected.sessionId, entryId: selected.entryId, ...(comment.trim() && { comment: comment.trim() }) });
-      setComment('');
-      setChoices(selected ? undefined : replies);
-      setChoice(undefined);
-      if (selected) setStatus('Sent to parent.');
-      else if (!replies.length) setStatus('No completed replies yet.');
-    } catch (error) { setStatus(displayError(error)); }
-    finally { setBusy(false); }
-  }
-  return <>
-    {!choices?.length ? <button type="button" className="zone-module-option" disabled={busy} onClick={() => void request()}>Send to parent…</button>
-      : <div className="flex w-64 max-w-full flex-col gap-2 p-2">
-        <label>Choose a reply (newest first)
-          <select className="mt-1 w-full bg-background" value={choice?.entryId ?? ''} disabled={busy}
-            onChange={event => setChoice(choices.find(item => item.entryId === event.target.value))}>
-            <option value="">Select a reply…</option>
-            {choices.map((item, index) => <option key={item.entryId} value={item.entryId}>{index + 1}. {item.label}</option>)}
-          </select>
-        </label>
-        {choice && <p className="break-words text-muted-foreground">{choice.label}{choice.label.length === 160 && '…'}
-          {choice.truncated && <strong className="block">Only the first 24k characters will be sent.</strong>}</p>}
-        <label>Comment for parent (optional)
-          <textarea className="mt-1 w-full resize-none bg-background" rows={3} maxLength={2000} disabled={busy}
-            value={comment} onChange={event => setComment(event.target.value)} />
-        </label>
-        <button type="button" className="action" disabled={!choice || busy} onClick={() => void request(choice)}>Send selected reply once</button>
-      </div>}
-    {status && <p role="status" className="max-w-64 px-2 py-1 text-muted-foreground">{status}</p>}
-  </>;
-}
-
 function ParentAgentOff() {
   return <svg aria-hidden="true" data-slot="parent-agent-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
     <path d="M20 16v-3a4 4 0 0 0-4-4h-4M6 9H4m5 5-5-5 1-1m3-3 1-1M2 2l20 20" />
@@ -155,6 +113,8 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
   root: string; taskId: string; childId: string; parentModuleId?: string; onNavigate(): void;
 }) {
   const navigated = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [showReplies, setShowReplies] = useState(false);
   const [forwarding, setForwarding] = useState<boolean>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
@@ -176,7 +136,7 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
     finally { setSaving(false); }
   }
 
-  return <Popover onOpenChange={(open) => {
+  return <><Popover onOpenChange={(open) => {
     if (!open) return;
     navigated.current = false;
     if (forwarding === undefined && error) {
@@ -184,24 +144,29 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
       void window.workspace.subagentForwarding(root, taskId, childId).then(setForwarding, (error: unknown) => setError(displayError(error)));
     }
   }}>
-    <PopoverTrigger aria-label="Parent agent" title={forwarding === false ? 'Parent agent · forwarding off' : 'Parent agent'} className="zone-icon-button">
+    <PopoverTrigger ref={trigger} aria-label="Parent agent" title={forwarding === false ? 'Parent agent · forwarding off' : 'Parent agent'} className="zone-icon-button">
       {forwarding === false ? <ParentAgentOff /> : <CornerUpLeft aria-hidden />}
     </PopoverTrigger>
     <PopoverContent unstyled aria-label="Parent agent" align="start" sideOffset={4} collisionPadding={8} className="zone-module-picker"
       onCloseAutoFocus={(event) => { if (navigated.current) event.preventDefault(); }}>
       <ModuleReference moduleId={parentModuleId}>
-        {(events) => <PopoverClose {...events} className="zone-module-option" onClick={() => {
+        {(events) => <PopoverClose {...events} className="zone-module-option flex items-center gap-2" onClick={() => {
           navigated.current = true;
           onNavigate();
-        }}>Go to parent agent</PopoverClose>}
+        }}><CornerUpLeft aria-hidden className="size-3.5 text-muted-foreground" />Go to parent agent</PopoverClose>}
       </ModuleReference>
       <button type="button" className="zone-module-option flex items-center justify-between gap-3 aria-disabled:opacity-50" aria-pressed={forwarding}
         aria-disabled={forwarding === undefined || saving} onClick={() => void toggleForwarding()}>
-        Forward manual exchanges
+        <span className="flex items-center gap-2"><ArrowLeftRight aria-hidden className="size-3.5 text-muted-foreground" />Forward manual exchanges</span>
         <span aria-hidden="true" className="text-muted-foreground">{forwarding === undefined ? '—' : forwarding ? 'On' : 'Off'}</span>
       </button>
-      <ParentReplyPicker root={root} taskId={taskId} childId={childId} />
+      <div className="my-1 border-t border-border" />
+      <PopoverClose className="zone-module-option flex items-center gap-2" onClick={() => { navigated.current = true; setShowReplies(true); }}>
+        <Send aria-hidden className="size-3.5 text-muted-foreground" />Send to parent…
+      </PopoverClose>
       {error && <p role="status" className="max-w-52 px-2 py-1 text-muted-foreground">{error}</p>}
     </PopoverContent>
-  </Popover>;
+  </Popover>
+  {showReplies && <ParentReplyDialog root={root} taskId={taskId} childId={childId} opener={trigger.current} onClose={() => setShowReplies(false)} />}
+  </>;
 }

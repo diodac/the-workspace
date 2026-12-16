@@ -82,6 +82,7 @@ type Commands = {
   'pi.close-mcp-app': { request: { attachment: string; id: string }; response: void };
   'pi.subagent-mcp-apps': { request: { root: string; taskId: string }; response: { subagentId: string; apps: Awaited<ReturnType<typeof readPiViewState>>['apps'] | null }[] };
   'pi.close-subagent-mcp-app': { request: { root: string; taskId: string; subagentId: string; id: string }; response: void };
+  'pi.subagent-reply-preview': { request: { root: string; taskId: string; subagentId: string; ref: PiResponseRef }; response: string };
   'pi.subagent-replies': { request: { root: string; taskId: string; subagentId: string; ref?: SubagentReplySelection }; response: Awaited<ReturnType<typeof subagentReplies>> };
   'pi.subagent-delegation': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: Awaited<ReturnType<typeof subagentDelegation>> };
   'pi.subagent-forwarding': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: boolean };
@@ -258,6 +259,11 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   bus.register('pi.close-subagent-mcp-app', async ({ root, taskId, subagentId, id }) => {
     const source = terminal.subagentMcpChannels(root, taskId).find((child) => child.subagentId === subagentId);
     if (source) await closePiMcpApp(source.channel, id);
+  });
+  bus.register('pi.subagent-reply-preview', async ({ root, taskId, subagentId, ref }) => {
+    const channel = await terminal.findPiChannel(root, taskId, { kind: 'subagent', id: subagentId });
+    if (active?.root !== root) throw new Error('The active workspace changed.');
+    return readPiResponse(channel, ref);
   });
   bus.register('pi.subagent-replies', async ({ root, taskId, subagentId, ref }) => {
     const channel = await terminal.findPiChannel(root, taskId, { kind: 'subagent', id: subagentId });
@@ -550,6 +556,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     updateTag: (root: string, id: string, action: 'add' | 'remove', tag: string) => bus.execute('workspace.update-tag', { root, id, action, tag }),
     readTask: (root: string, id: string) => bus.execute('workspace.read-task', { root, id }),
     listSubagents: terminal.listSubagents,
+    subagentReplyPreview: (root: string, taskId: string, subagentId: string, ref: PiResponseRef) => bus.execute('pi.subagent-reply-preview', { root, taskId, subagentId, ref }),
     subagentReplies: (root: string, taskId: string, subagentId: string, ref?: SubagentReplySelection) => bus.execute('pi.subagent-replies', { root, taskId, subagentId, ref }),
     subagentDelegation: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-delegation', { root, taskId, subagentId, enabled }),
     subagentForwarding: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-forwarding', { root, taskId, subagentId, enabled }),

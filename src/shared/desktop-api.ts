@@ -53,7 +53,7 @@ export type AgentActivity = { state: AgentState; question: boolean; completionId
 export type AgentSession = { kind: 'pi-session'; key: string; terminalKey?: string } | { kind: 'subagent'; id: string };
 export type SessionActivity = { context: TerminalContext; address: string; session: AgentSession; activity: AgentActivity; sleepingTitle?: string };
 export type SubagentReplySelection = PiResponseRef & { comment?: string };
-export type SubagentReply = PiResponseRef & { label: string; truncated: boolean };
+export type SubagentReply = PiResponseRef & { timestamp?: string; label: string; truncated: boolean };
 export type Subagent = { id: string; name: string; address: string; parent: string; parentSubagentId?: string; parentKey?: string; parentTerminalKey?: string; activity: AgentActivity; supportsBrowser?: boolean; supportsPreview?: boolean };
 export type SubagentMcpApps = { subagentId: string; apps: McpApp[] | null };
 
@@ -193,6 +193,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   getAgentActivity(root: string): Promise<SessionActivity[]>;
   onAgentActivityChanged(listener: () => void): () => void;
   listSubagents(root: string, taskId: string): Promise<Subagent[]>;
+  subagentReplyPreview(root: string, taskId: string, id: string, ref: PiResponseRef): Promise<string>;
   subagentReplies(root: string, taskId: string, id: string, send?: SubagentReplySelection): Promise<SubagentReply[]>;
   subagentDelegation(root: string, taskId: string, id: string, enabled?: boolean): Promise<'enabled' | 'disabled' | 'limit'>;
   subagentForwarding(root: string, taskId: string, id: string, enabled?: boolean): Promise<boolean>;
@@ -293,5 +294,6 @@ export const channels = {
   subagentDelegation: 'agent:subagent-delegation',
   subagentForwarding: 'agent:subagent-forwarding',
   subagentReplies: 'agent:subagent-replies',
+  subagentReplyPreview: 'agent:subagent-reply-preview',
   subagentsChanged: 'agent:subagents-changed',
 } as const;

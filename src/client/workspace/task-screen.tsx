@@ -10,6 +10,7 @@ import { FileBrowser } from './file-browser';
 import { useFileDraftRecipients } from './file-draft-recipients';
 import { Canvas } from './canvas';
 import { ImageViewer } from '../ui/image-viewer';
+import { SendPreviewButton } from './parent-reply-dialog';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { CanvasPreview, useCanvasPreview } from './canvas-preview';
 import { BrowserLinkNavigation } from '../browser-link-navigation';
@@ -379,7 +380,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
             })} />
           : module === 'pi-response'
             ? response ? <ReviewableMarkdown key={response.href} label="Pi response" source={response.href} text={response.markdown} copyMarkdown
-              toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />
+              toolbarEnd={<>{response.subagentId && children.has(childValue(response.subagentId)) && <SendPreviewButton root={root} taskId={task.id} childId={response.subagentId} href={response.href} />}{previews.menu(moduleId, module)}</>} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />
           : module === 'image-preview'
             ? image ? <ImageViewer key={image.id} image={image} label={moduleTitles['image-preview']} alt="Terminal image"
               toolbarEnd={previews.menu(moduleId, module)} /> : <UnavailablePreview loading={previews.loading} toolbarEnd={previews.menu(moduleId, module)} />
@@ -417,7 +418,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
             });
           }}
           onOpenTerminalLink={(href, attachment) => showPreview(moduleId, href, { state: { source: attachment } })}
-          onLinkActivate={module === 'shell' ? undefined : link => previews.followPiLink(moduleId, link)}
+          onLinkActivate={module === 'shell' ? undefined : link => previews.followPiLink(moduleId, link, isSubagentModule(module) ? module.slice(9) : undefined)}
           onImageActivate={(source) => previews.openImage(moduleId, source)}
           onCanvasActivate={(artifact) => openCanvas(moduleId, artifact)}
           onOpenHistory={(ref) => history.open(moduleId, ref)}

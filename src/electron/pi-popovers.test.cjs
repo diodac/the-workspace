@@ -95,7 +95,12 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
     mock('agent:subagent-replies', (_event, workspace, taskId, id, ref) => {
       if (workspace !== root || taskId !== 'rollout' || id !== childId) throw new Error('Unexpected reply target.');
       if (ref) { sentReplies.push(ref); return []; }
-      return ['latest', 'earlier'].map(entryId => ({ entryId, sessionId: 'session', label: entryId, truncated: false }));
+      return ['latest', 'earlier'].map((entryId, i) => ({ entryId, sessionId: 'session', timestamp: `2026-12-15T1${5 - i}:25:00Z`,
+        label: i ? 'API choice and migration notes' : 'Review complete. The rollout checklist is ready for approval.', truncated: false }));
+    });
+    mock('agent:subagent-reply-preview', (_event, workspace, taskId, id, ref) => {
+      if (workspace !== root || taskId !== 'rollout' || id !== childId || ref.sessionId !== 'session') throw new Error('Unexpected preview target.');
+      return ref.entryId === 'latest' ? '**Review complete**' : '## API choice\n\nUse **API v2** for the next release.\n\n- Update the client first.\n- Keep the existing endpoint during migration.';
     });
     mock('agent:subagent-forwarding', (_event, workspace, taskId, id, enabled) => {
       if (nested && id === leaf.id) return true;
@@ -142,16 +147,31 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
   await clickAppMenu(desktop, 'open-workspace');
   const task = page.getByRole('button', { name: /^Rollout review/ });
   await task.waitFor();
-  await page.evaluate(({ root, terminalKey, childId, detachedSubagent }) => {
+  await page.evaluate(async ({ root, terminalKey, childId, detachedSubagent, nested }) => {
     const key = `workspace-task-layout:v1:${JSON.stringify([root, 'rollout', false])}`;
     const modules = [{ id: terminalKey, value: 'pi' }];
+    if (nested) {
+      modules.push({ id: crypto.randomUUID(), value: 'pi-response' });
+      const response = { kind: 'pi-response', href: 'workspace://pi/response/session/earlier', markdown: '## API choice', subagentId: childId };
+      await new Promise((resolve, reject) => {
+        const request = indexedDB.open('workspace-previews', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('screens');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const tx = request.result.transaction('screens', 'readwrite');
+          tx.objectStore('screens').put({ response, recent: [response] }, key);
+          tx.oncomplete = () => { request.result.close(); resolve(); };
+          tx.onabort = () => reject(tx.error);
+        };
+      });
+    }
     if (detachedSubagent) {
       modules.push({ id: crypto.randomUUID(), value: 'briefing', title: 'Release notes and rollout checklist' },
         { id: crypto.randomUUID(), value: 'files', title: 'All open questions for this rollout' });
     }
     localStorage.setItem(key, JSON.stringify({ tree: { kind: 'zone', id: crypto.randomUUID(), modules, activeId: terminalKey },
       seenSubagents: detachedSubagent ? [childId] : [] }));
-  }, { root, terminalKey, childId, detachedSubagent });
+  }, { root, terminalKey, childId, detachedSubagent, nested });
   await task.click();
   return { desktop, page, terminalCalls };
 }
@@ -184,10 +204,35 @@ test('a coordinator navigates both ways and sends one chosen reply without enabl
   const off = page.getByRole('button', { name: 'Forward manual exchanges', pressed: false });
   await off.waitFor();
   await actions('Send to parent…').click();
-  await page.getByRole('combobox', { name: /Choose a reply/ }).selectOption('earlier');
+  const dialog = page.getByRole('dialog', { name: 'Send to parent', exact: true });
+  await dialog.getByText('Review complete', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: /API choice and migration/ }).click();
+  await dialog.getByRole('heading', { name: 'API choice' }).waitFor();
+  if (screenshots) {
+    await mkdir(screenshots, { recursive: true });
+    await dialog.screenshot({ path: path.join(screenshots, 'send-reply.png'), scale: 'css' });
+  }
   await page.getByRole('textbox', { name: /Comment for parent/ }).fill('  API choice  ');
-  await actions('Send selected reply once').click();
+  await actions('Send').click();
   await page.getByText('Sent to parent.', { exact: true }).waitFor();
+  await dialog.waitFor({ state: 'hidden' });
+  await assertFocus(actions('Parent agent').first());
+  await tab('Pi response').click();
+  await actions('Send to parent…').click();
+  await dialog.getByRole('heading', { name: 'API choice' }).waitFor();
+  await dialog.getByRole('button', { name: /API choice and migration/, pressed: true }).waitFor();
+  const window = await desktop.browserWindow(page);
+  const original = await window.evaluate(view => view.getContentSize());
+  await clickAppMenu(desktop, 'theme-dark');
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  if (screenshots) await dialog.screenshot({ path: path.join(screenshots, 'send-reply-dark.png'), animations: 'disabled', scale: 'css' });
+  await window.evaluate(view => view.setContentSize(480, 560));
+  await page.waitForFunction(() => innerWidth === 480 && innerHeight === 560);
+  await capture(dialog, 'send-reply-small', 480, 560);
+  await actions('Cancel').click();
+  await window.evaluate((view, [w, h]) => view.setContentSize(w, h), original);
+  await tab('Fixture reviewer').click();
+  await actions('Parent agent').first().press('Enter');
   await off.waitFor();
   assert.deepEqual(await desktop.evaluate(() => sentReplies), [{ sessionId: 'session', entryId: 'earlier', comment: 'API choice' }]);
   await page.keyboard.press('Escape');

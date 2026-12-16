@@ -169,6 +169,7 @@ const api: DesktopApi = {
   },
   attachTerminal: (root, context, target, size, colors) => ipcRenderer.invoke(channels.attachTerminal, root, context, target, size, colors),
   listSubagents: (root, task) => ipcRenderer.invoke(channels.subagents, root, task),
+  subagentReplyPreview: (root, task, id, ref) => ipcRenderer.invoke(channels.subagentReplyPreview, root, task, id, ref),
   subagentReplies: (root, task, id, ref) => ipcRenderer.invoke(channels.subagentReplies, root, task, id, ref),
   subagentDelegation: (root, task, id, enabled) => ipcRenderer.invoke(channels.subagentDelegation, root, task, id, enabled),
   subagentForwarding: (root, task, id, enabled) => ipcRenderer.invoke(channels.subagentForwarding, root, task, id, enabled),

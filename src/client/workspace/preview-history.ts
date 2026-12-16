@@ -2,7 +2,7 @@ import type { ZoneLayoutState } from '../layout/use-zone-layout';
 import type { ZoneTree } from '../layout/zone-tree';
 
 export type ImagePreview = { kind: 'image-preview'; id: string; openedAt: number; width: number; height: number; blob: Blob };
-export type ResponsePreview = { kind: 'pi-response'; href: string; markdown: string };
+export type ResponsePreview = { kind: 'pi-response'; href: string; markdown: string; subagentId?: string };
 export type FilePreview = { kind: 'files'; path: string };
 export type PreviewEntry = ImagePreview | ResponsePreview | FilePreview;
 export type PreviewHistory = { recent: PreviewEntry[]; image?: ImagePreview; response?: ResponsePreview };

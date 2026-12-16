@@ -8,7 +8,7 @@ import { inboxPromptTitle, writeInboxConversation, type InboxConversation } from
 import { createDraftImages, DraftFileError, prepareDraftFile, type DraftFileKind } from './pi-draft-files';
 
 type Message = { role: string; stopReason?: string; content?: string | { type: string; text?: string }[] };
-type Entry = { type: string; id: string; message?: Message; customType?: string; data?: { entryId?: string } };
+type Entry = { type: string; id: string; timestamp?: string; message?: Message; customType?: string; data?: { entryId?: string } };
 type Session = { getSessionId(): string; getSessionFile(): string | undefined; getEntry(id: string): Entry | undefined; getBranch(): Entry[]; getHeader(): unknown;
   getLeafId(): string | null; getEntries(): Entry[] };
 type Context = {
@@ -59,12 +59,12 @@ const url = (sessionId: string, entryId: string) => `workspace://pi/response/${s
 const blocks = (message: Message) => Array.isArray(message.content) ? message.content.flatMap((block) => block.type === 'text' && typeof block.text === 'string' && block.text.trim() ? [block.text] : []) : [];
 
 export function parentReplyChoices(branch: Entry[]) {
-  const choices: { entryId: string; answer: string }[] = [];
+  const choices: { entryId: string; answer: string; timestamp?: string }[] = [];
   for (let i = branch.length - 1; i >= 0 && choices.length < 50; i--) {
     const { type, message, id } = branch[i];
     if (type !== 'message' || message?.role !== 'assistant' || message.stopReason !== 'stop' || !validId(id)) continue;
     const answer = (typeof message.content === 'string' ? message.content : blocks(message).join('\n\n')).trim();
-    if (answer) choices.push({ entryId: id, answer });
+    if (answer) choices.push({ entryId: id, answer, ...(branch[i].timestamp && { timestamp: branch[i].timestamp }) });
   }
   return choices;
 }
@@ -207,7 +207,7 @@ export default function installResponsePreview(pi: Pi): void {
           const sessionId = session.getSessionId();
           const choices = parentReplyChoices(session.getBranch());
           if (request.ref === undefined) {
-            socket.end(JSON.stringify({ replies: choices.map(({ entryId, answer }) => ({ sessionId, entryId,
+            socket.end(JSON.stringify({ replies: choices.map(({ entryId, answer, timestamp }) => ({ sessionId, entryId, timestamp,
               label: answer.slice(0, 160).replace(/\s+/g, ' '), truncated: answer.length + 'Selected subagent reply:\n'.length > 24 * 1024 })) }));
             return;
           }
@@ -290,7 +290,7 @@ export default function installResponsePreview(pi: Pi): void {
           return;
         }
         const entry = session && request?.sessionId === session.getSessionId() && validId(request.entryId) ? session.getEntry(request.entryId) : null;
-        const markdown = entry?.type === 'message' && entry.message?.role === 'assistant' ? blocks(entry.message).join('\n\n') : '';
+        const markdown = entry?.type === 'message' && entry.message?.role === 'assistant' ? (typeof entry.message.content === 'string' ? entry.message.content : blocks(entry.message).join('\n\n')) : '';
         socket.end(JSON.stringify(markdown ? Buffer.byteLength(markdown) <= 512 * 1024 ? { markdown } : { error: 'too-large' } : { error: 'not-found' }));
       } catch {
         socket.end(preparingRestart ? '{"reason":"integration-unavailable"}'
