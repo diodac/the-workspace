@@ -139,11 +139,16 @@ export function TerminalView({ root, context, target, visible, actionsHost, setC
           event.preventDefault();
           linkRequest?.abort();
           const { signal } = linkRequest = new AbortController();
-          void linkActivated({ attachment: id, href, signal }, event).then(() => {
-            if (!signal.aborted) setState({ kind: 'attached' });
-          }, (error: unknown) => {
-            if (!signal.aborted) setState({ kind: 'attached', message: displayError(error) });
-          });
+          // xterm reports mouseup at document level, after link activation. Hiding
+          // the terminal sooner changes the release coordinates into a drag in Pi.
+          setTimeout(() => {
+            if (signal.aborted || !id) return;
+            void linkActivated({ attachment: id, href, signal }, event).then(() => {
+              if (!signal.aborted) setState({ kind: 'attached' });
+            }, (error: unknown) => {
+              if (!signal.aborted) setState({ kind: 'attached', message: displayError(error) });
+            });
+          }, 0);
         },
       },
     });

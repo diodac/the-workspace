@@ -4797,9 +4797,10 @@ test('relative links in a Pi terminal open Files without leaving the workspace',
   await mkdir(path.join(root, 'tasks/first/artefacts'));
   await writeFile(path.join(root, 'tasks/first/artefacts/workflow notes.md'), '# Task workflow');
   await writeFile(path.join(scratch, 'outside.md'), '# Outside workspace');
-  const links = [['artefacts/workflow%20notes.md', 'Workflow notes'], ['../../../outside.md', 'Outside link']];
+  const links = [['workspace://task/second', 'Open second task'], ['artefacts/workflow%20notes.md', 'Workflow notes'], ['../../../outside.md', 'Outside link']];
   const body = links.map(([href, label]) => `\\033]8;;${href}\\033\\\\${label}\\033]8;;\\033\\\\\\r\\n`).join('');
-  await writeFile(fixturePi, `#!/bin/sh\nprintf '%b' '${body}'\nwhile IFS= read -r line; do :; done\n`, { mode: 0o700 });
+  const mouseLog = path.join(scratch, 'mouse.log');
+  await writeFile(fixturePi, `#!/bin/sh\nstty raw -echo\nprintf '%b' '\\033[?1002h\\033[?1006h${body}'\nexec cat >> '${mouseLog}'\n`, { mode: 0o700 });
   const core = JSON.parse(await hc('server', 'start', '--json'));
   coreStarted = true;
   assert.equal(core.live, 0, 'Never run against a user core');
@@ -4811,6 +4812,12 @@ test('relative links in a Pi terminal open Files without leaving the workspace',
   await page.getByRole('button', { name: /^First task/ }).click();
   const piTab = page.getByRole('tab', { name: 'first', exact: true });
   const terminal = page.getByRole('region', { name: 'Zone', exact: true }).filter({ has: piTab });
+  await clickTerminalLink(page, terminal, 'Open second task');
+  await page.getByRole('tab', { name: 'Second task' }).waitFor();
+  await page.getByRole('tab', { name: 'First task' }).click();
+  const events = [...(await readFile(mouseLog, 'utf8')).matchAll(/\x1b\[<0;(\d+;\d+)([Mm])/g)];
+  assert.deepEqual(events.map(match => match[2]), ['M', 'm']);
+  assert.equal(events[1][1], events[0][1], 'Switching tabs must not turn a link click into a drag in Pi');
   await clickTerminalLink(page, terminal, 'Workflow notes');
   const files = page.getByLabel('Task files', { exact: true });
   await files.getByRole('heading', { name: 'Task workflow' }).waitFor();
