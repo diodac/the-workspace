@@ -19,7 +19,7 @@ import { useAgentBrowserRequests, useBrowserLinks } from './browser-links';
 import type { BrowserPlacementRequest } from '../../shared/browser';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
 import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
-import { ZoneLayout } from '../layout/zone-layout';
+import { ZoneLayout, type RenderModuleClose } from '../layout/zone-layout';
 import { useZoneLayout } from '../layout/use-zone-layout';
 import { activateModule, addModule, findZone, setModuleState } from '../layout/zone-tree';
 import type { ModuleState, ZoneModule, ZoneTree } from '../layout/zone-tree';
@@ -278,7 +278,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     return agentSignals(agents?.findLast((agent) => matchesAgent(module, agent))?.activity);
   }
 
-  function renderAgentActions(module: ZoneModule<TaskModule>, zoneId: string) {
+  function renderAgentActions(module: ZoneModule<TaskModule>, zoneId: string, renderClose: RenderModuleClose) {
     const child = isSubagentModule(module.value) ? children.get(module.value) : undefined;
     const parent = child?.parentSubagentId ? childValue(child.parentSubagentId) : child?.parentKey ? parentValue(child.parentKey) : undefined;
     const matches = (entry: ZoneModule<TaskModule>) => !!child && isParentOf(entry, child);
@@ -287,7 +287,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     if (!parent && !direct?.length) return null;
     return <>{child && parent && <ParentAgentMenu root={root} taskId={task.id} childId={child.id} parentModuleId={parentModuleId}
       onNavigate={() => goToAgent(zoneId, parent, matches)} />}
-    {!!direct?.length && <SubagentMenu root={root} taskId={task.id} children={direct} signalsFor={subagentSignals} moduleIdFor={({ id }) => {
+    {!!direct?.length && <SubagentMenu root={root} taskId={task.id} children={direct} renderClose={renderClose} signalsFor={subagentSignals} moduleIdFor={({ id }) => {
       const value = childValue(id);
       return findZone(tree, ({ modules }) => modules.some((entry) => entry.value === value))?.modules.find((entry) => entry.value === value)?.id;
     }} onSelect={({ id }) => {

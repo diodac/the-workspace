@@ -2,6 +2,7 @@ import { ArrowLeftRight, CornerUpLeft, GitBranch, Send } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Subagent } from '../../shared/desktop-api';
 import { ParentReplyDialog } from './parent-reply-dialog';
+import type { RenderModuleClose } from '../layout/zone-layout';
 import { ModuleReference } from '../layout/module-reference';
 import { addModule, findZone } from '../layout/zone-tree';
 import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
@@ -84,10 +85,11 @@ function DelegationToggle({ root, taskId, childId, name, onReconnect }: {
   </button>;
 }
 
-export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, onSelect }: {
+export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, renderClose, onSelect }: {
   root: string; taskId: string; children: Subagent[];
   signalsFor(child: Subagent): readonly ViewSignal[];
   moduleIdFor(child: Subagent): string | undefined;
+  renderClose: RenderModuleClose;
   onSelect(child: Subagent): void;
 }) {
   const navigated = useRef(false);
@@ -100,8 +102,9 @@ export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, 
       onCloseAutoFocus={(event) => { if (navigated.current) event.preventDefault(); }}>
       {children.map((child) => {
         const signals = signalsFor(child);
-        return <div key={child.id} className="flex min-w-0 items-center">
-          <ModuleReference moduleId={moduleIdFor(child)}>
+        const moduleId = moduleIdFor(child);
+        return <div key={child.id} className="flex min-w-0 items-center gap-1">
+          <ModuleReference moduleId={moduleId}>
           {(events) => <PopoverClose {...events} title={child.name} aria-label={child.name} aria-description={describeSignals(signals)}
             className="zone-module-option flex min-w-0 flex-1 items-center gap-2" onClick={() => {
               navigated.current = true;
@@ -112,6 +115,7 @@ export function SubagentMenu({ root, taskId, children, signalsFor, moduleIdFor, 
           </PopoverClose>}
           </ModuleReference>
           <DelegationToggle root={root} taskId={taskId} childId={child.id} name={child.name} />
+          {moduleId && renderClose(moduleId, child.name)}
         </div>;
       })}
     </PopoverContent>

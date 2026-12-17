@@ -97,6 +97,18 @@ async function copyDroppedFiles(root: string, path: string, sources: unknown, ch
   return result;
 }
 
+export async function resolveDefaultAppFile(root: string, path: string) {
+  const target = await resolveEntry(root, path);
+  const info = await lstat(target);
+  if (!info.isFile()) throw new Error('Only regular files can be opened.');
+  // openPath can launch programs as well as open documents.
+  if ((process.platform !== 'win32' && (info.mode & 0o111)) ||
+    /\.(?:app|bat|cmd|com|command|cpl|desktop|exe|hta|lnk|msi|pif|ps1|scr|url|vbs|webloc|wsf)$/i.test(target)) {
+    throw new Error('Opening executables or shortcuts from Files is not supported.');
+  }
+  return target;
+}
+
 export function createWorkspaceFiles(workspace: WorkspaceReader) {
   return {
     copyDroppedFiles,

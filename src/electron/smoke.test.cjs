@@ -577,7 +577,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
       'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onCanvasOpenRequested', 'onInboxChanged', 'onJiraSyncUpdate',
       'onOpenSettings', 'onPiAlertsChanged', 'onPiConversationOpened', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
-      'openBrowserExternally', 'openInboxItem', 'openMcpAppLink', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'previewPiResponse',
+      'openBrowserExternally', 'openInboxItem', 'openMcpAppLink', 'openPiAlert', 'openPiHistory', 'openPiLink', 'openWebLink', 'openWorkspaceFile', 'previewPiResponse',
       'readCanvas', 'readFile', 'readPiHistory', 'readTask', 'readTerminal', 'refreshJiraSync', 'refreshRepositories',
       'removeJiraSettings', 'resizeTerminal', 'resolvePiFileLink', 'restoreWorkspace', 'samplePerformance', 'saveJiraSettings', 'saveOpenTabs', 'setInboxNow',
       'setInboxNowLimit', 'setTerminalVisibility', 'showTabMenu', 'subagentDelegation', 'subagentForwarding', 'subagentReplies', 'subagentReplyPreview', 'undoInboxDelete', 'updateApplicationMenu', 'updateTag',
@@ -4587,6 +4587,50 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
   }
 });
 
+test('Files opens the right-clicked binary document in the default app without Pi', { timeout: 20_000 }, async t => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-default-app-')));
+  const root = path.join(scratch, 'workspace');
+  let desktop;
+  t.after(async () => {
+    try { await desktop?.close(); } finally { await rm(scratch, { recursive: true, force: true }); }
+  });
+  await createFixture(root);
+  const name = 'Wynik #1.pdf';
+  const file = path.join(root, name);
+  await writeFile(file, Buffer.from([0, 255]));
+  await writeFile(path.join(root, 'note.md'), '# Selected note');
+  await writeFile(path.join(root, 'launch.command'), '');
+  await symlink(file, path.join(root, 'linked.pdf'));
+  desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
+  await desktop.evaluate(({ dialog, shell }, root) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [root] });
+    globalThis.openedFiles = [];
+    shell.openPath = async file => globalThis.openedFiles.push(file) === 1 ? '' : 'No associated application';
+  }, root);
+  const page = await desktop.firstWindow();
+  page.setDefaultTimeout(5000);
+  await openWorkspaceFromMenu(desktop);
+  await page.getByRole('region', { name: 'Zone', exact: true }).first().getByRole('button', { name: 'Add module' }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  const files = page.getByLabel('Workspace files', { exact: true });
+  await files.getByRole('button', { name: 'note.md', exact: true }).click();
+  const pdf = files.getByRole('button', { name, exact: true });
+  const open = async () => {
+    await pdf.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Open in Default App' }).click();
+  };
+  await open();
+  await files.getByRole('heading', { name: 'Selected note' }).waitFor();
+  await pdf.click();
+  await files.getByText('This file is not UTF-8 text.').waitFor();
+  await open();
+  await files.getByText(/No associated application/).waitFor();
+  for (const invalid of ['../outside', 'linked.pdf', 'tasks', '.git/config', 'launch.command', file]) {
+    await assert.rejects(page.evaluate(([root, path]) => window.workspace.openWorkspaceFile(root, path), [root, invalid]));
+  }
+  assert.deepEqual(await desktop.evaluate(() => globalThis.openedFiles), [file, file]);
+});
+
 test('Files renders local HTML in an offline Browser tab and reuses it per file', { timeout: 30_000 }, async t => {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-html-files-')));
   const root = path.join(scratch, 'workspace');
@@ -4613,7 +4657,7 @@ test('Files renders local HTML in an offline Browser tab and reuses it per file'
     <img id="external" src="${remote}"><iframe src="${remote}"></iframe><a id="leave" href="${remote}">Leave preview</a>`;
   const name = 'Raport #1.HTM';
   await writeFile(path.join(report, name), html('Local report'));
-  await writeFile(path.join(report, 'other.html'), '<h1>Other report</h1>');
+  await writeFile(path.join(report, 'other.html'), ' '.repeat(512 * 1024) + '<h1>Other report</h1>');
   await writeFile(path.join(root, 'index.html'), '<h1>Workspace report</h1>');
   await writeFile(path.join(report, 'notes.md'), '# Ordinary note');
   desktop = await launchDesktop(path.join(scratch, 'profile'), { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') });
@@ -4673,6 +4717,7 @@ test('Files renders local HTML in an offline Browser tab and reuses it per file'
   assert.equal((await inspect(name, 'Local report')).id, initial.id, 'A remote link cannot replace the local preview');
 
   await entry('other.html').click();
+  await files.getByText('Preview is limited to 512 KiB.', { exact: true }).waitFor();
   await open.click();
   const other = await inspect('other.html', 'Other report');
   assert.notEqual(other.id, initial.id);
