@@ -1,6 +1,7 @@
 import { watch, type FSWatcher, type Stats, type WatchEventType } from 'node:fs';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
+import { journalFileName } from '../shared/task-journal';
 import { isTaskId } from '../shared/workspace-links';
 import { canvasArtifactRoot, isCanvasArtifactFolder, isCanvasFileName, isCanvasPath, type CanvasFileChange } from '../shared/canvas.mts';
 
@@ -141,7 +142,7 @@ export function watchActiveTasks(root: string, changed: (taskIds: string[]) => v
           if (closed) return;
           if (!taskStat?.isDirectory()) continue;
           const identity = attach(task, taskStat, (name) => {
-            if (name === null || name === `${id}.md`) { pending.add(id); notifyCatalog = true; notify(); }
+            if (name === null || name === `${id}.md` || name === journalFileName(id)) { pending.add(id); notifyCatalog = true; notify(); }
             if (canvasChanged && (name === null || isCanvasFileName(name))) { markCanvas(id, name); notify(); }
             if (name === null || name === 'tasks' || (canvasChanged && name === canvasArtifactRoot)) void reconcile();
           });

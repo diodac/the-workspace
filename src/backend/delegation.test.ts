@@ -228,30 +228,33 @@ test('a subagent forwards only submitted terminal text and its completed answers
   };
   try {
     await new Promise<void>((resolve) => server.listen(path, resolve));
-    const previous = [process.env.WORKSPACE_DELEGATION_ID, process.env.WORKSPACE_DELEGATION_REPLY];
-    process.env.WORKSPACE_DELEGATION_ID = id;
-    process.env.WORKSPACE_DELEGATION_REPLY = path;
+    const previous = process.env;
     try {
+      // Do not inherit the host Pi session's messaging and delegation capabilities.
+      process.env = { WORKSPACE_DELEGATION_ID: id, WORKSPACE_DELEGATION_REPLY: path };
       install({
         on: (name, handler) => { listener.set(name, handler); },
         events: { on: (name, handler) => { if (name === 'workspace:manual-forwarding:v1') updateForwarding = handler as typeof updateForwarding; } },
         sendMessage: () => assert.fail(), registerTool: () => assert.fail(),
       });
     } finally {
-      for (const [index, key] of ['WORKSPACE_DELEGATION_ID', 'WORKSPACE_DELEGATION_REPLY'].entries()) {
-        if (previous[index] === undefined) delete process.env[key];
-        else process.env[key] = previous[index];
-      }
+      process.env = previous;
     }
     await emit('session_start', { reason: 'startup' });
     assert.equal(forwarding(), true);
-    assert.equal(forwarding(false), false);
+    const herdrExit = async (text: string) => {
+      await emit('input', { source: 'interactive', text });
+      await append({ role: 'user', content: [{ type: 'text', text }] });
+    };
     const initial = { role: 'user', content: `[Workspace delegation ${id}]\nDo the initial review.` };
     await emit('input', { source: 'interactive', text: initial.content });
     await append(initial);
+    await herdrExit('<hc>t38z exited (exit 0). Read: hc read t38z</hc>');
+    await herdrExit('<hc>t391 exited (exit 1). Last lines:\nBuild failed\nRead: hc read t391</hc>');
     await append(reply('Assignment report'));
     await emit('agent_settled');
     assert.deepEqual(received, [{ id, assignmentId: id, state: 'done', text: 'Assignment report' }]);
+    assert.equal(forwarding(false), false);
     assert.equal(forwarding(true), true);
     await emit('input', { source: 'interactive', text: 'Do not forward this exchange' });
     await append({ role: 'user', content: 'Do not forward this exchange' });
@@ -268,6 +271,7 @@ test('a subagent forwards only submitted terminal text and its completed answers
     await emit('input', { source: 'interactive', text: 'Unsent queued input' });
     await emit('input', { source: 'interactive', text: 'Typed question' });
     await append({ role: 'user', content: 'Typed question' });
+    await herdrExit('<hc>t392 exited (exit 0). Read: hc read t392</hc>');
     await append(reply('Interim text', 'toolUse'));
     await append({ role: 'toolResult', content: 'Private tool output' });
     await append(reply('Final reply'));

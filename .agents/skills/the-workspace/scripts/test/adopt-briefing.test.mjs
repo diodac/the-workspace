@@ -66,7 +66,8 @@ ${BODY}
   assert.deepEqual(readTaskMeta(TASK).repos, ['example/catalog-api']);
   assert.ok(result.briefing.includes('Something the agent wrote.'), 'prose preserved');
   assert.ok(!result.briefing.includes('Edit here'), 'no legacy markdown added');
-  assert.ok(sessionLogBody(result.briefing).includes('create --adopt'), 'log entry in its section');
+  assert.ok(!sessionLogBody(result.briefing).includes('create --adopt'));
+  assert.match(fs.readFileSync(path.join(taskDir, 'journal.md'), 'utf8'), /create --adopt/);
   assert.deepEqual(result.warnings, []);
 });
 

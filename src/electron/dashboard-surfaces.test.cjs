@@ -29,7 +29,7 @@ async function clickMenu(desktop, id) {
   }, id);
 }
 
-async function openDashboard(t, { empty = false } = {}) {
+async function openDashboard(t, { empty = false, grouped = false } = {}) {
   const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'workspace-dashboard-')));
   const root = path.join(scratch, 'workspace');
   let desktop;
@@ -46,6 +46,10 @@ async function openDashboard(t, { empty = false } = {}) {
     task('wrap', `Long card ${'UnbrokenTitle'.repeat(6)}`, [longTag, 'custom-color']),
     task('plain', 'No tags or sessions', []),
   );
+  if (grouped) {
+    for (let i = 1; i <= 6; i++) tasks.push({ ...task(`child-${i}`, `Child ${i}`, []), parent: 'overview' });
+    tasks.push(task('done', 'Completed work', ['status:Done']), { ...task('last', 'DEMO-42 — Last card', []), jira: 'https://example.invalid/browse/DEMO-42', epic: 'https://example.invalid/browse/DEMO-7' });
+  }
   await Promise.all([scripts, path.join(root, 'tools'), path.join(root, '.the-workspace'), ...tasks.map(item => item.path)]
     .map(dir => mkdir(dir, { recursive: true })));
   await writeFile(path.join(root, 'tools/run-with-node.sh'), 'exec "$@"\n');
@@ -79,7 +83,7 @@ async function openDashboard(t, { empty = false } = {}) {
     }]);
   }, root);
   await clickMenu(desktop, 'open-workspace');
-  await page.getByText(empty ? 'No active tasks.' : '· Live session', { exact: true }).waitFor();
+  await page.getByText(empty ? 'No active tasks.' : 'Working', { exact: true }).waitFor();
   return { desktop, page, window: await desktop.browserWindow(page) };
 }
 
@@ -117,7 +121,7 @@ test('Capture dashboard states in light and dark at two widths', { skip: !screen
   });
   await button(page, 'Split top and bottom').click();
   const zone = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
-  await button(zone, 'Show Tasks').waitFor();
+  await button(zone, 'Tasks').waitFor();
   await forEachDisplay(instance, async (...display) => {
     await page.mouse.move(1, 1);
     await capture(page, 'empty-zone', ...display);
@@ -184,9 +188,75 @@ test('Dashboard Card keeps separate keyboard and pointer actions over the whole 
 
   await button(page, 'Split top and bottom').click();
   const emptyZone = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
-  assert.deepEqual(await emptyZone.locator('[data-slot="empty"] button').allTextContents(), ['Show Tasks', 'Browse files']);
-  await button(emptyZone, 'Show Tasks').press('Enter');
+  assert.deepEqual(await emptyZone.locator('[data-slot="empty"] button').allTextContents(), ['Tasks', 'Files']);
+  await button(emptyZone, 'Tasks').press('Enter');
   await emptyZone.getByRole('list', { name: 'Workspace tasks' }).waitFor();
+});
+
+test('Dashboard reorders on prompt activity without moving a pinned task below it', async t => {
+  const { desktop, page } = await openDashboard(t);
+  const first = page.getByRole('list', { name: 'Workspace tasks' }).getByRole('listitem').first();
+  await desktop.evaluate(({ ipcMain, BrowserWindow }) => {
+    ipcMain.removeHandler('agent:task-prompt-times');
+    ipcMain.handle('agent:task-prompt-times', () => new Map([['plain', 100], ['overview', 50]]));
+    BrowserWindow.getAllWindows()[0].webContents.send('agent:activity-changed');
+  });
+  await button(first, 'Pin task: No tags or sessions').waitFor();
+  assert.equal(await first.locator('time').getAttribute('datetime'), new Date(100).toISOString());
+  assert.match(await first.locator('time').getAttribute('title'), /^Latest prompt in group: .+/);
+  assert.equal(await first.locator('time svg').count(), 1);
+  await button(page, 'Pin task: Dashboard appearance and keyboard behavior').click();
+  await button(first, 'Unpin task: Dashboard appearance and keyboard behavior').waitFor();
+});
+
+test('Dashboard packs shorter columns, expands subtasks and reveals completed work', async t => {
+  const { page, window } = await openDashboard(t, { grouped: true });
+  await window.evaluate(win => win.setContentSize(820, 750));
+  const list = page.getByRole('list', { name: 'Workspace tasks' });
+  const child = list.getByRole('button', { name: 'Child 6', exact: true });
+  assert.equal(await child.count(), 0);
+  await button(page, 'Collapse all').click();
+  assert.equal(await list.getByText('Child 1', { exact: true }).count(), 0);
+  await button(page, 'Expand all').click();
+  await page.getByRole('radio', { name: /Working 1/ }).click();
+  assert.equal(await list.locator(':scope > li').count(), 1);
+  assert.equal(await list.locator('[data-working="true"]').count(), 1);
+  await page.getByRole('radio', { name: /Waiting 0/ }).click();
+  await page.getByText('No matching tasks.').waitFor();
+  await page.getByRole('radio', { name: /All 4/ }).click();
+  await button(list, 'Show 2 more').click();
+  await child.waitFor();
+  const done = list.getByRole('button', { name: /^Completed work/ });
+  assert.equal(await done.count(), 0);
+  await page.getByRole('checkbox', { name: 'Show completed' }).click();
+  await done.waitFor();
+  await page.waitForFunction(() => {
+    const [first, second, third] = document.querySelectorAll('ul[aria-label="Workspace tasks"] > li');
+    const rect = el => el.getBoundingClientRect();
+    return rect(third).left === rect(second).left && rect(third).top > rect(second).bottom && rect(third).top < rect(first).bottom;
+  });
+  await window.evaluate(win => win.setContentSize(2560, 900));
+  await page.waitForFunction(() => {
+    const grid = document.querySelector('ul[aria-label="Workspace tasks"]');
+    return [5, 6].includes(getComputedStyle(grid).gridTemplateColumns.split(' ').length);
+  });
+  const jira = list.getByRole('link', { name: 'DEMO-42', exact: true });
+  assert.equal(await jira.getAttribute('href'), 'https://example.invalid/browse/DEMO-42');
+  assert.equal(await list.locator('button a, button button').count(), 0);
+  const more = button(list, 'More Jira links');
+  assert.ok(Math.abs((await jira.boundingBox()).y - (await more.boundingBox()).y) < 6);
+  await more.click();
+  await page.getByRole('link', { name: 'Epic: DEMO-7' }).waitFor();
+  await page.keyboard.press('Escape');
+  await page.getByRole('radio', { name: /Working 1/ }).click();
+  await button(page, 'Collapse all').click();
+  await page.reload();
+  await page.getByRole('radio', { name: /Working 1/, checked: true }).waitFor();
+  assert.equal(await page.getByRole('checkbox', { name: 'Show completed' }).isChecked(), true);
+  await button(page, 'Expand all').click();
+  await child.waitFor();
+  await button(list, 'Show fewer').click();
+  assert.equal(await child.count(), 0);
 });
 
 test('Dashboard Badge preserves tag priority, wrapping, sizing, tooltips and colors', { timeout: 30_000 }, async t => {
@@ -198,7 +268,7 @@ test('Dashboard Badge preserves tag priority, wrapping, sizing, tooltips and col
   const custom = wrap.locator('[data-task-tag="custom-color"]');
   const long = wrap.locator(`[data-task-tag="${longTag}"]`);
   await overview.locator('[data-task-tag="needs-review"] svg.lucide-trophy').waitFor();
-  assert.deepEqual(await overview.locator('[data-task-tag]').allTextContents(), ['needs-review', 'frontend', 'status:In Progress', 'design']);
+  assert.deepEqual(await overview.locator('[data-task-tag]').allTextContents(), ['needs-review', 'frontend', 'In Progress', 'design']);
   assert.equal(await long.getAttribute('title'), longTag);
   assert.equal(await long.getAttribute('data-slot'), 'badge');
   const colors = node => {

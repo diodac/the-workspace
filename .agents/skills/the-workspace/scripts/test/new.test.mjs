@@ -45,7 +45,7 @@ test('a grouped task has its own instructions and Goal, is visible in the catalo
   assert.equal(result.created, true);
   assert.equal(result.parent, null);
   assert.deepEqual(saved(f), { group: 'The Workspace' });
-  assert.deepEqual(fs.readdirSync(f.target).sort(), ['AGENTS.md', `${f.specification.task}.md`].sort());
+  assert.deepEqual(fs.readdirSync(f.target).sort(), ['AGENTS.md', 'journal.md', `${f.specification.task}.md`].sort());
   assert.equal(fs.readFileSync(path.join(f.target, 'AGENTS.md'), 'utf8'),
     `# ${f.specification.title}\n\nWhen working on this task, not one of its nested tasks, read \`${f.specification.task}.md\` in this directory.\n`);
   assert.deepEqual(inspectTaskSpace(f.specification.task).findings, []);

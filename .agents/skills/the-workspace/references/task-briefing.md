@@ -1,7 +1,7 @@
 # Task briefing — enrich and maintain
 
-Read this before editing `tasks/<task>/<task>.md`, including session-log updates
-during implementation and verification, not only after `create` or `add`.
+Read this before editing `tasks/<task>/<task>.md`, including during implementation
+and verification, not only after `create` or `add`. Keep events in the separate journal.
 
 ## Source of truth for file shape
 
@@ -76,17 +76,17 @@ them to meet a count; move detailed material behind links when the body grows.
   requirements or unresolved constraints.
 - After a meaningful stage or scope change, review the body for obsolete facts,
   duplication and material that can be linked. The next step should be clear
-  without reconstructing the task from the Session log.
+  without reconstructing the task from the journal.
 
-These maintenance rules apply to the briefing body. Preserve the append-only
-Session log according to the rules below.
+These maintenance rules apply to the briefing body. Never add a Session log
+section. Preserve any legacy log until explicitly migrating it with the CLI.
 
 ## Validate without a client
 
 Run `doctor <task> --briefing-only --json` to check the briefing without Git.
 The file must begin with a YAML mapping (an empty block is valid), have one H1
 title and a non-empty `## Goal`. Known metadata fields must have the expected
-types. Duplicate Goal or Session log sections are errors. Missing log entries,
+types. Duplicate Goal or Session log sections are errors. An empty legacy log,
 long entries, and a body over 800 words outside YAML and the log are warnings.
 Other Markdown sections and custom YAML keys are allowed.
 
@@ -101,14 +101,14 @@ does not have that history.
 | Command | Briefing action |
 |---------|-----------------|
 | `create` | CLI scaffolds index and briefing — **enrich** `<task>.md` from verified sources |
-| `add` | CLI appends new repo paths + session log — **enrich** if fields still placeholders |
+| `add` | CLI appends new repo paths + a journal entry — **enrich** if fields still placeholders |
 | `remove` | Task files deleted with the task folder — no action |
 
 ## Add the first repository
 
 A task with just its instructions and briefing is valid. Use `add <task> --repo
 <path>` to attach its first repository. The helper preserves the existing files,
-records the repository and appends a Session log entry. Use `create` without
+records the repository and appends a journal entry. Use `create` without
 `--repo` when research or planning comes first.
 
 ## How to enrich (when a ticket or URL is known)
@@ -202,7 +202,6 @@ PR intent; inspect the relevant repository and live PR before using them.
 | **Acceptance criteria** | `- [ ]` items from issue or plan, or `—` if unknown |
 | **References** | Relative paths or URLs — read these; do not duplicate their content in the briefing |
 | **Suggested skills / Ship workflow / Local runtime** | Optional, only for task-specific guidance not already in `AGENTS.md` |
-| **Session log** | Dated one-liners — append only, never wipe. Record events (“PR #140 opened”), not states (“PR #138 in review”) |
 
 ## Shipping
 
@@ -210,11 +209,22 @@ Task setup and implementation do not imply permission to open a pull request or
 change an issue. Record task-specific shipping instructions only when relevant
 and follow the workspace's policy for authorized shipping.
 
-## Session log
+## Journal
 
-Append after the last existing entry when a meaningful event occurs. Use a date
-and one short sentence naming the event or outcome, optionally with a link.
-The log is an index of events, not an implementation or verification report.
+Read `journal.md` beside the briefing only when history is needed (`task-journal.md`
+for the task named `journal`). For a meaningful event, run from the workspace root:
+
+```sh
+node .agents/skills/the-workspace/scripts/task.mjs journal add <task> 'Opened PR #140.'
+```
+
+The CLI appends the UTC date and one line. Record events, not live status. Task
+creation and repository attachment already record their own entries. Do not edit
+history by hand. The journal does not replace updating the current briefing.
+
+For older tasks, leave `## Session log` in place unless asked to migrate it.
+Preview with `task.mjs journal migrate <task> --dry-run`, then omit `--dry-run`
+to move the section before newer entries in the journal. Check both files.
 
 - Name the change or decision; omit lists of implementation details.
 - Keep test counts, commands, coverage lists, performance measurements and
@@ -245,4 +255,4 @@ When the **user asks to open a PR** and `based_on` is set in the `<task>.md` fro
 1. Before `gh pr create`, verify the branch still exists: `git ls-remote --heads origin <source-branch>`.
 2. If yes → `gh pr create --base <source-branch> …` (stacked PR on the prerequisite).
 3. If the PR was already opened against the repo default → `gh pr edit <number> --base <source-branch>`.
-4. If the source branch was merged or deleted → use `master` / `main` and note in **Session log**; rebase if needed before merge.
+4. If the source branch was merged or deleted → use `master` / `main` and note in the journal; rebase if needed before merge.

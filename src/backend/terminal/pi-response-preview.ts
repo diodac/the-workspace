@@ -82,12 +82,13 @@ export default function installResponsePreview(pi: Pi): void {
   const taskId = process.env.WORKSPACE_INBOX_TASK || undefined;
   const tabId = process.env.WORKSPACE_INBOX_TAB || undefined;
   let latestTitle: string | undefined;
+  let promptAt: number | undefined;
 
   async function publish(ctx: Context, state: InboxConversation['state'], title: string) {
     const sessionId = ctx.sessionManager.getSessionId();
     const sessionFile = ctx.sessionManager.getSessionFile();
     if (!inbox || !ctx.hasUI || !validId(sessionId) || !sessionFile) return;
-    try { await writeInboxConversation(inbox, { sessionId, sessionFile, taskId, tabId, title, state, version: randomUUID(), updatedAt: Date.now() }); }
+    try { await writeInboxConversation(inbox, { sessionId, sessionFile, taskId, tabId, title, state, promptAt, version: randomUUID(), updatedAt: Date.now() }); }
     catch { ctx.ui.setStatus('workspace-inbox', 'Could not update the Workspace Inbox'); }
   }
   let session: Session | undefined;
@@ -313,6 +314,7 @@ export default function installResponsePreview(pi: Pi): void {
     if (!ctx.hasUI) return;
     session = ctx.sessionManager;
     latestTitle = undefined;
+    promptAt = undefined;
     if (!process.env.WORKSPACE_DELEGATION_ID) {
       leadContext = ctx;
       if (typeof ctx.ui.onTerminalInput === 'function') stopWatchingInput = ctx.ui.onTerminalInput(() => { inputRevision++; });
@@ -389,6 +391,7 @@ export default function installResponsePreview(pi: Pi): void {
     }
     const transform = submitted?.transform;
     if (inbox && (text.trim() || images?.length)) {
+      promptAt = Date.now();
       latestTitle = inboxPromptTitle(transform?.text ?? text);
       await publish(ctx, 'waiting', latestTitle);
     }
@@ -400,7 +403,9 @@ export default function installResponsePreview(pi: Pi): void {
     if (!event.aborted && startedAtRevision === inputRevision) safeAtRevision = inputRevision;
     startedAtRevision = undefined;
     if (!inbox) return;
-    const user = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'message' && entry.message?.role === 'user')?.message;
+    const entry = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'message' && entry.message?.role === 'user');
+    const user = entry?.message;
+    if (!promptAt && entry?.timestamp) promptAt = Date.parse(entry.timestamp) || undefined;
     const text = typeof user?.content === 'string' ? user.content : user ? blocks(user).join(' ') : '';
     // When the app is closed or cannot confirm visibility, keep the completion in Inbox.
     const attention = await requestWorkspaceHost({ attention: true }, 'Inbox attention', undefined, 400).catch(() => undefined);

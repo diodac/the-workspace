@@ -18,7 +18,8 @@ import { BrowserLinkNavigation } from '../browser-link-navigation';
 import { useAgentBrowserRequests, useBrowserLinks } from './browser-links';
 import type { BrowserPlacementRequest } from '../../shared/browser';
 import { type PiSourceNavigation, usePiSource } from './pi-source';
-import type { PiTarget, SessionActivity, Subagent, TaskDetail, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
+import { journalFileName } from '../../shared/task-journal';
+import type { PiTarget, SessionActivity, Subagent, TaskSummary, TerminalTarget } from '../../shared/desktop-api';
 import { ZoneLayout, type RenderModuleClose } from '../layout/zone-layout';
 import { useZoneLayout } from '../layout/use-zone-layout';
 import { activateModule, addModule, findZone, setModuleState } from '../layout/zone-tree';
@@ -38,8 +39,8 @@ import { addStartedPi, canvasDocument, isLeadPiModule, isParentModule, isPiModul
 import type { StartedPi, TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
 import { childValue, discoverSubagentTabs, isParentOf, ParentAgentMenu, parentValue, SubagentMenu } from './subagent-tabs';
 
-const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule, string> = {
-  shell: 'Shell', briefing: 'Briefing', files: 'Files', git: 'Git changes', browser: 'Browser',
+const moduleTitles: Record<'shell' | 'briefing' | 'journal' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule, string> = {
+  shell: 'Shell', briefing: 'Briefing', journal: 'Journal', files: 'Files', git: 'Git changes', browser: 'Browser',
   canvas: 'Canvas', 'pi-response': 'Pi response', 'image-preview': 'Image preview', 'canvas-preview': 'Canvas',
 };
 function terminalTarget(module: TaskModule, id: string): Exclude<TerminalTarget, { kind: 'inbox-source' | 'alert-source' | 'navigation-source' }> {
@@ -57,18 +58,30 @@ function matchesAgent({ id, value }: ZoneModule<TaskModule>, { session }: Pick<S
     : (value === 'pi' && id === session.terminalKey) || value === parentValue(session.key);
 }
 
-type BriefingState = { detail: TaskDetail } | { error: string } | null;
+type TaskDocumentKind = 'briefing' | 'journal';
 
-function Briefing({ root, task }: { root: string; task: TaskSummary }) {
-  const [state, setState] = useState<BriefingState>(null);
+async function readTaskDocument(root: string, id: string, kind: TaskDocumentKind) {
+  if (kind === 'briefing') {
+    const detail = await window.workspace.readTask(root, id);
+    if (detail.error) throw new Error(detail.error);
+    return detail.markdown;
+  }
+  const folder = await window.workspace.listFiles(root, id, null);
+  const file = folder.entries.find(entry => entry.name === journalFileName(id) && entry.kind === 'file');
+  if (!file && folder.truncated) throw new Error('The task folder listing is incomplete.');
+  return file ? (await window.workspace.readFile(root, file.path)).text : '';
+}
+
+function TaskDocument({ root, task, kind }: { root: string; task: TaskSummary; kind: TaskDocumentKind }) {
+  const [state, setState] = useState<{ text: string } | { error: string } | null>(null);
 
   useEffect(() => {
     if (task.error) return;
     let generation = 0;
     const refresh = () => {
       const request = ++generation;
-      void window.workspace.readTask(root, task.id).then(
-        (detail) => { if (request === generation) setState({ detail }); },
+      void readTaskDocument(root, task.id, kind).then(
+        (text) => { if (request === generation) setState({ text }); },
         (error: unknown) => { if (request === generation) setState({ error: displayError(error) }); },
       );
     };
@@ -77,14 +90,16 @@ function Briefing({ root, task }: { root: string; task: TaskSummary }) {
     });
     refresh();
     return () => { generation++; if (unsubscribe) unsubscribe(); };
-  }, [root, task.id, task.archived, task.error]);
+  }, [root, task.id, task.archived, task.error, kind]);
 
   if (task.error) return <p role="alert" className="p-4 text-sm">{task.error}</p>;
-  if (!state) return <p className="p-4 text-sm text-muted-foreground">Loading briefing…</p>;
-  if ('error' in state || state.detail.error) {
-    return <p role="alert" className="p-4 text-sm">{'error' in state ? state.error : state.detail.error}</p>;
+  if (!state) return <p className="p-4 text-sm text-muted-foreground">Loading {kind}…</p>;
+  if ('error' in state) return <p role="alert" className="p-4 text-sm">{state.error}</p>;
+  if (kind === 'journal' && !state.text.trim()) {
+    return <p className="p-4 text-sm text-muted-foreground">No journal entries yet. Older entries may be in the briefing’s Session log.</p>;
   }
-  return <ReviewableMarkdown label="Briefing" source={`Briefing for ${task.id}`} text={state.detail.markdown} />;
+  const label = moduleTitles[kind];
+  return <ReviewableMarkdown label={label} source={`${label} for ${task.id}`} text={state.text} />;
 }
 
 function ReviewableMarkdown({ label, source, text, copyMarkdown, toolbarEnd }: {
@@ -155,10 +170,11 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents: tas
   const matchesFit = (module: ZoneModule<TaskModule>) => module.value === 'canvas' && canvasDocument(module.state) === requestedFit?.file;
   const fitModule = requestedFit && findZone(tree, zone => zone.modules.some(matchesFit))?.modules.find(matchesFit)?.id;
   const moduleChoices = [
-    ...(canRun ? [{ value: 'pi', label: 'Open Pi terminal' }, { value: 'shell', label: 'Open Shell' }] as const : []),
-    { value: 'briefing', label: 'Add Briefing' },
-    { value: 'files', label: 'Browse files' },
-    ...(canRun ? [{ value: 'git', label: 'View Git changes' }, { value: 'browser', label: 'Open Browser' }, { value: 'canvas', label: 'Open Canvas' }] as const : []),
+    ...(canRun ? [{ value: 'pi', label: 'Pi terminal' }, { value: 'shell', label: moduleTitles.shell }] as const : []),
+    { value: 'briefing', label: moduleTitles.briefing },
+    { value: 'journal', label: moduleTitles.journal },
+    { value: 'files', label: moduleTitles.files },
+    ...(canRun ? [{ value: 'git', label: moduleTitles.git }, { value: 'browser', label: moduleTitles.browser }, { value: 'canvas', label: moduleTitles.canvas }] as const : []),
   ] as const;
   useAcknowledgeVisibleCompletions(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
   const { setTree, setMaximizedZone, close, controls, showPreview } = useZoneLayout<TaskModule, TaskLayout>(setLayout);
@@ -363,8 +379,8 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents: tas
         moduleSignals={moduleSignals}
         renderTabActions={renderAgentActions}
         moduleHandlesClose={(module) => isPiModule(module) || module === 'shell'}
-        renderModule={(module, { moduleId, zoneId, selected, state, restartRevision, actionsHost, setCloseAction, onAttachmentChange }) => module === 'briefing'
-          ? <Briefing root={root} task={task} />
+        renderModule={(module, { moduleId, zoneId, selected, state, restartRevision, actionsHost, setCloseAction, onAttachmentChange }) => module === 'briefing' || module === 'journal'
+          ? <TaskDocument key={module} root={root} task={task} kind={module} />
           : module === 'git' ? <GitChanges root={root} task={task.id} />
           : module === 'canvas' ? <Canvas key={layoutKey} root={root} taskId={task.id} selectedFile={canvasDocument(state)}
             visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}

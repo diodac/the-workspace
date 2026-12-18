@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createInbox, inboxFile } from './inbox';
 import { createInboxConversations, inboxConversationDirectory } from './inbox-conversations';
-import { inboxPromptTitle } from './terminal/pi-inbox-state';
+import { inboxPromptTitle, writeInboxConversation } from './terminal/pi-inbox-state';
 import installResponsePreview from './terminal/pi-response-preview';
 
 async function until(check: () => Promise<boolean>) {
@@ -14,6 +14,21 @@ async function until(check: () => Promise<boolean>) {
     await new Promise(resolve => setTimeout(resolve, 15));
   }
 }
+
+test('restore only user prompt times from matching legacy histories after restart', async t => {
+  const directory = await mkdtemp('/tmp/workspace-prompt-times-');
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sessionFile = join(directory, 'pi.jsonl');
+  await writeFile(sessionFile, [JSON.stringify({ type: 'session', id: 'legacy' }),
+    ...['user', 'assistant', 'user', 'assistant'].map((role, i) => JSON.stringify({ type: 'message',
+      message: { role }, timestamp: new Date(100 + i).toISOString() }))].join('\n'));
+  for (const id of ['legacy', 'unrelated']) {
+    await writeInboxConversation(directory, { sessionId: id, sessionFile, taskId: id, state: 'attended', title: 'fixture', version: crypto.randomUUID(), updatedAt: 500 });
+  }
+  const source = createInboxConversations(directory, () => {});
+  t.after(() => source.close());
+  assert.deepEqual(await source.taskPromptTimes(), new Map([['legacy', 102]]));
+});
 
 test('Inbox titles use at most eight whole words and mark truncated text', () => {
   assert.equal(inboxPromptTitle('  Check\n\tthe rollout. '), 'Check the rollout.');
@@ -76,9 +91,13 @@ test('Pi publishes one Inbox case per conversation without storing responses', a
     assert.equal((await items())[0].disposition.kind, 'done');
     await lead.send('Second human message');
     await until(async () => (await items()).length === 0);
+    const promptAt = source.promptTimes.get('task');
+    assert.ok(promptAt && promptAt > first.addedAt);
     await lead.settle();
     await until(async () => (await items()).length === 1);
     const [second] = await items();
+    assert.equal(source.get('conversation')?.promptAt, promptAt);
+    assert.equal(source.promptTimes.get('task'), promptAt);
     assert.equal(second.id, first.id);
     assert.notEqual(second.version, first.version);
     assert.equal(second.disposition.kind, 'active');

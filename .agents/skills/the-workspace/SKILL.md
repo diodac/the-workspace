@@ -3,7 +3,7 @@ name: the-workspace
 description: >-
   Create, extend, inspect, archive, restore or delete file-based task spaces.
   Use for task setup, nested tasks, repository worktrees, isolated spaces,
-  and maintaining or validating task briefings and session logs.
+  and maintaining or validating task briefings and journals.
 ---
 
 # The Workspace
@@ -27,7 +27,7 @@ Paths below are relative to the workspace root. Read only what the operation nee
 - `.agents/skills/the-workspace/references/setup.md` — create, nest or extend a task and capture work in an existing group.
 - `.agents/skills/the-workspace/references/agents-patterns.md` — use only when adding task-specific or subtree-wide instructions to `AGENTS.md`.
 - `.agents/skills/the-workspace/references/commands.md` — CLI options, worktree bases, isolated spaces, validation and archive semantics.
-- `.agents/skills/the-workspace/references/task-briefing.md` — read before editing a briefing or appending to its Session log.
+- `.agents/skills/the-workspace/references/task-briefing.md` — read before editing a briefing or recording task events.
 - `.agents/skills/the-workspace/references/close-task.md` — archive, restore, or preview and permanently remove a task.
 
 Run the helper from the workspace root:
@@ -49,7 +49,12 @@ use the [the-workspace-app skill](../the-workspace-app/SKILL.md) for the link fo
   to stale refs. Use a local base or reuse a branch only on explicit instruction.
 - Local task operations do not change issue trackers, open pull requests or run
   services. Follow the workspace's own policy for those operations.
-- Keep existing briefings and append to their logs without rewriting history.
+- After a decision, milestone or scope change, check whether the next session
+  can continue from the briefing alone. Replace stale plans and resolved questions
+  with the current decision and next step. Do not append a progress report.
+- Record significant events with `journal add <task> '<event>'` (one short line).
+  Never append to an old Session log or migrate it without a request. Read history
+  only when needed. Routine replies and repeated checks need no entry.
   Run `doctor` before handoff; use `--briefing-only` to check just the document.
 - Preserve dirty worktrees. Archive and permanent deletion are distinct; delete
   only when requested. Do not commit, publish or change unrelated runtime state

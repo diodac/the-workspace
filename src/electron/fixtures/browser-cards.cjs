@@ -29,7 +29,7 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
   }
   async function addCard(url, title) {
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browser', exact: true }).click();
     await address.fill(url);
     await address.press('Enter');
     await tab(title).waitFor();
@@ -151,7 +151,7 @@ async function checkBrowserCards({ page, right, terminal, desktop, origin, root,
   await share.and(page.locator(':enabled')).waitFor();
 
   await terminal.getByRole('button', { name: 'Add module' }).click();
-  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Pi terminal', exact: true }).click();
   const piTabs = terminal.getByRole('tab', { name: 'first', exact: true });
   assert.equal(await piTabs.count(), 2);
   await terminal.locator('.xterm-rows:visible').getByText('offline-test', { exact: false }).waitFor();

@@ -271,8 +271,8 @@ test('native Workspace popup keeps Chromium opener, late sign-in, redirects and 
     await close.waitFor({ state: 'hidden' });
     await app.getByRole('button', { name: 'Add module', exact: true }).click();
     const picker = app.getByRole('dialog', { name: 'Add module' });
-    assert.deepEqual(await picker.getByRole('button', { name: /Open Browser/ }).allTextContents(), ['Open Browser']);
-    await picker.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    assert.deepEqual(await picker.getByRole('button', { name: /^Browser$/ }).allTextContents(), ['Browser']);
+    await picker.getByRole('button', { name: 'Browser', exact: true }).click();
     await navigate('/source');
     assert.equal((await waitFor(() => requests.find(request => request.path === '/source'), 'New source must load')).cookie, 'ordinary=1');
     await waitFor(async () => (await nativeView(source))?.visible, 'Initial source placement');

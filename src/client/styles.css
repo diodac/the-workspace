@@ -151,6 +151,11 @@ html[data-theme='dark'] { color-scheme: dark; }
   [data-tab-color='mist'] { --screen-tab-color: light-dark(var(--color-mist-300), var(--color-mist-700)); }
   [data-tab-color='taupe'] { --screen-tab-color: light-dark(var(--color-taupe-300), var(--color-taupe-700)); }
 
+  .task-card-slot[data-tab-color] {
+    box-shadow: inset 4px 0 var(--screen-tab-color);
+    background-image: linear-gradient(90deg, color-mix(in srgb, var(--screen-tab-color) 38%, transparent), transparent);
+  }
+
   .screen-tab[data-tab-color] {
     @apply text-foreground;
     background-image: linear-gradient(to bottom, var(--screen-tab-color) 4px, transparent 80%);
@@ -274,7 +279,8 @@ html[data-theme='dark'] { color-scheme: dark; }
     @apply text-2xl leading-tight font-semibold tracking-tight;
   }
 
-  .task-card:has(.task-card-open:focus-visible) { @apply outline-2 outline-offset-2 outline-ring; }
+  .task-card-slot:has(.task-card-open:focus-visible) { @apply outline-2 -outline-offset-2 outline-ring; }
+  .task-card-slot:has(.task-card-open:hover) { @apply bg-muted; }
 
   .pin-task { @apply absolute top-1.5 right-1.5 opacity-0; }
   .task-card-slot:is(:hover, :focus-within) .pin-task,

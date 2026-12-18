@@ -13,7 +13,7 @@ import type { HtmlBrowserModule } from './html-browser';
 export type SubagentModule = `subagent:${string}`;
 export type ParentModule = `parent:${string}`;
 export type TaskPreviewModule = 'pi-response' | 'image-preview' | 'canvas-preview';
-export type TaskModule = 'pi' | 'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule | TerminalLink | HtmlBrowserModule;
+export type TaskModule = 'pi' | 'shell' | 'briefing' | 'journal' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule | SubagentModule | ParentModule | McpAppsModule | PiHistoryModule | TerminalLink | HtmlBrowserModule;
 export const isSubagentModule = (value: unknown): value is SubagentModule => typeof value === 'string' && value.startsWith('subagent:') && isTerminalKey(value.slice(9));
 export const isParentModule = (value: unknown): value is ParentModule => typeof value === 'string' && value.startsWith('parent:') && isPiSessionKey(value.slice(7));
 export const isLeadPiModule = (value: TaskModule) => value === 'pi' || isParentModule(value);
@@ -45,7 +45,7 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
     const value = localStorage.getItem(key);
     if (value && value.length <= 256 * 1024) {
       const { tree: saved, maximizedZone, seenSubagents, browserUrls, filePreviews } = JSON.parse(value);
-      const tree = decodeZoneTree(saved, isTerminalKey, (value): value is TaskModule => value === 'files' || value === 'briefing' || isPreviewModule(value)
+      const tree = decodeZoneTree(saved, isTerminalKey, (value): value is TaskModule => value === 'files' || value === 'briefing' || value === 'journal' || isPreviewModule(value)
         || (canRun && (value === 'pi' || value === 'shell' || value === 'git' || value === 'browser' || value === 'canvas' || isSubagentModule(value) || isParentModule(value) || isPiHistoryModule(value))), 'inbox', (module, state) => {
           const workingTaskId = module === 'pi' ? piWorkingTask(state) : undefined;
           if (workingTaskId) return { workingTaskId };

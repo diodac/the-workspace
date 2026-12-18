@@ -78,8 +78,8 @@ export function validateBriefing(content, { previousContent, task } = {}) {
   const logs = headings.filter(({ level, title }) => level === 2 && title === 'Session log');
   const log = logs[0];
   if (logs.length > 1) add('fail', 'session log', 'The briefing has more than one Session log section.');
-  else if (!log || isPlaceholder(log.body)) add('warn', 'session log', 'Session log is empty.');
-  else if (log.body.split(/\n(?=- )/).some((entry) => words(entry) > LOG_ENTRY_WORD_BUDGET)) {
+  else if (log && isPlaceholder(log.body)) add('warn', 'session log', 'Session log is empty.');
+  else if (log && log.body.split(/\n(?=- )/).some((entry) => words(entry) > LOG_ENTRY_WORD_BUDGET)) {
     add('warn', 'session log', 'A Session log entry is long.', 'Use one short dated sentence and link to details.');
   }
 

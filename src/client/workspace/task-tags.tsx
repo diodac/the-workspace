@@ -3,7 +3,7 @@ import { type compileTagColorRules, matchTagColor, sortTags, tagRuleIcon } from 
 import { tagColor, tagPreset } from '../../shared/tag-palette';
 import { Badge } from '../ui/shadcn/badge';
 
-export function TaskTags({ tags, rules }: { tags: string[]; rules: ReturnType<typeof compileTagColorRules> }) {
+export function TaskTags({ tags, rules, compact = false }: { tags: string[]; compact?: boolean; rules: ReturnType<typeof compileTagColorRules> }) {
   return sortTags(tags, rules).map((tag) => {
     const rule = matchTagColor(tag, rules);
     const icon = tagRuleIcon(rule) as IconName | undefined;
@@ -16,7 +16,7 @@ export function TaskTags({ tags, rules }: { tags: string[]; rules: ReturnType<ty
     } : undefined;
     return <Badge key={tag} variant="secondary" title={tag} data-task-tag={tag} style={style}
       className="h-auto max-w-full justify-start overflow-visible rounded-full bg-muted leading-5 font-normal whitespace-normal text-muted-foreground transition-none [overflow-wrap:anywhere] in-[.task-card]:font-mono in-[.task-card]:text-[11px] in-[.task-card]:leading-4">
-      {icon && <DynamicIcon name={icon} aria-hidden="true" className="size-3 shrink-0" />}{tag}
+      {icon && <DynamicIcon name={icon} aria-hidden="true" className="size-3 shrink-0" />}{compact ? tag.replace(/^status:/i, '') : tag}
     </Badge>;
   });
 }

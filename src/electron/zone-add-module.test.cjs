@@ -61,7 +61,7 @@ test('Dashboard Files opens at the workspace root and restores its preview', { t
   await zones.getByRole('button', { name: 'Split side by side' }).click();
   const source = zones.first();
   const target = zones.last();
-  await target.locator('[data-slot="empty"]').getByRole('button', { name: 'Browse files' }).click();
+  await target.locator('[data-slot="empty"]').getByRole('button', { name: 'Files', exact: true }).click();
   await target.getByRole('tab', { name: 'Files', exact: true, selected: true }).waitFor();
   const note = target.getByRole('button', { name: 'dashboard-notes.md', exact: true });
   const heading = target.getByRole('heading', { name: 'Dashboard notes' });
@@ -73,7 +73,7 @@ test('Dashboard Files opens at the workspace root and restores its preview', { t
   await target.getByRole('tab', { name: 'Files', exact: true, selected: true }).waitFor();
   await heading.waitFor();
   await target.getByRole('button', { name: 'Add module', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Files', exact: true }).click();
   await target.getByText('Select a file to preview.').waitFor();
   await target.getByRole('button', { name: 'Recent previews' }).click();
   await page.getByRole('dialog', { name: 'Recent previews' }).getByRole('button', { name: /File\s+dashboard-notes\.md/ }).click();
@@ -91,7 +91,7 @@ test('native file drops copy files into the displayed folder without overwrite',
   const zones = page.getByRole('region', { name: 'Zone', exact: true });
   await zones.first().getByRole('button', { name: 'Split side by side' }).click();
   const zone = zones.last();
-  await zone.getByRole('button', { name: 'Browse files' }).click();
+  await zone.getByRole('button', { name: 'Files', exact: true }).click();
   await zone.getByRole('button', { name: 'uploads', exact: true }).click();
   const list = zone.getByRole('group', { name: 'Directory entries' });
   await list.getByRole('button', { name: 'existing.txt', exact: true }).waitFor();
@@ -190,8 +190,8 @@ for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and
     const trigger = target.getByRole('button', { name: 'Add module', exact: true });
     const picker = page.getByRole('dialog', { name: 'Add module', exact: true });
     const options = picker.getByRole('button');
-    const tasks = picker.getByRole('button', { name: 'Show Tasks' });
-    const files = picker.getByRole('button', { name: 'Browse files' });
+    const tasks = picker.getByRole('button', { name: 'Tasks', exact: true });
+    const files = picker.getByRole('button', { name: 'Files', exact: true });
     const focus = page.locator(':focus');
     const closed = () => picker.waitFor({ state: 'detached' });
     if (screenshots) await mkdir(screenshots, { recursive: true });
@@ -204,7 +204,7 @@ for (const [layout, split] of [['side-by-side', 'Split side by side'], ['top-and
         await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme);
         await trigger.press('Enter');
         await tasks.and(focus).waitFor();
-        assert.deepEqual(await options.allTextContents(), ['Show Tasks', 'Browse files']);
+        assert.deepEqual(await options.allTextContents(), ['Tasks', 'Files']);
         const panel = await picker.boundingBox();
         const anchor = await trigger.boundingBox();
         assert.ok(Math.abs(panel.y - (anchor.y + anchor.height + 4)) < 1, 'Picker opens 4px below the trigger');

@@ -129,7 +129,7 @@ async function openFixture(t, { browser = false, iframe = false } = {}) {
     await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height]);
   };
   const zone = id => page.locator(`[data-zone-id="${id}"]`);
-  return { desktop, page, window, resize, visits, browserUrl, attachments, left: zone(left.id), right: zone(right.id) };
+  return { desktop, page, window, resize, visits, browserUrl, attachments, taskPath, left: zone(left.id), right: zone(right.id) };
 }
 
 const tab = (zone, name, selected) => zone.getByRole('tab', { name, exact: true, selected });
@@ -198,6 +198,23 @@ test('zone controls keep 24px density, focus, close and reverse split behavior',
   await tab(left, taskId, true).waitFor();
 });
 
+test('Journal opens independently, refreshes on disk changes and restores its tab', { timeout: 25_000 }, async t => {
+  const { page, left, right, taskPath } = await openFixture(t);
+  await button(left, 'Split top and bottom').click();
+  await button(page, 'Journal').click();
+  const journal = panel(page, 'Journal');
+  await journal.getByText(/No journal entries yet/).waitFor();
+  const file = path.join(taskPath, 'journal.md');
+  await writeFile(file, '# Journal\n\n- First event.\n');
+  await journal.getByText('First event.').waitFor();
+  await writeFile(file, '# Journal\n\n- First event.\n- Later event.\n');
+  await journal.getByText('Later event.').waitFor();
+  await panel(right, 'Briefing').getByText('Fixture briefing').waitFor();
+  await button(page, 'Close tab: Zone fixture').click();
+  await page.getByRole('button', { name: /^Zone fixture/ }).click();
+  await journal.getByText('Later event.').waitFor();
+});
+
 test('a manually split zone stays open after closing its last module in a restored layout', { timeout: 25_000 }, async t => {
   const { page, left, right } = await openFixture(t);
   const zones = page.getByRole('region', { name: 'Zone', exact: true });
@@ -205,7 +222,7 @@ test('a manually split zone stays open after closing its last module in a restor
   const empty = zones.filter({ has: page.getByRole('heading', { name: 'Empty zone' }) });
   const id = await empty.getAttribute('data-zone-id');
   const target = page.locator(`[data-zone-id="${id}"]`);
-  await button(target, 'Add Briefing').click();
+  await button(target, 'Briefing').click();
   await tab(target, 'Briefing', true).waitFor();
 
   await button(page, 'Close tab: Zone fixture').click();

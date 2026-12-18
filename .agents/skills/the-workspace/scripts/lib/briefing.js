@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   briefingTitle,
-  insertAtSectionEnd,
   taskBriefingPath,
   taskIndexPath,
 } from './briefing-markdown.js';
-import { parseTaskFrontMatter, serializeFrontMatter } from './frontmatter.js';
+import { appendJournal } from './journal.js';
+import { serializeFrontMatter } from './frontmatter.js';
 import {
   addReposToMeta,
   buildTaskMeta,
@@ -102,7 +102,6 @@ export function renderTaskBriefing(task, data = {}) {
     outOfScope = '—',
     acceptanceCriteria = '- [ ] —',
     references = '—',
-    sessionLog = `- ${new Date().toISOString().slice(0, 10)} — Workspace created.`,
   } = data;
 
   const frontMatter = serializeFrontMatter(
@@ -129,10 +128,6 @@ ${acceptanceCriteria}
 Read these; do not duplicate their content here.
 
 ${references}
-
-## Session log
-
-${sessionLog}
 `;
 }
 
@@ -178,27 +173,10 @@ export function initTaskBriefing(task, options = {}) {
     outOfScope: options.outOfScope,
     acceptanceCriteria: options.acceptanceCriteria,
     references: options.references,
-    sessionLog: options.sessionLog,
   });
+  appendJournal(path.dirname(briefingPath), options.event ?? 'Task briefing created.');
 
   return { indexPath, briefingPath };
-}
-
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-export function appendSessionLogLine(task, line) {
-  const briefingPath = taskBriefingPath(task);
-  if (!fs.existsSync(briefingPath)) {
-    return false;
-  }
-  const content = fs.readFileSync(briefingPath, 'utf8');
-  const entry = line.startsWith('-') ? line : `- ${line}`;
-  const { body } = parseTaskFrontMatter(content);
-  const prefix = content.slice(0, content.length - body.length);
-  fs.writeFileSync(briefingPath, prefix + insertAtSectionEnd(body, 'Session log', entry), 'utf8');
-  return true;
 }
 
 /** Record worktrees in the briefing's repos list. */
@@ -234,14 +212,14 @@ export function ensureTaskBriefingOnCreate({
 
   if (fs.existsSync(briefingPath)) return;
 
-  const sessionLog = `- ${todayIso()} — Workspace created (\`create\`: ${repoPaths.map((r) => repoBasename(r)).join(', ')})${fromBranch ? `; --from ${fromBranch}` : ''}.`;
+  const event = `Workspace created (\`create\`: ${repoPaths.map((r) => repoBasename(r)).join(', ')})${fromBranch ? `; --from ${fromBranch}` : ''}.`;
 
   const { briefingPath: written } = initTaskBriefing(task, {
     title,
     goal,
     basedOn: fromBranch,
     repos: repoPaths,
-    sessionLog,
+    event,
   });
 
   console.log(`Scaffolded task briefing: ${written}`);
@@ -273,7 +251,7 @@ export function mergeTaskBriefingOnAdopt({
     console.log(
       `[dry-run] Record worktree(s) in briefing: ${repoPaths.map((r) => repoBasename(r)).join(', ')}`,
     );
-    console.log('[dry-run] Append session log entry');
+    console.log('[dry-run] Append journal entry');
     return warnings;
   }
 
@@ -289,9 +267,9 @@ export function mergeTaskBriefingOnAdopt({
     patchTaskMeta(task, { based_on: fromBranch });
   }
 
-  appendSessionLogLine(
-    task,
-    `${todayIso()} — Workspace materialized (\`create --adopt\`: ${repoPaths.map((r) => repoBasename(r)).join(', ')}${fromBranch ? `; --from ${fromBranch}` : ''}).`,
+  appendJournal(
+    path.dirname(briefingPath),
+    `Workspace materialized (\`create --adopt\`: ${repoPaths.map((r) => repoBasename(r)).join(', ')}${fromBranch ? `; --from ${fromBranch}` : ''}).`,
   );
 
   console.log(
@@ -302,7 +280,7 @@ export function mergeTaskBriefingOnAdopt({
 }
 
 /**
- * After add: init briefing if missing, else append new repo paths + session log line.
+ * After add: init briefing if missing, else append new repo paths + journal entry.
  */
 export function ensureTaskBriefingOnAdd({ task, newRepoPaths, dryRun = false }) {
   validateTask(task);
@@ -329,16 +307,16 @@ export function ensureTaskBriefingOnAdd({ task, newRepoPaths, dryRun = false }) 
     const { briefingPath: written } = initTaskBriefing(task, {
       title: task,
       repos,
-      sessionLog: `- ${todayIso()} — Workspace extended (\`add\`: ${newRepoPaths.map((r) => repoBasename(r)).join(', ')}).`,
+      event: `Workspace extended (\`add\`: ${newRepoPaths.map((r) => repoBasename(r)).join(', ')}).`,
     });
     console.log(`Scaffolded task briefing: ${written}`);
     return;
   }
 
   appendReposToBriefing(task, newRepoPaths);
-  appendSessionLogLine(
-    task,
-    `${todayIso()} — \`add\`: ${newRepoPaths.map((r) => repoBasename(r)).join(', ')}`,
+  appendJournal(
+    path.dirname(briefingPath),
+    `\`add\`: ${newRepoPaths.map((r) => repoBasename(r)).join(', ')}`,
   );
 }
 

@@ -213,6 +213,7 @@ const api: DesktopApi = {
     ipcRenderer.on(channels.workspaceSettingsChanged, changed);
     return () => { ipcRenderer.removeListener(channels.workspaceSettingsChanged, changed); };
   },
+  getTaskPromptTimes: (root) => ipcRenderer.invoke(channels.taskPromptTimes, root),
   getAgentActivity: (root) => ipcRenderer.invoke(channels.agentActivity, root),
   onAgentActivityChanged: (listener) => {
     const changed = () => listener();

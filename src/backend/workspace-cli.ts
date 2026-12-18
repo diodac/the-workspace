@@ -29,7 +29,7 @@ function taskSummary(value: unknown): TaskSummary {
   if (typeof id !== 'string' || typeof title !== 'string' || typeof archived !== 'boolean' || (error !== null && typeof error !== 'string')) {
     throw new Error('Unexpected task data from the workspace CLI.');
   }
-  return { id, title, archived, error, jiraLinks: jiraLinks(record), tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : [] };
+  return { id, title, archived, error, ...(typeof record.parent === 'string' && { parent: record.parent }), jiraLinks: jiraLinks(record), tags: Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : [] };
 }
 
 async function callCli(root: string, args: string[]): Promise<unknown> {

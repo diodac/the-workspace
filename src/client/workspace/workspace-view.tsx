@@ -341,7 +341,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
                 <p className="mt-2 text-sm text-muted-foreground">Choose <strong>File → Open Workspace…</strong> and select a trusted The Workspace folder.</p>
               </div>}
               {catalog && visited.has(key) && <DashboardScreen root={catalog.root} tasks={catalog.tasks} rules={settings.tagRules}
-                activity={activity} openTask={openTask} active={active} />}
+                activity={activity} colors={colors} openTask={openTask} active={active} />}
             </> : catalog && <>
               {task && <div className="flex items-center gap-1 px-1">
                 <TagEditor task={task} rules={settings.tagRules} update={async (action, tag) => {

@@ -88,7 +88,7 @@ async function withFixture(run) {
     await left.getByRole('button', { name: 'Split side by side' }).click();
     const right = page.getByRole('region', { name: 'Zone', exact: true }).nth(1);
     // A hidden test window can lay out its source, but never opens a popup.
-    await right.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await right.getByRole('button', { name: 'Browser', exact: true }).click();
     const address = right.getByRole('combobox', { name: 'Browser address' });
     await address.fill(url);
     await address.press('Enter');

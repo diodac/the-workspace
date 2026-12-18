@@ -1,7 +1,9 @@
 import { Globe, Search } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { isTerminalKey, type SessionActivity, type TaskSummary } from '../../shared/desktop-api';
-import { screenTabKey } from '../../shared/screen-tabs';
+import type { ScreenTabColors } from '../../shared/screen-tabs';
+import { groupFilters, taskTree, type GroupFilter } from './task-tree';
+import { ToggleGroup, ToggleGroupItem } from '../ui/shadcn/toggle-group';
 import { useZoneLayout, type ZoneLayoutState } from '../layout/use-zone-layout';
 import { ZoneLayout } from '../layout/zone-layout';
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
@@ -10,6 +12,7 @@ import { Button } from '../ui/shadcn/button';
 import { Empty, EmptyContent, EmptyDescription } from '../ui/shadcn/empty';
 import { Input } from '../ui/shadcn/input';
 import { Label } from '../ui/shadcn/label';
+import { Checkbox } from '../ui/shadcn/checkbox';
 import { DashboardCard } from './dashboard-card';
 import { FileBrowser } from './file-browser';
 import { HtmlBrowser, htmlBrowserTitle, openHtmlBrowser, type HtmlBrowserModule } from './html-browser';
@@ -17,8 +20,8 @@ import { readFilePreviews, type FilePreviews } from './preview-history';
 import { useFilePreviews } from './workspace-previews';
 
 const choices = [
-  { value: 'tasks', label: 'Show Tasks' },
-  { value: 'files', label: 'Browse files' },
+  { value: 'tasks', label: 'Tasks' },
+  { value: 'files', label: 'Files' },
 ] as const;
 type DashboardModule = typeof choices[number]['value'] | HtmlBrowserModule;
 type DashboardLayout = ZoneLayoutState<DashboardModule> & { filePreviews: FilePreviews };
@@ -49,21 +52,52 @@ function readPins(root: string): string[] {
 type TaskCatalogProps = {
   root: string;
   tasks: readonly TaskSummary[];
+  colors: ScreenTabColors;
   rules: ComponentProps<typeof DashboardCard>['rules'];
   activity: ReadonlyMap<string, readonly SessionActivity[]>;
   openTask(id: string): void;
 };
 
-function TasksModule({ root, tasks, rules, activity, openTask, pinned, togglePin }: TaskCatalogProps & {
+function readView(key: string) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(key) ?? '{}');
+    const ids = (value: unknown) => new Set<string>(Array.isArray(value) ? value.filter(id => typeof id === 'string') : []);
+    return { filter: groupFilters.find(name => name === saved.filter) ?? 'All', showCompleted: saved.showCompleted === true,
+      collapsed: ids(saved.collapsed), revealed: ids(saved.revealed) };
+  } catch { return { filter: 'All' as const, showCompleted: false, collapsed: new Set<string>(), revealed: new Set<string>() }; }
+}
+
+function toggleId(previous: Set<string>, id: string) {
+  const next = new Set(previous);
+  if (!next.delete(id)) next.add(id);
+  return next;
+}
+
+function TasksModule({ root, viewKey, tasks, rules, activity, colors, times, openTask, pinned, togglePin }: TaskCatalogProps & {
+  viewKey: string;
+  times: ReadonlyMap<string, number>;
   pinned: ReadonlySet<string>;
   togglePin(id: string): void;
 }) {
   const [query, setQuery] = useState('');
+  const [initial] = useState(() => readView(viewKey));
+  const [filter, setFilter] = useState<GroupFilter>(initial.filter);
+  const [collapsed, setCollapsed] = useState(initial.collapsed);
+  const [revealed, setRevealed] = useState(initial.revealed);
+  const [showCompleted, setShowCompleted] = useState(initial.showCompleted);
+  useEffect(() => {
+    try {
+      localStorage.setItem(viewKey, JSON.stringify({ filter, showCompleted, collapsed: [...collapsed], revealed: [...revealed] }));
+    } catch { /* View controls still work without storage. */ }
+  }, [viewKey, filter, showCompleted, collapsed, revealed]);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = tasks.filter((task) => {
-    const text = [task.title, task.id, ...task.tags].join(' ').toLowerCase();
-    return terms.every((term) => text.includes(term));
-  }).sort((a, b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)));
+  const { roots, matches, groups, branches } = taskTree(tasks, terms, pinned, times, activity, colors, showCompleted, filter);
+  const allCollapsed = branches.every(id => collapsed.has(id));
 
   return <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-5">
     <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{root}</p>
@@ -77,14 +111,32 @@ function TasksModule({ root, tasks, rules, activity, openTask, pinned, togglePin
             if (event.key === 'Enter' && matches.length === 1) { event.preventDefault(); openTask(matches[0].id); }
           }} />
       </Label>
+      <ToggleGroup type="single" size="sm" spacing={1} aria-label="Filter task groups" value={filter}
+        onValueChange={value => { if (value) setFilter(value as GroupFilter); }} className="flex-wrap rounded-lg bg-muted/60 p-1">
+        {groupFilters.map(name => <ToggleGroupItem key={name} value={name}
+          className="h-7 gap-1.5 px-2 text-xs data-[state=on]:bg-background data-[state=on]:shadow-sm">
+          {name}<span className="text-muted-foreground tabular-nums">{groups[name].length}</span>
+        </ToggleGroupItem>)}
+      </ToggleGroup>
+      <Label className="gap-2 text-xs font-normal"><Checkbox checked={showCompleted} onCheckedChange={value => setShowCompleted(value === true)} />Show completed</Label>
+      {!!branches.length && !terms.length && <Button variant="compact-outline" size="sm" onClick={() => {
+        const next = new Set(collapsed);
+        for (const id of branches) {
+          if (allCollapsed) next.delete(id);
+          else next.add(id);
+        }
+        setCollapsed(next);
+      }}>{allCollapsed ? 'Expand all' : 'Collapse all'}</Button>}
+      <span className="text-xs text-muted-foreground">Pinned first · Latest prompt</span>
       {terms.length > 0 && <span role="status" className="text-xs text-muted-foreground">{matches.length} of {tasks.length} tasks</span>}
     </div>}
     {matches.length === 0 ? <Empty className="mt-5 items-start gap-0 rounded-none p-0 text-left text-wrap">
-      <EmptyDescription className="leading-5">{terms.length ? 'No matching tasks.' : 'No active tasks.'}</EmptyDescription>
+      <EmptyDescription className="leading-5">{terms.length || filter !== 'All' ? 'No matching tasks.' : tasks.length ? 'All tasks are completed.' : 'No active tasks.'}</EmptyDescription>
     </Empty> : (
-      <ul aria-label="Workspace tasks" className="mt-6 grid grid-cols-[repeat(auto-fill,minmax(min(21rem,100%),1fr))] gap-4">
-        {matches.map(task => <DashboardCard key={task.id} task={task} rules={rules} agents={activity.get(screenTabKey({ kind: 'task', id: task.id }))}
-          pinned={pinned.has(task.id)} open={() => openTask(task.id)} togglePin={() => togglePin(task.id)} />)}
+      <ul aria-label="Workspace tasks" className="mt-5 grid auto-rows-[4px] grid-cols-[repeat(auto-fill,minmax(min(clamp(21rem,16vw,26rem),100%),1fr))] gap-x-4">
+        {roots.map(node => <DashboardCard key={node.task.id} now={now} node={node} rules={rules} searching={!!terms.length}
+          collapsed={collapsed} toggleBranch={id => setCollapsed(previous => toggleId(previous, id))}
+          revealed={revealed} togglePreview={id => setRevealed(previous => toggleId(previous, id))} open={openTask} togglePin={togglePin} />)}
       </ul>
     )}
   </div>;
@@ -98,6 +150,14 @@ export function DashboardScreen({ active, ...catalog }: TaskCatalogProps & { act
   const [saveFailed, setSaveFailed] = useState(false);
   const { controls, setTree, showPreview } = useZoneLayout<DashboardModule, DashboardLayout>(setLayout);
   const previews = useFilePreviews(key, setLayout);
+  const [times, setTimes] = useState(new Map<string, number>());
+  useEffect(() => {
+    let cancelled = false;
+    void window.workspace.getTaskPromptTimes(root).then(next => {
+      if (!cancelled) setTimes(next);
+    }).catch(() => { /* Keep the last known order during workspace switches. */ });
+    return () => { cancelled = true; };
+  }, [root, catalog.activity]);
   const [pins, setPins] = useState(() => readPins(root));
   const pinned = useMemo(() => new Set(pins), [pins]);
   const activeTasks = useMemo(() => tasks.filter(task => !task.archived), [tasks]);
@@ -153,7 +213,7 @@ export function DashboardScreen({ active, ...catalog }: TaskCatalogProps & { act
         if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]}
           onSelect={(path) => previews.selectFile(moduleId, path)} onOpenHtml={path => openHtmlBrowser(showPreview, moduleId, path)} toolbarEnd={previews.menu(moduleId)} />;
         if (module === 'html-browser') return <HtmlBrowser root={root} state={state} visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
-        return <TasksModule {...catalog} tasks={activeTasks} pinned={pinned}
+        return <TasksModule key={moduleId} viewKey={`workspace-task-view:v1:${root}:${moduleId}`} {...catalog} times={times} tasks={activeTasks} pinned={pinned}
           togglePin={(id) => setPins(current => current.includes(id) ? current.filter(pin => pin !== id) : [...current, id])} />;
       }} />
   </div>;

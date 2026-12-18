@@ -20,7 +20,7 @@ import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxNowChan
 
 export type BackendStatus = { state: 'ready' };
 
-export type TaskSummary = { jiraLinks?: JiraLink[]; id: string; title: string; archived: boolean; tags: string[]; error: string | null; workspacePath?: string };
+export type TaskSummary = { parent?: string; jiraLinks?: JiraLink[]; id: string; title: string; archived: boolean; tags: string[]; error: string | null; workspacePath?: string };
 export type TaskDetail = TaskSummary & { markdown: string };
 export type WorkspaceCatalog = { root: string; tasks: TaskSummary[] };
 export type TasksChanged = { root: string; taskIds: string[] };
@@ -193,6 +193,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   samplePerformance(): Promise<PerformanceSample>;
   getWorkspaceSettings(root: string): Promise<WorkspaceSettings>;
   onWorkspaceSettingsChanged(listener: () => void): () => void;
+  getTaskPromptTimes(root: string): Promise<Map<string, number>>;
   getAgentActivity(root: string): Promise<SessionActivity[]>;
   onAgentActivityChanged(listener: () => void): () => void;
   listSubagents(root: string, taskId: string): Promise<Subagent[]>;
@@ -293,6 +294,7 @@ export const channels = {
   performanceSample: 'performance:sample',
   workspaceSettings: 'workspace:settings',
   workspaceSettingsChanged: 'workspace:settings-changed',
+  taskPromptTimes: 'agent:task-prompt-times',
   agentActivity: 'agent:activity',
   agentActivityChanged: 'agent:activity-changed',
   subagents: 'agent:subagents',

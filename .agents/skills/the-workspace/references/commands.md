@@ -42,6 +42,8 @@ The helper package pins Node in `scripts/.nvmrc`. Dependencies are installed wit
   checks all worktrees before removing any, then removes the task directory.
   Dirty, locked, invalid or uninspectable worktrees stop removal. Standalone Git
   repositories are not silently treated as disposable linked worktrees.
+- `journal add <task> '<event>' [--dry-run] [--json]` appends one dated line to the active task's journal without editing its briefing.
+- `journal migrate <task> [--dry-run] [--json]` moves a legacy Session log to the journal before newer entries. No section means no change. See [Journal](task-briefing.md#journal).
 - `doctor [<task> ...] [--briefing-only] [--json]` never repairs files.
   JSON includes `ok`, `failCount`, `warnCount`, and `tasks` with findings.
   `--briefing-only` checks briefing content without reading Git, verifying attachments,

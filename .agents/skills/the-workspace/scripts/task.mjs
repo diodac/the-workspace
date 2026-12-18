@@ -15,7 +15,10 @@ import { initTaskBriefing } from './lib/briefing.js';
 import { listTasks, readTask, updateTaskTags } from './lib/catalog.js';
 import { createGroupedTask, createChildTask } from './lib/new.js';
 
+import { updateJournal } from './lib/journal.js';
+
 const usage = `Agent helper: task.mjs <command> [arguments]\nCommands: new <task> --same-group-as <task> --title <text> --goal <text>\ncreate <task> --goal <text> [--under <parent-id>], add <task> --repo <path>, remove <task>, doctor [task...] [--briefing-only] [--json]\nReads: list [--all|--archived] --json, show <task> --json\nLifecycle: archive|restore <task> [--dry-run] [--json], remove-preview <task> --json\nTags: tags <task> [--add-tag <tag>] [--remove-tag <tag>] [--json]\nWorkspaces: space-create <task> --space <id> [--parent-space <id>], space-add <task> --space <id> --repo <path> [--from <ref>]
+Journal: journal add <task> <message> | journal migrate <task> [--dry-run] [--json]
 Optional integrations: vscode add|remove|status <task>, compose <task> [--compose-source <file>]\nBriefing repair: briefing init <task> [--title <text>] [--goal <text>]\nOptions: --title <text>, --goal <text>, --repo <path> (repeatable), --branch <name>,\n--from <ref>, --use-existing-branch, --vscode, --environment, --compose-source <file> (implies --environment), --defer-vscode,\n--delete-merged-branch, --dry-run, --json.\nNew task: --same-group-as <task>, --parent <task>, --reference <text> (repeatable). See ../references/commands.md.\n`;
 try {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
@@ -52,6 +55,17 @@ try {
     deferVscode: values['defer-vscode'] ?? false, useExistingBranch: values['use-existing-branch'] ?? false,
     deleteMergedBranch: values['delete-merged-branch'] ?? false, adopt: values.adopt ?? false };
   switch (command) {
+    case 'journal': {
+      const [id, message] = extra;
+      if (!(task === 'add' && extra.length === 2 || task === 'migrate' && extra.length === 1)) {
+        throw new Error('Use journal add <task> <message> or journal migrate <task>.');
+      }
+      for (const name of Object.keys(values)) if (!['dry-run', 'json'].includes(name)) throw new Error(`journal does not support --${name}.`);
+      const result = updateJournal(id, { message, migrate: task === 'migrate', dryRun: values['dry-run'] });
+      const action = !result.changed ? 'No Session log to migrate' : result.dryRun ? 'Would update' : 'Updated';
+      console.log(values.json ? JSON.stringify(result) : `${action}: ${result.journalPath}`);
+      break;
+    }
     case 'new': {
       requireTask();
       const supported = new Set(['same-group-as', 'title', 'goal', 'parent', 'reference', 'dry-run', 'json']);

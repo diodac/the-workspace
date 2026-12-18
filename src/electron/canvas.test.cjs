@@ -140,7 +140,7 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   const piZone = zones.first();
   await piZone.locator('.xterm-rows').getByText('Canvas fixture ready', { exact: true }).waitFor();
   await piZone.getByRole('button', { name: 'Split side by side' }).click();
-  await zones.nth(1).getByRole('button', { name: 'Open Canvas' }).click();
+  await zones.nth(1).getByRole('button', { name: 'Canvas', exact: true }).click();
   const canvas = zones.nth(1).getByRole('region', { name: 'Canvas' });
   const picker = canvas.getByRole('combobox', { name: 'Canvas document' });
   await canvas.getByRole('button', { name: 'New canvas' }).click();
@@ -406,7 +406,7 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   assert.deepEqual(await position(api), keyboardLayout[apiId]);
   assert.deepEqual(await position(web), keyboardLayout[webId]);
 
-  const openCanvas = zones.nth(1).getByRole('button', { name: 'Open Canvas' });
+  const openCanvas = zones.nth(1).getByRole('button', { name: 'Canvas', exact: true });
   const closeCanvas = zones.nth(1).getByRole('button', { name: 'Close architecture', exact: true });
   const beforeFit = await transform();
   assert.equal(await canvas.getByRole('button', { name: /^Fit diagram/ }).count(), 1);
@@ -508,7 +508,7 @@ test('canvas and Pi terminal edit the same task file in isolated Electron', { ti
   assert.deepEqual(arranged.layout, { [apiId]: await position(api), [webId]: await position(web), [dbId]: await position(db) });
   const left = piZone.getByRole('region', { name: 'Canvas' });
   await piZone.getByRole('button', { name: 'Add module' }).click();
-  await page.getByRole('button', { name: 'Open Canvas' }).click();
+  await page.getByRole('button', { name: 'Canvas', exact: true }).click();
   await left.getByRole('button', { name: 'New canvas' }).click();
   await createPopup.getByRole('textbox', { name: 'Canvas name' }).fill('artefacts/new/dependencies');
   await createPopup.getByRole('button', { name: 'Create canvas', exact: true }).click();

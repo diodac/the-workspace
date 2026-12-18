@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { archiveDirectory, taskLocation } from './task-lifecycle.js';
 import { withWorkspaceLock } from './conversation-workspaces.js';
+import { initialJournal, journalPath } from './journal.js';
 import { renderTaskBriefing, renderTaskIndex } from './briefing.js';
 import { validateBriefing, isPlaceholder } from './briefing-validation.js';
 import { inspectTaskSpace } from './doctor.js';
@@ -168,7 +169,7 @@ function writeBriefingOnlyTask({ task, sameGroupAs, groupName, under, title, goa
   fs.mkdirSync(taskDir);
   const written = [];
   try {
-    for (const [file, content] of [[indexPath, renderTaskIndex(task, { title: title.trim() })], [briefingPath, briefing]]) {
+    for (const [file, content] of [[indexPath, renderTaskIndex(task, { title: title.trim() })], [briefingPath, briefing], [journalPath(taskDir), initialJournal()]]) {
       // Register ownership before writing so even a partial write can be removed.
       const descriptor = fs.openSync(file, 'wx');
       written.push(file);

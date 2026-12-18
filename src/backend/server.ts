@@ -11,7 +11,7 @@ import { createMcpAppPresentation } from './mcp-app-presentation';
 import { MessageBus } from './message-bus';
 import { createGitChanges } from './git-changes';
 import type { ChangedRepo, PatchRequest } from '../shared/git-changes';
-import { createWorkspaceFiles } from './workspace-files';
+import { createWorkspaceFiles, resolveDefaultAppFile } from './workspace-files';
 import { createTaskCanvas } from './task-canvas';
 import { createPiCanvasHandler, type PiCanvasPresentation } from './pi-canvas';
 import type { CanvasFileName, CanvasesChanged, CanvasSnapshot } from '../shared/canvas.mts';
@@ -429,7 +429,10 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       const scope: NonNullable<typeof active> = { root, inbox, inboxPi: createPiInboxSource(), navigationSources: new Map(), alerts: createPiAlerts(root),
         mcpPresentation: createMcpAppPresentation(), mcpSettings: readMcpDisplaySettings(root) };
       active = scope;
-      if (inboxDirectory) scope.inboxConversations = createInboxConversations(inboxDirectory(root), facts => inbox.reconcile('pi-conversations', facts));
+      if (inboxDirectory) scope.inboxConversations = createInboxConversations(inboxDirectory(root), facts => {
+        inbox.reconcile('pi-conversations', facts);
+        void bus.publish('agent.activity-changed', root).catch(error => console.error('Could not deliver prompt activity:', error));
+      });
       let browserCatalogRefresh = false;
       let browserCatalogDirty = false;
       async function refreshBrowserCatalog() {
@@ -567,6 +570,11 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     subagentDelegation: (root: string, taskId: string, subagentId: string, enabled?: boolean | 'reconnect') => bus.execute('pi.subagent-delegation', { root, taskId, subagentId, enabled }),
     subagentForwarding: (root: string, taskId: string, subagentId: string, enabled?: boolean) => bus.execute('pi.subagent-forwarding', { root, taskId, subagentId, enabled }),
     onSubagentsChanged: (listener: (root: string) => void) => bus.subscribe('agent.subagents-changed', listener),
+    resolveDefaultAppFile,
+    getTaskPromptTimes(root: string) {
+      return active?.root === root && active.inboxConversations
+        ? active.inboxConversations.taskPromptTimes() : new Map<string, number>();
+    },
     getAgentActivity: terminal.getActivity,
     getAgentProcesses: terminal.getAgentProcesses,
     onTurnCompleted: (listener: (turn: CompletedTurn) => void) => bus.subscribe('agent.turn-completed', listener),

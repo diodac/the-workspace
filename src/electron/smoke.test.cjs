@@ -217,10 +217,10 @@ test('Git changes opens parent and nested task worktree patches', { timeout: 30_
     await openWorkspaceFromMenu(desktop);
     await page.getByRole('button', { name: /^First task/ }).click();
     await page.getByRole('button', { name: 'Split side by side' }).click();
-    await page.getByRole('button', { name: 'View Git changes' }).click();
+    await page.getByRole('button', { name: 'Git changes', exact: true }).click();
     const piZone = page.getByRole('region', { name: 'Zone', exact: true }).first();
     await piZone.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
+    await page.getByRole('button', { name: 'Pi terminal', exact: true }).click();
     const piTabs = piZone.getByRole('tab', { name: 'first', exact: true });
     assert.equal(await piTabs.count(), 2);
     const targets = await piTabs.evaluateAll(tabs => tabs.map(tab => tab.getAttribute('aria-controls').split('-module-').at(-1)));
@@ -487,11 +487,11 @@ test('active task cards, open briefings and selected file previews follow disk e
     await cards.getByRole('button', { name: /^Before briefing/ }).click();
     const zones = page.getByRole('region', { name: 'Zone', exact: true });
     await zones.first().getByRole('button', { name: 'Split side by side' }).click();
-    await zones.nth(1).getByRole('button', { name: 'Add Briefing' }).click();
+    await zones.nth(1).getByRole('button', { name: 'Briefing', exact: true }).click();
     await page.getByRole('heading', { name: 'Before briefing' }).waitFor();
     await zones.nth(1).getByRole('button', { name: 'Split top and bottom' }).click();
     const files = zones.nth(2);
-    await files.getByRole('button', { name: 'Browse files' }).click();
+    await files.getByRole('button', { name: 'Files', exact: true }).click();
     const entries = files.getByRole('group', { name: 'Directory entries' });
     const note = entries.getByRole('button', { name: 'note.md', exact: true });
     await note.click();
@@ -573,7 +573,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
       'canvasCommand', 'changeInbox', 'chooseWorkspace', 'clearBrowserHistory', 'closePiMcpApp', 'closeSubagentMcpApp', 'confirmBrowserPlacement', 'copyDroppedFiles', 'createCanvas',
       'deleteInboxItem', 'detachTerminal', 'editCanvasItem', 'editInboxItem', 'endTerminal', 'getAgentActivity', 'getBackendStatus',
       'getFileVersion', 'getInbox', 'getJiraSettings', 'getJiraSyncStatus', 'getPiAlerts', 'getPiViewState', 'getRepositoryStatus',
-      'getSubagentMcpApps', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'htmlPreviewCommand', 'insertPiDraft', 'listCanvases', 'listFiles',
+      'getSubagentMcpApps', 'getTaskPromptTimes', 'getWorkspaceSettings', 'gitChanges', 'gitPatch', 'htmlPreviewCommand', 'insertPiDraft', 'listCanvases', 'listFiles',
       'listSubagents', 'listTasks', 'markPiAlertsRead', 'moveCanvasNodes', 'moveInboxToEnd', 'onAgentActivityChanged', 'onApplicationMenuCommand',
       'onBrowserChanged', 'onBrowserFind', 'onBrowserHistoryChanged', 'onBrowserOpenRequest', 'onCanvasChanged', 'onCanvasOpenRequested', 'onInboxChanged', 'onJiraSyncUpdate',
       'onOpenSettings', 'onPiAlertsChanged', 'onPiConversationOpened', 'onRepositoryStatusChanged', 'onSubagentsChanged', 'onTaskPiStarted', 'onTasksChanged', 'onWorkspaceSettingsChanged',
@@ -624,7 +624,12 @@ test('the built app reads a workspace and keeps each task layout independent', {
     const tasks = page.getByRole('list', { name: 'Workspace tasks' });
     const first = tasks.getByRole('button', { name: /^First task/ });
     await first.waitFor();
-    assert.equal(await tasks.getByRole('listitem').count(), 2, 'Each active task has its own dashboard card');
+    assert.equal(await tasks.locator(':scope > li').count(), 1);
+    await tasks.getByRole('link', { name: 'Task: DEMO-1' }).waitFor();
+    const disclosure = tasks.getByRole('button', { name: '1 subtask' });
+    await disclosure.click();
+    assert.equal(await first.count(), 0);
+    await disclosure.click();
     const tag = first.locator('[data-task-tag="frontend"]');
     await first.locator('[data-task-tag="needs-review"] svg.lucide-trophy').waitFor();
     assert.equal(await page.getByText('Could not load tag styles:', { exact: false }).count(), 0);
@@ -675,7 +680,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     await search.press('Escape');
     assert.equal(await search.inputValue(), '');
     await search.fill('FRONTEND first');
-    assert.equal(await tasks.getByRole('listitem').count(), 1);
+    assert.equal(await tasks.getByRole('listitem').count(), 2, 'Search keeps the parent of the only match visible');
     await search.press('Enter');
     assert.equal(await page.getByRole('tab', { name: 'First task' }).getAttribute('aria-selected'), 'true');
     await dashboard.click();
@@ -749,11 +754,11 @@ test('the built app reads a workspace and keeps each task layout independent', {
     await divider.dblclick();
     assert.equal(await divider.getAttribute('aria-valuenow'), '50');
     await checkTerminalInsets();
-    await zones.nth(1).getByRole('button', { name: 'Add Briefing' }).click();
+    await zones.nth(1).getByRole('button', { name: 'Briefing', exact: true }).click();
     await page.getByRole('heading', { name: 'Briefing for first' }).waitFor();
     await zones.nth(1).getByRole('button', { name: 'Split top and bottom' }).click();
     assert.equal(await zones.count(), 3);
-    await zones.nth(2).getByRole('button', { name: 'Browse files' }).click();
+    await zones.nth(2).getByRole('button', { name: 'Files', exact: true }).click();
     const files = zones.nth(2);
     await files.getByRole('button', { name: 'hello.md', exact: true }).click();
     const markdown = files.getByRole('article', { name: 'Markdown preview' });
@@ -895,11 +900,11 @@ test('the built app reads a workspace and keeps each task layout independent', {
     const modulePicker = page.getByRole('dialog', { name: 'Add module' });
     await addModule.press('Enter');
     await modulePicker.waitFor();
-    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Open Pi terminal', 'Open Shell', 'Add Briefing', 'Browse files', 'View Git changes', 'Open Browser', 'Open Canvas']);
+    assert.deepEqual(await modulePicker.getByRole('button').allTextContents(), ['Pi terminal', 'Shell', 'Briefing', 'Journal', 'Files', 'Git changes', 'Browser', 'Canvas']);
     await page.keyboard.press('Escape');
     await modulePicker.waitFor({ state: 'hidden' });
     await addModule.click();
-    await modulePicker.getByRole('button', { name: 'Add Briefing' }).click();
+    await modulePicker.getByRole('button', { name: 'Briefing', exact: true }).click();
     await modulePicker.waitFor({ state: 'hidden' });
     await files.getByRole('tab', { name: 'Briefing', selected: true }).waitFor();
     assert.deepEqual(await files.getByRole('tab').allTextContents(), ['Files', 'Briefing']);
@@ -928,7 +933,7 @@ test('the built app reads a workspace and keeps each task layout independent', {
     await files.getByRole('tab', { name: 'Files', selected: true }).waitFor();
     await assertSameEditor();
     assert.equal(await zones.count(), 3, 'Closing one of several tabs leaves the zone in place');
-    await merged.getByRole('button', { name: 'Add Briefing' }).click();
+    await merged.getByRole('button', { name: 'Briefing', exact: true }).click();
 
     await dashboard.click();
     await tasks.getByRole('button', { name: /^Second task/ }).click();
@@ -1081,14 +1086,14 @@ test('the pinned dashboard uses the shared zone layout and owns the Tasks module
     assert.equal(await search.inputValue(), 'first');
     await zones.first().getByRole('button', { name: 'Add module' }).click();
     const picker = page.getByRole('dialog', { name: 'Add module' });
-    assert.deepEqual(await picker.getByRole('button').allTextContents(), ['Show Tasks', 'Browse files']);
+    assert.deepEqual(await picker.getByRole('button').allTextContents(), ['Tasks', 'Files']);
     await page.keyboard.press('Escape');
 
     await search.press('Enter');
     await screenTabs.getByRole('tab', { name: 'First task', selected: true }).waitFor();
     await zones.getByRole('button', { name: 'Add module' }).click();
-    await picker.getByRole('button', { name: 'Browse files' }).waitFor();
-    assert.equal(await picker.getByRole('button', { name: 'Show Tasks' }).count(), 0);
+    await picker.getByRole('button', { name: 'Files', exact: true }).waitFor();
+    assert.equal(await picker.getByRole('button', { name: 'Tasks', exact: true }).count(), 0);
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'New general tab' }).click();
     const create = page.getByRole('dialog', { name: 'New general tab' });
@@ -1097,9 +1102,9 @@ test('the pinned dashboard uses the shared zone layout and owns the Tasks module
     const localNote = path.join(root, 'general-notes.md');
     await writeFile(localNote, '# General tab notes');
     await zones.getByRole('button', { name: 'Add module' }).click();
-    await picker.getByRole('button', { name: 'Browse files' }).waitFor();
-    assert.equal(await picker.getByRole('button', { name: 'Show Tasks' }).count(), 0);
-    await picker.getByRole('button', { name: 'Browse files' }).click();
+    await picker.getByRole('button', { name: 'Files', exact: true }).waitFor();
+    assert.equal(await picker.getByRole('button', { name: 'Tasks', exact: true }).count(), 0);
+    await picker.getByRole('button', { name: 'Files', exact: true }).click();
     await zones.getByRole('button', { name: 'general-notes.md', exact: true }).click();
     await zones.getByRole('heading', { name: 'General tab notes' }).waitFor();
     await desktop.evaluate(({ dialog }, missing) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [missing] }); }, path.join(scratch, 'missing-workspace'));
@@ -1518,7 +1523,7 @@ test('Jira settings use protected credentials and sync status tags without a res
     await form.getByRole('button', { name: 'Cancel' }).click();
     await openWorkspaceFromMenu(desktop);
     const card = page.getByRole('list', { name: 'Workspace tasks' });
-    await card.getByText('status:In Progress', { exact: true }).waitFor();
+    await card.getByText('In Progress', { exact: true }).waitFor();
     const jiraStatus = page.getByRole('button', { name: 'Jira synchronization' });
     await jiraStatus.locator('svg[data-brand="jira"]').waitFor();
     await jiraStatus.getByText('not configured', { exact: true }).waitFor();
@@ -1540,8 +1545,8 @@ test('Jira settings use protected credentials and sync status tags without a res
     await desktop.evaluate(() => { globalThis.keychainReady = true; });
     await form.getByLabel('API token', { exact: true }).fill(apiToken);
     await form.getByRole('button', { name: 'Save Jira settings' }).click();
-    await card.getByText('status:Ready for Review', { exact: true }).waitFor();
-    assert.equal(await card.getByText('status:In Progress', { exact: true }).count(), 0);
+    await card.getByText('Ready for Review', { exact: true }).waitFor();
+    assert.equal(await card.getByText('In Progress', { exact: true }).count(), 0);
     assert.deepEqual(JSON.parse(await readFile(tagsFile, 'utf8')), ['frontend', 'status:Ready for Review']);
     assert.equal(await readFile(protectedFile, 'utf8'), ciphertext);
     assert.equal(await desktop.evaluate(() => globalThis.tenantRequests), 1);
@@ -1574,8 +1579,13 @@ test('Jira settings use protected credentials and sync status tags without a res
     await jiraStatus.getByText('not configured', { exact: true }).waitFor();
 
     // On macOS the application menu remains available with no open windows.
+    // Playwright can lose the page before Electron clears the window in its closed handler.
     await Promise.all([page.waitForEvent('close', { timeout: 6000 }),
-      desktop.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].close(); })]);
+      desktop.evaluate(({ BrowserWindow }) => new Promise(resolve => {
+        const main = BrowserWindow.getAllWindows()[0];
+        main.once('closed', () => resolve(true));
+        main.close();
+      }))]);
     const [reopened] = await Promise.all([desktop.waitForEvent('window', { timeout: 6000 }), openSettings()]);
     await reopened.getByRole('dialog', { name: 'Jira Cloud' }).waitFor({ timeout: 6000 });
   } finally {
@@ -1615,7 +1625,7 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
     const zones = page.getByRole('region', { name: 'Zone', exact: true });
     await zones.first().getByRole('button', { name: 'Split side by side' }).click();
     const right = zones.nth(1);
-    await right.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await right.getByRole('button', { name: 'Browser', exact: true }).click();
     const address = right.getByRole('combobox', { name: 'Browser address' });
     await address.fill(origin);
     await address.press('Enter');
@@ -2159,15 +2169,15 @@ test('named general tabs reconnect to the original terminal after a profile move
     assert.equal(await panel.getByRole('group', { name: 'Task tags' }).count(), 0);
     assert.equal(await panel.getByRole('button', { name: 'Jira links' }).count(), 0);
     await zones.getByRole('button', { name: 'Split side by side' }).click();
-    const extra = zones.filter({ has: page.getByRole('button', { name: 'Browse files' }) });
-    await extra.getByRole('button', { name: 'Browse files' }).click();
+    const extra = zones.filter({ has: page.getByRole('button', { name: 'Files', exact: true }) });
+    await extra.getByRole('button', { name: 'Files', exact: true }).click();
     await panel.getByRole('button', { name: 'root-note.md' }).waitFor();
     assert.equal(await panel.getByRole('button', { name: 'Task', exact: true }).count(), 0);
-    assert.equal(await panel.getByRole('button', { name: 'Add Briefing' }).count(), 0);
+    assert.equal(await panel.getByRole('button', { name: 'Briefing', exact: true }).count(), 0);
     const filesTab = zones.getByRole('tab', { name: 'Files', exact: true });
     const filesZone = zones.filter({ has: page.getByRole('tab', { name: 'Files', exact: true }) });
     await filesZone.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Pi terminal' }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Pi terminal', exact: true }).click();
     const secondPi = filesZone.getByRole('tab', { name: 'Pi', exact: true });
     const secondTerminal = filesZone.getByRole('tabpanel', { name: 'Pi', exact: true });
     await secondTerminal.locator('.xterm-rows').getByText(/^Launch pid \d+$/).waitFor();
@@ -2800,7 +2810,7 @@ test('MCP Apps open for Pi and detached subagents; attached subagents also get p
     const input = zones.first().locator('[data-terminal-input]');
     await zones.first().getByRole('button', { name: 'Split side by side' }).click();
     const right = zones.nth(1);
-    await right.getByRole('button', { name: 'Add Briefing' }).click();
+    await right.getByRole('button', { name: 'Briefing', exact: true }).click();
     const briefing = right.getByRole('tab', { name: 'Briefing', exact: true });
     await briefing.waitFor();
     await zones.first().locator('.xterm-rows').getByText('MCP: 1 server enabled', { exact: false }).waitFor();
@@ -3619,7 +3629,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     const terminal = zones.first();
     await terminal.getByRole('button', { name: 'Split side by side' }).click();
     const right = zones.nth(1);
-    await right.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await right.getByRole('button', { name: 'Browser', exact: true }).click();
     const browser = right.getByRole('region', { name: 'Workspace Browser' });
     const address = browser.getByRole('combobox', { name: 'Browser address' });
     await address.fill('file:///tmp/not-a-web-page');
@@ -3735,7 +3745,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       await shareWithOnlyPi(page, share);
       await stop.waitFor();
       await right.getByRole('button', { name: 'Add module' }).click();
-      await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
+      await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browser', exact: true }).click();
       const firstUrl = `${origin}/slow-page`;
       const secondUrl = `${origin}/card-b`;
       await address.fill(secondUrl);
@@ -3848,7 +3858,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     assert.equal(await browserTabs.getByText(longTitle, { exact: true }).evaluate((label) => label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis'), true);
     await setPageTitle('Local browser fixture');
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await page.getByRole('button', { name: 'Browser', exact: true }).click();
     const closeButtons = right.getByRole('button', { name: /^Close (Browser|Local browser fixture)$/ });
     assert.equal(await browserTabs.count(), 2, 'Every Open Browser creates a module');
     assert.equal(await browserTabs.last().getAttribute('aria-label'), 'Browser');
@@ -4018,12 +4028,12 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
     await closeBrowser();
 
     await terminal.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Pi terminal', exact: true }).click();
     const piTabs = terminal.getByRole('tab', { name: 'first', exact: true });
     assert.equal(await piTabs.count(), 2);
     await terminal.locator('.xterm-rows:visible').getByText('offline-test', { exact: false }).waitFor();
     await right.getByRole('heading', { name: 'Empty zone' }).waitFor();
-    await right.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await right.getByRole('button', { name: 'Browser', exact: true }).click();
     await address.fill(`${origin}/choose`);
     await address.press('Enter');
     const picker = page.getByRole('dialog', { name: 'Choose Pi terminal' });
@@ -4080,7 +4090,7 @@ async function runBrowserFixture({ checkInputs = false, checkForms = false, chec
       await session.defaultSession.cookies.flushStore();
     }, { id: (await readGuest()).id, origin });
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await page.getByRole('button', { name: 'Browser', exact: true }).click();
     await address.fill(`${origin}/restore-active`);
     await address.press('Enter');
     await share.click();
@@ -4533,7 +4543,7 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
     const zones = page.getByRole('region', { name: 'Zone', exact: true });
     await zones.first().getByRole('button', { name: 'Split side by side' }).click();
     const right = zones.nth(1);
-    await right.getByRole('button', { name: 'Add Briefing' }).click();
+    await right.getByRole('button', { name: 'Briefing', exact: true }).click();
     const briefing = right.getByRole('tab', { name: 'Briefing', exact: true });
     await briefing.waitFor();
     await input.focus();
@@ -4578,7 +4588,7 @@ test('Pi fullscreen renders and previews Kitty tool images through Herdr', { tim
     assert.equal(await page.getByRole('tab', { name: 'Image preview', exact: true }).count(), 1, 'A new click reuses the image module');
     const imageChoice = /Image\s+48 × 32/;
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Files', exact: true }).click();
     const files = right.getByLabel('Task files', { exact: true });
     await files.getByRole('button', { name: 'preview-note.md', exact: true }).click();
     await files.getByRole('heading', { name: 'Preview history note' }).waitFor();
@@ -4645,7 +4655,7 @@ test('Files opens the right-clicked binary document in the default app without P
   page.setDefaultTimeout(5000);
   await openWorkspaceFromMenu(desktop);
   await page.getByRole('region', { name: 'Zone', exact: true }).first().getByRole('button', { name: 'Add module' }).click();
-  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Files', exact: true }).click();
   const files = page.getByLabel('Workspace files', { exact: true });
   await files.getByRole('button', { name: 'note.md', exact: true }).click();
   const pdf = files.getByRole('button', { name, exact: true });
@@ -4701,7 +4711,7 @@ test('Files renders local HTML in an offline Browser tab and reuses it per file'
   await openWorkspaceFromMenu(desktop);
   await page.getByRole('button', { name: /^First task/ }).click();
   await page.getByRole('region', { name: 'Zone', exact: true }).getByRole('button', { name: 'Add module' }).click();
-  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Files', exact: true }).click();
   const files = page.getByLabel('Task files', { exact: true });
   const entries = files.getByRole('group', { name: 'Directory entries' });
   const entry = name => entries.getByRole('button', { name, exact: true });
@@ -4769,7 +4779,7 @@ test('Files renders local HTML in an offline Browser tab and reuses it per file'
   await page.getByRole('tab', { name: 'The Workspace', exact: true }).click();
   const openWorkspaceHtml = async () => {
     await page.getByRole('region', { name: 'Zone', exact: true }).getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Files', exact: true }).click();
     const workspaceFiles = page.getByLabel('Workspace files', { exact: true }).filter({ visible: true });
     await workspaceFiles.getByRole('button', { name: 'index.html', exact: true }).click();
     await workspaceFiles.getByRole('button', { name: 'Open in Browser', exact: true }).click();
@@ -4811,7 +4821,7 @@ test('Files opens the exact nested task Canvas and reuses its existing tab', { t
   await openWorkspaceFromMenu(desktop);
   await page.getByRole('button', { name: /^First task/ }).waitFor();
   await page.getByRole('region', { name: 'Zone', exact: true }).getByRole('button', { name: 'Add module' }).click();
-  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browse files' }).click();
+  await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Files', exact: true }).click();
   const files = page.getByLabel('Workspace files', { exact: true });
   const entries = files.getByRole('group', { name: 'Directory entries' });
   const entry = name => entries.getByRole('button', { name, exact: true });
@@ -5315,7 +5325,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     await pi.getByRole('button', { name: 'Split side by side' }).click();
     assert.equal(await piInput.evaluate((node) => node.isConnected), true, 'Splitting must preserve the existing Pi view');
     await zones.nth(1).getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Shell' }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Shell', exact: true }).click();
     const shell = zones.filter({ has: page.getByRole('tab', { name: 'Shell', exact: true }) });
     await shell.getByRole('button', { name: 'End session' }).waitFor();
     await expectTerminalFocus(shell.locator('[data-terminal-input]'));
@@ -5395,7 +5405,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     assert.equal((await activePi()).pid, before.pid, 'Moving and switching terminal tabs must not replace Pi');
     await pi.getByRole('button', { name: 'Split top and bottom' }).click();
     const otherPiZone = zones.nth(1);
-    await otherPiZone.getByRole('button', { name: 'Open Pi terminal' }).click();
+    await otherPiZone.getByRole('button', { name: 'Pi terminal', exact: true }).click();
     const otherPi = pi.last();
     await otherPi.getByRole('button', { name: 'End session' }).waitFor();
     const pair = await terminalsFor(wrapper);
@@ -5439,7 +5449,7 @@ test('new terminals are independent and saved terminals survive Electron restart
 
     const [firstShell] = await terminalsFor('/bin/sh');
     await shell.getByRole('button', { name: 'Split top and bottom' }).click();
-    await zones.last().getByRole('button', { name: 'Open Shell' }).click();
+    await zones.last().getByRole('button', { name: 'Shell', exact: true }).click();
     const otherShell = shell.last();
     await otherShell.getByRole('button', { name: 'End session' }).waitFor();
     const shellPair = await terminalsFor('/bin/sh');
@@ -5452,7 +5462,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     assert.equal(await retainedShell.evaluate((node) => node.isConnected), true, 'Closing a maximized zone restores its sibling');
     assert.equal((await terminalsFor('/bin/sh')).length, 2, 'Closing the view must not stop its process');
     const otherShellZone = zones.last();
-    await otherShellZone.getByRole('button', { name: 'Open Shell' }).click();
+    await otherShellZone.getByRole('button', { name: 'Shell', exact: true }).click();
     await otherShell.getByRole('button', { name: 'End session' }).waitFor();
     const freshShells = await terminalsFor('/bin/sh');
     assert.equal(new Set(freshShells.map(({ pid }) => pid)).size, 3, 'Open Shell must not reattach the closed shell');
@@ -5601,7 +5611,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     await restoredPi.waitFor({ state: 'detached' });
     assert.deepEqual(await terminalsFor(wrapper), []);
     const foreign = JSON.parse(await hc('run', '--bg', '--no-parent', '--cwd', cwd, '--json', '/bin/sh'));
-    await restoredZones.getByRole('button', { name: 'Open Pi terminal', exact: true }).click();
+    await restoredZones.getByRole('button', { name: 'Pi terminal', exact: true }).click();
     await restoredPi.getByRole('button', { name: 'End session' }).waitFor();
     const replacement = await activePi();
     assert.notEqual(replacement.address, before.address);
@@ -5724,7 +5734,7 @@ test('new terminals are independent and saved terminals survive Electron restart
     assert.equal(await reviewZone.getByRole('group', { name: 'Selection actions' }).getByRole('button', { name: 'Add selection to Pi draft' }).isDisabled(), true);
     assert.equal(await restoredPi.count(), 0, 'A detached Pi is never an implicit recipient');
     await reviewZone.getByRole('button', { name: 'Split side by side' }).click();
-    await restoredZones.getByRole('button', { name: 'Open Pi terminal' }).click();
+    await restoredZones.getByRole('button', { name: 'Pi terminal', exact: true }).click();
     await restoredPi.getByRole('button', { name: 'End session' }).waitFor();
     const livePi = await terminalsFor(wrapper);
     assert.equal(new Set(livePi.map(({ pid }) => pid)).size, 2, 'Opening Pi must not attach to the closed module’s process');

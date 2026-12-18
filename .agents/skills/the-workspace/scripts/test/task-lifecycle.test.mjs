@@ -32,7 +32,8 @@ test('a research task is valid with its Goal and instructions, without Jira, rep
   assert.deepEqual(failures(f.task), []);
   const briefing = fs.readFileSync(path.join(f.directory, `${f.task}.md`), 'utf8');
   assert.equal('task' in parseFrontMatter(briefing).data, false);
-  assert.deepEqual(fs.readdirSync(f.directory).sort(), ['AGENTS.md', `${f.task}.md`].sort());
+  assert.doesNotMatch(briefing, /## Session log/);
+  assert.deepEqual(fs.readdirSync(f.directory).sort(), ['AGENTS.md', 'journal.md', `${f.task}.md`].sort());
   assert.equal(fs.readFileSync(codeWorkspacePath, 'utf8'), editor);
   assert.equal(fs.existsSync(path.join(f.directory, 'process-compose.yaml')), false);
 });
@@ -65,12 +66,15 @@ test('the first repository attaches to a briefing-only task and preserves its pu
   createTaskSpace({ task: f.task, goal: 'Keep this original Goal.' });
   const file = path.join(f.directory, `${f.task}.md`);
   const oldEvent = '- 2026-01-01 Earlier research event.';
-  fs.appendFileSync(file, `\n${oldEvent}\n`);
+  const journal = path.join(f.directory, 'journal.md');
+  fs.appendFileSync(journal, `\n${oldEvent}\n`);
   const editor = fs.readFileSync(codeWorkspacePath, 'utf8');
   addReposToTaskSpace({ task: f.task, repoArgs: ['example'] });
   const content = fs.readFileSync(file, 'utf8');
   assert.ok(content.includes('Keep this original Goal.'));
-  assert.ok(content.indexOf(oldEvent) < content.indexOf('`add`: example'));
+  const events = fs.readFileSync(journal, 'utf8');
+  assert.ok(events.includes(oldEvent) && events.indexOf(oldEvent) < events.indexOf('`add`: example'));
+  assert.doesNotMatch(content, /`add`/);
   assert.equal(git(path.join(f.directory, 'example'), 'branch', '--show-current'), f.task);
   assert.deepEqual(failures(f.task), []);
   assert.equal(fs.readFileSync(codeWorkspacePath, 'utf8'), editor);

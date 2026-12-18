@@ -49,7 +49,7 @@ async function checkBrowserContext({ page, right, terminal, origin, scratch, hc,
   }
   async function addCard(url, title) {
     await right.getByRole('button', { name: 'Add module' }).click();
-    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Open Browser', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Add module' }).getByRole('button', { name: 'Browser', exact: true }).click();
     const address = browser.getByRole('combobox', { name: 'Browser address' });
     await address.fill(url);
     await address.press('Enter');

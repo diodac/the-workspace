@@ -31,10 +31,10 @@ import { isTerminalLink, type TerminalLink } from '../../shared/workspace-links'
 import { useScreenPiFocus } from './use-screen-pi-focus';
 
 const choices = [
-  { value: 'pi', label: 'Open Pi terminal' },
-  { value: 'shell', label: 'Open Shell' },
-  { value: 'files', label: 'Browse files' },
-  { value: 'browser', label: 'Open Browser' },
+  { value: 'pi', label: 'Pi terminal' },
+  { value: 'shell', label: 'Shell' },
+  { value: 'files', label: 'Files' },
+  { value: 'browser', label: 'Browser' },
 ] as const;
 
 type StartModule = typeof choices[number]['value'];

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 // This source also runs inside Pi, without access to the app bundle.
 export type InboxConversation = {
   sessionId: string; sessionFile: string; taskId?: string; tabId?: string;
-  title: string; version: string; state: 'waiting' | 'ready' | 'attended'; updatedAt: number;
+  title: string; version: string; state: 'waiting' | 'ready' | 'attended'; updatedAt: number; promptAt?: number;
 };
 export const conversationKey = (sessionId: string) => createHash('sha256').update(sessionId).digest('hex');
 

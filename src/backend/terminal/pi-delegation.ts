@@ -57,6 +57,8 @@ const text = (message: Message) => typeof message.content === 'string' ? message
 const taskMarker = (id: string) => `[Workspace delegation ${id}]\n`;
 const answerLimit = 24 * 1024;
 const manualTurnType = 'workspace-delegation-manual-turn';
+// Herdr injects process exits through the same interactive input path as typed prompts.
+const isHerdrExit = (value: string) => /^<hc>\S+ exited\b.*<\/hc>$/s.test(value.trim());
 const manualPartLimit = 10 * 1024;
 const instructionType = 'workspace-delegation-instruction';
 const peerInstructionType = 'workspace-peer-request';
@@ -665,10 +667,13 @@ export default function workspaceDelegation(pi: Pi) {
       } finally { connecting = false; }
     };
     pi.on('input', ({ source, text }) => {
-      if (active && forwarding && source === 'interactive' && text.trim() && !text.startsWith(taskMarker(childId))) submitted.push(text);
+      if (active && forwarding && source === 'interactive' && text.trim() && !text.startsWith(taskMarker(childId)) && !isHerdrExit(text)) submitted.push(text);
     });
     pi.on('message_end', ({ message }) => {
-      if (pending && message.role === 'user' && !text(message).startsWith(taskMarker(pending))) manualInput = true;
+      if (pending && message.role === 'user') {
+        const prompt = text(message);
+        if (!prompt.startsWith(taskMarker(pending)) && !isHerdrExit(prompt)) manualInput = true;
+      }
       if (!active || !forwarding) return;
       if (message.role === 'user') {
         const value = typeof message.content === 'string' ? message.content : message.content?.find((block) => block.type === 'text')?.text;
