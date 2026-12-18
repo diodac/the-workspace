@@ -1,5 +1,6 @@
 import { isCanvasPath, type CanvasFileName } from '../../shared/canvas.mts';
-import { isPiSessionKey, isTerminalKey } from '../../shared/desktop-api';
+import { isPiSessionKey, isTerminalKey, type TaskPiStarted, type TaskSummary } from '../../shared/desktop-api';
+import { isTaskId } from '../../shared/workspace-links';
 import { readBrowserUrls, restoreBrowserLayout } from './browser-layout';
 import { isTerminalLink, type TerminalLink } from '../../shared/workspace-links';
 import { activateModule, addModule, createZone, findZone, setModuleState } from '../layout/zone-tree';
@@ -28,13 +29,26 @@ export function taskLayoutKey(root: string, taskId: string, archived: boolean) {
   return `workspace-task-layout:v1:${JSON.stringify([root, taskId, archived])}`;
 }
 
-export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = canRun, firstPiKey?: string): TaskLayout {
+export type StartedPi = Pick<TaskPiStarted, 'terminalKey' | 'beside'> & { workingTaskId?: string };
+
+export function piWorkingTask(state: unknown): string | undefined {
+  const id = state && typeof state === 'object' && 'workingTaskId' in state ? state.workingTaskId : undefined;
+  return typeof id === 'string' && isTaskId(id) ? id : undefined;
+}
+
+function startedPiModule({ terminalKey, workingTaskId }: StartedPi) {
+  return { id: terminalKey, value: 'pi' as const, state: workingTaskId ? { workingTaskId } : undefined };
+}
+
+export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = canRun, firstPi?: StartedPi): TaskLayout {
   try {
     const value = localStorage.getItem(key);
     if (value && value.length <= 256 * 1024) {
       const { tree: saved, maximizedZone, seenSubagents, browserUrls, filePreviews } = JSON.parse(value);
       const tree = decodeZoneTree(saved, isTerminalKey, (value): value is TaskModule => value === 'files' || value === 'briefing' || isPreviewModule(value)
         || (canRun && (value === 'pi' || value === 'shell' || value === 'git' || value === 'browser' || value === 'canvas' || isSubagentModule(value) || isParentModule(value) || isPiHistoryModule(value))), 'inbox', (module, state) => {
+          const workingTaskId = module === 'pi' ? piWorkingTask(state) : undefined;
+          if (workingTaskId) return { workingTaskId };
           const file = module === 'canvas' ? canvasDocument(state) : undefined;
           return file ? { file } : decodePiHistoryState(module, state);
         });
@@ -44,7 +58,21 @@ export function restoreTaskLayout(key: string, canRun: boolean, startWithPi = ca
     }
   } catch { /* Unavailable or invalid storage falls back to a fresh layout. */ }
   return { seenSubagents: [], browserUrls: {}, filePreviews: {}, tree: createZone(crypto.randomUUID(),
-    { id: (startWithPi ? firstPiKey : undefined) ?? crypto.randomUUID(), value: startWithPi ? 'pi' : 'briefing' }) };
+    startWithPi && firstPi ? startedPiModule(firstPi) : { id: crypto.randomUUID(), value: startWithPi ? 'pi' : 'briefing' }) };
+}
+
+// The process belongs to its working task; the saved layout owns its visual placement.
+export function piHostTask(root: string, tasks: ReadonlyMap<string, TaskSummary>, taskId: string, terminalKey?: string): string {
+  const path = tasks.get(taskId)?.workspacePath?.replaceAll('\\', '/');
+  if (!terminalKey || !path) return taskId;
+  for (const host of tasks.values()) {
+    const hostPath = host.workspacePath?.replaceAll('\\', '/');
+    if (!hostPath || host.archived || host.error || !path.startsWith(`${hostPath}/tasks/`)) continue;
+    const { tree } = restoreTaskLayout(taskLayoutKey(root, host.id, false), true);
+    if (findZone(tree, zone => zone.modules.some(module => module.id === terminalKey && module.value === 'pi'
+      && piWorkingTask(module.state) === taskId))) return host.id;
+  }
+  return taskId;
 }
 
 export function placeCanvas(layout: TaskLayout, file: CanvasFileName, newId: string): TaskLayout {
@@ -60,14 +88,14 @@ export function placeCanvas(layout: TaskLayout, file: CanvasFileName, newId: str
   return { ...layout, tree, maximizedZone: layout.maximizedZone ? zone.id : undefined };
 }
 
-export function addStartedPi(layout: TaskLayout, keys: string[], select: boolean): TaskLayout {
-  const zone = findZone(layout.tree, entry => entry.id === layout.maximizedZone) ?? findZone(layout.tree, () => true);
-  if (!zone) return layout;
+export function addStartedPi(layout: TaskLayout, starts: readonly StartedPi[], select: boolean): TaskLayout {
   let { tree } = layout;
-  for (const id of keys) {
-    if (!findZone(tree, entry => entry.modules.some(module => module.id === id))) {
-      tree = addModule(tree, zone.id, { id, value: 'pi' }, select);
-    }
+  for (const start of starts) {
+    if (findZone(tree, entry => entry.modules.some(module => module.id === start.terminalKey))) continue;
+    const anchor = start.beside?.terminalKey;
+    const zone = (anchor && findZone(tree, entry => entry.modules.some(module => module.id === anchor)))
+      || findZone(tree, entry => entry.id === layout.maximizedZone) || findZone(tree, () => true);
+    if (zone) tree = addModule(tree, zone.id, startedPiModule(start), select && !start.beside);
   }
   return tree === layout.tree ? layout : { ...layout, tree };
 }

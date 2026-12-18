@@ -1686,7 +1686,7 @@ test('Jira status popover keeps focus and yields the native Browser surface', { 
   }
 });
 
-async function withWorkspaceLinkFixture(run, { general = false, upgrade = false, legacyRestart = false } = {}) {
+async function withWorkspaceLinkFixture(run, { general = false, upgrade = false, legacyRestart = false, nestedTask = false } = {}) {
   const scratch = await realpath(await mkdtemp('/tmp/ws-terminal-link-'));
   const root = path.join(scratch, 'workspace');
   const profile = path.join(scratch, 'profile');
@@ -1704,7 +1704,8 @@ async function withWorkspaceLinkFixture(run, { general = false, upgrade = false,
   let started = false;
   try {
     await mkdir(env.XDG_RUNTIME_DIR, { mode: 0o700 });
-    await createFixture(root);
+    await createFixture(root, { nestedTask });
+    if (nestedTask) await mkdir(path.join(root, 'tasks/first/tasks/first-child'), { recursive: true });
     await writeFile(fixture, `
       import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
       export default function(pi) {
@@ -1720,14 +1721,14 @@ async function withWorkspaceLinkFixture(run, { general = false, upgrade = false,
             const prompt = typeof user === 'string' ? user : user?.map(block => block.text ?? '').join('') ?? '';
             const unsafe = prompt.match(/raw (workspace:\\/\\/terminal\\/[a-f0-9]+\\/t[a-z0-9]+)/)?.[1];
             const [, kind, target] = /^link (task|terminal|pi) (.+)$/.exec(prompt.trim()) ?? [];
-            const start = /^start (\\S+) ([\\s\\S]+)$/.exec(prompt.trim());
+            const start = /^start( here)? (\\S+) ([\\s\\S]+)$/.exec(prompt.trim());
             const latest = messages.at(-1);
             const label = prompt.match(/case (\\w+)/)?.[1];
             const assignment = 'Task assignment:\\n\\n';
             const text = prompt === 'Restart test prompt' ? 'Saved restart test answer' : unsafe ? '[Inspect ' + label + '](' + unsafe + ')' : latest.role === 'toolResult'
               ? latest.content[0].text : prompt.startsWith(assignment) ? 'Received: ' + prompt.slice(assignment.length) : undefined;
             const block = text === undefined ? { type: 'toolCall', id: 'link-fixture-' + turn,
-              name: start ? 'workspace_start_task' : 'workspace_link', arguments: start ? { taskId: start[1], prompt: start[2] } : { kind, target } }
+              name: start ? 'workspace_start_task' : 'workspace_link', arguments: start ? { taskId: start[2], prompt: start[3], ...(start[1] && { placement: 'source-tab' }) } : { kind, target } }
               : { type: 'text', text };
             const stopReason = text === undefined ? 'toolUse' : 'stop';
             const message = { role: 'assistant', content: [block], stopReason, timestamp: Date.now(), api: model.api, provider: model.provider, model: model.id,
@@ -2016,6 +2017,39 @@ test('a general Pi starts independent task Pi sessions in the background with th
     await view.locator('.xterm-rows').getByText('Received: --fixture first assignment', { exact: true }).waitFor();
     assert.deepEqual((await live()).map(term => term.address).sort(), [hub, ...launched.map(term => term.address)].sort());
   }, { general: true }));
+
+test('source-tab starts an independent Pi inside the caller’s task tab using the nested task directory', { timeout: 45_000, skip: !hcBinary || !piBinary },
+  () => withWorkspaceLinkFixture(async ({ root, page, pi, get, ask, clickLink, restart }) => {
+    const screens = view => view.getByRole('tablist', { name: 'Workspace screens' }).getByRole('tab');
+    const live = async () => (await get('ls', '--json')).terminals.filter(term => term.state === 'live');
+    const [{ address: caller }] = await live();
+    await ask('start here second not a nested task');
+    await pi.locator('.xterm-rows').getByText(/must be nested under/).first().waitFor();
+    assert.deepEqual((await live()).map(({ address }) => address), [caller]);
+
+    await ask('start here first-child Nested assignment');
+    const peerTab = page.getByRole('tab', { name: 'first-child', exact: true });
+    await peerTab.waitFor();
+    assert.equal(await screens(page).count(), 2, 'The nested task does not get a screen tab');
+    assert.equal(await peerTab.getAttribute('aria-selected'), 'false');
+    assert.equal(await pi.locator('[data-terminal-input]').evaluate(input => input === document.activeElement), true);
+    const [peer] = (await live()).filter(term => term.address !== caller);
+    const info = await get('get', peer.address, '--json');
+    assert.equal(info.cwd, path.join(root, 'tasks/first/tasks/first-child'));
+    assert.equal(info.parent ?? null, null);
+    assert.ok(info.labels['workspace-app-pi-task']);
+    assert.equal(info.labels['workspace-app-delegation'], undefined);
+
+    const verify = async view => {
+      await view.getByRole('tabpanel', { name: 'first-child', exact: true }).locator('.xterm-rows')
+        .getByText('Received: Nested assignment', { exact: true }).waitFor();
+      assert.equal(await screens(view).count(), 2);
+    };
+    await clickLink('Open Pi for first-child');
+    await verify(page);
+    await verify(await restart());
+    assert.deepEqual((await live()).map(term => term.address).sort(), [caller, peer.address].sort());
+  }, { nestedTask: true }));
 
 test('named general tabs reconnect to the original terminal after a profile move', { timeout: 35_000, skip: !hcBinary }, async () => {
   const scratch = await mkdtemp(path.join('/tmp', 'ws-general-'));

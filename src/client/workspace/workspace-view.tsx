@@ -10,6 +10,7 @@ import { useSeenActivity } from './seen-activity';
 import { screenAgentSignals, useAgentActivity } from './agent-activity';
 import { JiraToolbar, TagEditor } from './task-metadata';
 import { TaskScreen } from './task-screen';
+import { piHostTask, type StartedPi } from './task-layout';
 import { CanvasFileNavigation, canvasFileTarget } from './canvas-file-navigation';
 import { DashboardScreen } from './dashboard-screen';
 import { useWorkspaceSettings } from './use-workspace-settings';
@@ -42,7 +43,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     return key && opened.some((tab) => screenTabKey(tab) === key) ? key : dashboardId;
   });
   const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([selected]));
-  const [startedPi, setStartedPi] = useState<ReadonlyMap<string, string[]>>(() => new Map());
+  const [startedPi, setStartedPi] = useState<ReadonlyMap<string, StartedPi[]>>(() => new Map());
   const [browserScreens, setBrowserScreens] = useState<ReadonlyMap<string, BrowserPlacementRequest[]>>(() => new Map());
   const closedScreenEpoch = useRef(new Map<string, number>());
   const currentOpened = useRef(opened);
@@ -70,7 +71,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
   const settings = useWorkspaceSettings(catalog?.root);
 
   const navigation = useRef(0);
-  const [piDestination, setPiDestination] = useState<PiSourceNavigation>();
+  const [piDestination, setPiDestination] = useState<PiSourceNavigation & { hostTaskId?: string }>();
   // Keep the navigation context stable when the catalog changes, so Markdown views keep their state.
   const currentTasks = useRef(tasks);
   useLayoutEffect(() => { currentTasks.current = tasks; }, [tasks]);
@@ -150,11 +151,12 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
       return pending?.some(request => request.id === id) ? new Map(current).set(key, pending.filter(request => request.id !== id)) : current;
     });
   }
-  useLayoutEffect(() => window.workspace.onTaskPiStarted(({ root: eventRoot, taskId, terminalKey }) => {
-    if (eventRoot !== root) return;
-    openTab({ kind: 'task', id: taskId }, true);
-    setStartedPi(current => new Map(current).set(taskId, [...(current.get(taskId) ?? []), terminalKey]));
-    if (!currentTasks.current.has(taskId)) void refreshCatalog().catch(() => {});
+  useLayoutEffect(() => window.workspace.onTaskPiStarted(({ root: eventRoot, taskId, terminalKey, beside }) => {
+    if (!root || eventRoot !== root) return;
+    const host = beside ? piHostTask(root, currentTasks.current, beside.taskId, beside.terminalKey) : taskId;
+    openTab({ kind: 'task', id: host }, true);
+    setStartedPi(current => new Map(current).set(host, [...(current.get(host) ?? []), { terminalKey, beside, workingTaskId: beside ? taskId : undefined }]));
+    if (!currentTasks.current.has(host) || !currentTasks.current.has(taskId)) void refreshCatalog().catch(() => {});
   }), [openTab, refreshCatalog, root]);
   const activeTask = opened.find(tab => tab.kind === 'task' && screenTabKey(tab) === selected);
   const inboxState = useInboxSnapshot(root);
@@ -188,13 +190,15 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     if (request !== navigation.current) return;
     if (!task) return `The task “${context.id}” is no longer available.`;
     const live = result.live && !task.archived && !task.error;
-    setPiDestination({ source: result.alert.source, target: { kind: 'alert-source', key: id }, live });
-    openTask(task.id);
+    const { session } = result.alert.source;
+    const hostTaskId = live && session.kind === 'pi-session' ? piHostTask(root, currentTasks.current, task.id, session.terminalKey) : task.id;
+    setPiDestination({ source: result.alert.source, target: { kind: 'alert-source', key: id }, live, hostTaskId });
+    openTask(hostTaskId);
     if (!live) return 'The Pi session that sent this alert is no longer available. Opened its task instead.';
   });
   const piFor = (kind: 'task' | 'workspace', id: string) => {
     const context = piDestination?.source.context;
-    return context?.kind === kind && context.id === id ? piDestination : undefined;
+    return context?.kind === kind && (piDestination?.hostTaskId ?? context.id) === id ? piDestination : undefined;
   };
 
   async function openCase(ref: InboxRef) {
@@ -218,9 +222,11 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
     const task = currentTasks.current.get(context.id) ?? (await refreshCatalog())?.tasks.find(task => task.id === context.id);
     if (cancelled()) return;
     if (!task || task.archived || task.error) throw new Error('The task for this Pi session is no longer available.');
-    setPiDestination({ source, target, live: true });
-    openTab({ kind: 'task', id: task.id });
-  }, [openTab, refreshCatalog]);
+    const { session } = source;
+    const hostTaskId = root && session.kind === 'pi-session' ? piHostTask(root, currentTasks.current, task.id, session.terminalKey) : task.id;
+    setPiDestination({ source, target, live: true, hostTaskId });
+    openTab({ kind: 'task', id: hostTaskId });
+  }, [openTab, refreshCatalog, root]);
 
   useLayoutEffect(() => window.workspace.onPiConversationOpened(({ root: eventRoot, source, key }) => {
     if (eventRoot !== root) return;
@@ -345,7 +351,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
                 <JiraToolbar links={task.jiraLinks ?? []} />
               </div>}
               {(visited.has(key) || launches || browserRequests) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
-                visited={visited.has(key)} startedPi={launches} agents={activity.get(key)} browserRequests={browserRequests}
+                visited={visited.has(key)} startedPi={launches} agents={activity.get(key)} activity={activity} browserRequests={browserRequests}
                 canvasOpen={canvasOpen?.taskId === task.id ? canvasOpen : undefined}
                 onBrowserRequestHandled={id => browserRequestHandled(key, id)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />
                 : tab.kind === 'general' ? <GeneralScreen root={catalog.root} id={tab.id} active={active} piNavigation={piFor('workspace', tab.id)}

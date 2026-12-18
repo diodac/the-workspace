@@ -74,7 +74,7 @@ Programs that request the Kitty keyboard protocol get distinct key sequences for
 
 ## Start Pi in another task
 
-From a lead Pi, including one in a general tab, ask: “Start a new Pi in `my-task` and have it review the brief.” `workspace_start_task` starts an independent Pi in the active task’s directory and sends your assignment as its first prompt. The task tab opens in the background. Use the returned link to jump directly to the new session.
+From a lead Pi, including one in a general tab, ask: “Start a new Pi in `my-task` and have it review the brief.” `workspace_start_task` starts an independent Pi in the active task’s directory and sends your assignment as its first prompt. By default the target task tab opens in the background. To keep the new Pi next to the caller, ask to start it in the current task tab (`placement: "source-tab"`). The target must be nested under the caller’s task. The new terminal runs in the nested task’s directory without opening its own top-level tab or interrupting the caller. Use the returned link to jump directly to the new session.
 
 To continue an earlier conversation instead, give the lead agent its exact saved Pi session ID and ask it to open it. `workspace_resume_pi` reuses a running conversation in the active workspace, or resumes the original history if Workspace has a saved conversation record. It opens the source task or general tab and returns a saved-conversation link plus the live `workspace://pi/live/<coreId>/<terminal>` link. It does not send anything. If you also ask the agent to pass along a link or a message, it can use the live link with `workspace_delegate` in `peer` mode. Run `/reload` in existing lead terminals after updating Workspace to load the new tool.
 

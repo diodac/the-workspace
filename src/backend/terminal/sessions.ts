@@ -549,9 +549,14 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
   }
 
   async function open(peer: TerminalControl, root: string, context: TerminalContext, program: TerminalProgram, size: TerminalSize, colors: TerminalColors, terminalKey: string,
-    launch?: { sessionFile: string; marker: string; checkScope(): void } | { prompt: string; checkScope(): void }): Promise<OpenSession> {
+    launch?: { sessionFile: string; marker: string; checkScope(): void } | { prompt: string; sourceTaskId?: string; checkScope(): void }): Promise<OpenSession> {
     let sessionFile = launch && 'sessionFile' in launch ? launch.sessionFile : undefined;
     const cwd = context.kind === 'task' ? await taskDirectory(root, context.id) : await realpath(root);
+    if (launch && 'prompt' in launch && launch.sourceTaskId) {
+      const source = await taskDirectory(root, launch.sourceTaskId);
+      if (!insideTasks(join(source, 'tasks'), cwd)) throw new Error('The target must be nested under the calling Pi’s task.');
+      launch.checkScope();
+    }
     // Keep task session keys stable; workspace sessions have their own namespace.
     const contextKey = context.kind === 'task' ? context.id : { workspace: context.id };
     const taskPin = program === 'pi' && context.kind === 'task' ? await verifiedBrowserTaskDirectory(root, cwd) : undefined;
@@ -939,7 +944,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       await restoreActivity(scope);
       return observedPiSource(scope, ref);
     },
-    startTaskPi(root: string, taskId: string, prompt: string, signal: AbortSignal) {
+    startTaskPi(root: string, taskId: string, prompt: string, signal: AbortSignal, sourceTaskId?: string) {
       const context: TerminalContext = { kind: 'task', id: taskId };
       const scope = observation;
       function checkScope() {
@@ -951,7 +956,7 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
         const peer = await provider.connect();
         try {
           const terminalKey = randomUUID();
-          const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, terminalKey, { prompt, checkScope });
+          const opened = await open(peer, root, context, 'pi', headlessSize, headlessColors, terminalKey, { prompt, sourceTaskId, checkScope });
           if (scope && opened.session) observe(scope, context, peer.coreId, opened.address, opened.session, opened.identityRank, undefined,
             browserEndpoint(peer.coreId, opened, opened.session));
           return { terminalKey, address: opened.address, coreId: peer.coreId };

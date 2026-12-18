@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { test, type TestContext } from 'node:test';
 import { isLegacyManualBrowserId } from '../../shared/browser';
 import { addModule, colorModule, createZone, findZone, setModuleState, splitZone } from '../layout/zone-tree';
-import { canvasDocument, restoreTaskLayout, saveTaskLayout, type TaskModule } from './task-layout';
+import { addStartedPi, canvasDocument, piHostTask, restoreTaskLayout, saveTaskLayout, taskLayoutKey, type TaskModule } from './task-layout';
+import type { TaskSummary } from '../../shared/desktop-api';
 
 import { childValue, discoverSubagentTabs, isParentOf } from './subagent-tabs';
 
@@ -34,6 +35,27 @@ function useMemoryStorage(t: TestContext) {
   });
   return disk;
 }
+
+test('a nested-task Pi joins the caller’s zone without selecting it and restores in the host tab', t => {
+  useMemoryStorage(t);
+  const root = '/workspace', host = 'parent', child = 'nested';
+  const key = taskLayoutKey(root, host, false);
+  const tasks = new Map<string, TaskSummary>([host, child].map(id => [id, {
+    id, title: id, archived: false, error: null, tags: [], workspacePath: id === host ? 'tasks/parent' : 'tasks/parent/tasks/nested',
+  }]));
+  const callerKey = randomUUID(), peerKey = randomUUID(), left = randomUUID(), right = randomUUID();
+  const split = splitZone(createZone<TaskModule>(left, { id: randomUUID(), value: 'files' }), left, 'side-by-side', right);
+  const layout = { ...restoreTaskLayout(key, true), tree: addModule<TaskModule>(split, right, { id: callerKey, value: 'pi' }) };
+  const start = { terminalKey: peerKey, workingTaskId: child, beside: { taskId: host, terminalKey: callerKey } };
+  const next = addStartedPi(layout, [start, start], true);
+  const zone = findZone(next.tree, zone => zone.id === right);
+  assert.equal(zone?.activeId, callerKey);
+  assert.deepEqual(zone?.modules, [{ id: callerKey, value: 'pi' }, { id: peerKey, value: 'pi', state: { workingTaskId: child } }]);
+  assert.equal(piHostTask(root, tasks, child, peerKey), child);
+  saveTaskLayout(key, next);
+  assert.deepEqual(restoreTaskLayout(key, true).tree, next.tree);
+  assert.equal(piHostTask(root, tasks, child, peerKey), host);
+});
 
 test('module colors persist independently, reset and reject unknown palette entries', t => {
   const disk = useMemoryStorage(t);

@@ -56,13 +56,14 @@ export default function install(pi: Pi) {
       return { content: [{ type: 'text', text: `[${link.label}](${link.href})` }], details: undefined };
     },
   });
-  if (!process.env.WORKSPACE_DELEGATION_ID) pi.registerTool<{ taskId: string; prompt: string }>({
+  if (!process.env.WORKSPACE_DELEGATION_ID) pi.registerTool<{ taskId: string; prompt: string; placement?: 'task-tab' | 'source-tab' }>({
     name: 'workspace_start_task', label: 'Start Pi in a Workspace task',
-    description: 'Open an existing active task in the background and start a fresh, independent Workspace Pi there with a first prompt. Does not use any existing conversation or forward the result to this session.',
+    description: 'Start a fresh, independent Workspace Pi in an existing active task with a first prompt. By default it opens the target task tab in the background. Use source-tab to add an internal Pi terminal tab next to the caller for a nested task. Does not use any existing conversation or forward the result to this session.',
     promptGuidelines: ['Use workspace_start_task only when the user explicitly asks to start work in a separate Pi session, including after creating a task. Use its exact Workspace task ID and pass a self-contained assignment with the user’s constraints. Creating a task alone is not authorization to start Pi. Do not retry an unconfirmed start. Report the returned link.'],
     parameters: { type: 'object', additionalProperties: false, required: ['taskId', 'prompt'], properties: {
       taskId: { type: 'string', minLength: 1, maxLength: 256, description: 'Exact Workspace task ID, not a path or a Jira key.' },
       prompt: { type: 'string', minLength: 1, maxLength: 4000, description: 'First prompt for the new Pi, including the scope and constraints authorized by the user. Do not include secrets.' },
+      placement: { type: 'string', enum: ['task-tab', 'source-tab'], description: 'Default: task-tab. source-tab keeps the new terminal in the calling Pi’s task tab; taskId must be a descendant of the caller’s task.' },
     } },
     async execute(_id, args, signal) {
       const { link } = await requestWorkspaceHost({ startTaskPi: args }, 'task Pi start', signal, 35_000);

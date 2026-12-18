@@ -316,16 +316,22 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
   }
 
   async function startTaskPi(token: string, input: unknown, signal: AbortSignal): Promise<WorkspaceLinkResult> {
-    const { taskId, prompt } = (input as { taskId?: unknown; prompt?: unknown } | null) ?? {};
+    const { taskId, prompt, placement = 'task-tab' } = (input as { taskId?: unknown; prompt?: unknown; placement?: unknown } | null) ?? {};
     if (typeof taskId !== 'string' || taskId.length > 256 || !isTaskId(taskId) || typeof prompt !== 'string' || prompt.length > 4000 || !prompt.trim()
       || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(prompt)) {
       throw new Error('Provide an exact task ID and a non-empty first prompt of at most 4000 characters.');
     }
+    if (placement !== 'task-tab' && placement !== 'source-tab') throw new Error('Invalid task Pi placement.');
     const { scope, source } = await identifyPiCaller(token);
     if (source.session.kind !== 'pi-session') throw new Error('Only a lead Workspace Pi can start a task session.');
+    let beside: TaskPiStarted['beside'];
+    if (placement === 'source-tab') {
+      if (source.context.kind !== 'task') throw new Error('Starting Pi in the source tab requires a Pi in a task.');
+      beside = { taskId: source.context.id, terminalKey: source.session.terminalKey };
+    }
     if (active !== scope) throw new Error('The active workspace changed.');
-    const { terminalKey, ...ref } = await terminal.startTaskPi(scope.root, taskId, prompt, signal);
-    if (active === scope) void bus.publish('agent.task-pi-started', { root: scope.root, taskId, terminalKey }).catch(console.error);
+    const { terminalKey, ...ref } = await terminal.startTaskPi(scope.root, taskId, prompt, signal, beside?.taskId);
+    if (active === scope) void bus.publish('agent.task-pi-started', { root: scope.root, taskId, terminalKey, beside }).catch(console.error);
     return { href: livePiLink(ref), label: `Open Pi for ${taskId}` };
   }
 

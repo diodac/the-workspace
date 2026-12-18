@@ -34,8 +34,8 @@ import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browse
 import { useScreenPiFocus } from './use-screen-pi-focus';
 import { isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
 import { isMcpAppsModule, useMcpAppModules, useSubagentMcpApps } from './mcp-apps';
-import { addStartedPi, canvasDocument, isLeadPiModule, isParentModule, isPiModule, isSubagentModule, placeCanvas, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
-import type { TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
+import { addStartedPi, canvasDocument, isLeadPiModule, isParentModule, isPiModule, isSubagentModule, piWorkingTask, placeCanvas, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
+import type { StartedPi, TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
 import { childValue, discoverSubagentTabs, isParentOf, ParentAgentMenu, parentValue, SubagentMenu } from './subagent-tabs';
 
 const moduleTitles: Record<'shell' | 'briefing' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule, string> = {
@@ -95,8 +95,9 @@ function ReviewableMarkdown({ label, source, text, copyMarkdown, toolbarEnd }: {
   </ReviewSurface>;
 }
 
-export function TaskScreen({ root, task, active, visited, startedPi, agents, onCompletionsSeen, piScrollSensitivity, piNavigation, browserRequests, onBrowserRequestHandled, canvasOpen }: {
-  root: string; task: TaskSummary; active: boolean; visited: boolean; startedPi?: string[]; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
+export function TaskScreen({ root, task, active, visited, startedPi, agents: taskAgents, activity, onCompletionsSeen, piScrollSensitivity, piNavigation, browserRequests, onBrowserRequestHandled, canvasOpen }: {
+  root: string; task: TaskSummary; active: boolean; visited: boolean; startedPi?: readonly StartedPi[]; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
+  activity: ReadonlyMap<string, readonly SessionActivity[]>;
   browserRequests?: readonly BrowserPlacementRequest[]; onBrowserRequestHandled?(id: string): void; canvasOpen?: CanvasOpenRequest;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
 }) {
@@ -134,6 +135,13 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     setLayout(current => addStartedPi(current, keys, !active));
   }, [active, canRun, startedPi]);
   const { tree, maximizedZone, browserUrls, filePreviews } = layout;
+  const agents = useMemo(() => {
+    const embedded = piModules(tree).flatMap(module => {
+      const workingTaskId = piWorkingTask(module.state);
+      return workingTaskId ? activity.get(`task:${workingTaskId}`)?.filter(agent => matchesAgent(module, agent)) ?? [] : [];
+    });
+    return embedded.length ? [...taskAgents ?? [], ...embedded] : taskAgents;
+  }, [activity, taskAgents, tree]);
   const handledCanvasOpen = useRef<CanvasOpenRequest>(undefined);
   const [fittedCanvas, setFittedCanvas] = useState<CanvasOpenRequest>();
   const finishCanvasFit = useCallback((request: CanvasOpenRequest) => setFittedCanvas(request), []);
@@ -182,7 +190,8 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
   const [layoutSaveFailed, setLayoutSaveFailed] = useState(false);
   const [browserTabs, setBrowserTabs] = useState<ReadonlyMap<string, BrowserTabInfo>>(() => new Map());
   const [piAttachments, setPiAttachments] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const browserTerminals = useMemo((): BrowserPiChoice[] => piModules(tree).flatMap(({ id, value, title }) => {
+  const browserTerminals = useMemo((): BrowserPiChoice[] => piModules(tree).flatMap(({ id, value, title, state }) => {
+    if (piWorkingTask(state)) return []; // Browser sharing stays scoped to the working task.
     const child = isSubagentModule(value) ? children.get(value) : undefined;
     const attachment = piAttachments.get(id);
     if (!attachment) return [];
@@ -203,17 +212,19 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     const { session } = source;
     return { matches: entry => matchesAgent(entry, source), create: () => session.kind === 'subagent'
       ? { id: session.id, value: childValue(session.id) }
-      : session.terminalKey ? { id: session.terminalKey, value: 'pi' } : { id: crypto.randomUUID(), value: parentValue(session.key) } };
+      : session.terminalKey ? { id: session.terminalKey, value: 'pi', state: source.context.id === task.id ? undefined : { workingTaskId: source.context.id } }
+        : { id: crypto.randomUUID(), value: parentValue(session.key) } };
   }, moduleId => setTerminalFocus({ moduleId, source: 'draft' }));
-  const recipients = useMemo(() => piModules(tree).flatMap(({ id, value, title }) => {
+  const recipients = useMemo(() => piModules(tree).flatMap(({ id, value, title, state }) => {
     const child = isSubagentModule(value) ? children.get(value) : undefined;
     if (isSubagentModule(value) && !child?.supportsPreview) return [];
     const target: PiTarget = child ? { kind: 'subagent', id: child.id }
       : isParentModule(value) ? { kind: 'pi-session', key: value.slice(7) } : { kind: 'terminal', key: id };
-    return [{ moduleId: id, label: `${title ?? child?.name ?? task.id} · ${id.slice(0, 8)}`,
-      insert: (text: string) => window.workspace.insertPiDraft(root, task.id, text, target),
+    const workingTaskId = piWorkingTask(state) ?? task.id;
+    return [{ moduleId: id, label: `${title ?? child?.name ?? workingTaskId} · ${id.slice(0, 8)}`, context: { kind: 'task' as const, id: workingTaskId },
+      insert: (text: string) => window.workspace.insertPiDraft(root, workingTaskId, text, target),
       appendSelection: async (text: string) => {
-        await window.workspace.appendPiDraft(root, task.id, text, target);
+        await window.workspace.appendPiDraft(root, workingTaskId, text, target);
         setTerminalFocus({ moduleId: id, source: 'draft' });
       } }];
   }), [tree, root, task.id, children]);
@@ -296,7 +307,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
     }} />}</>;
   }
 
-  const sleeping = canRun && active ? agents?.flatMap(agent => {
+  const sleeping = canRun && active ? taskAgents?.flatMap(agent => {
     const key = agent.session.kind === 'pi-session' ? agent.session.terminalKey : undefined;
     return agent.activity.state === 'sleeping' && key && !findZone(tree, zone => zone.modules.some(module => matchesAgent(module, agent)))
       ? [{ key, title: agent.sleepingTitle ?? 'Pi conversation' }] : [];
@@ -344,7 +355,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
         }}
         onOpenPiHistory={history.open}
         moduleReference={history.sourceModuleId}
-        moduleTitle={(module, id, state) => module === 'canvas' ? canvasDocument(state)?.slice(0, -canvasSuffix.length) || 'Canvas' : module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? task.id : isSubagentModule(module)
+        moduleTitle={(module, id, state) => module === 'canvas' ? canvasDocument(state)?.slice(0, -canvasSuffix.length) || 'Canvas' : module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : module === 'pi' || isParentModule(module) ? piWorkingTask(state) ?? task.id : isSubagentModule(module)
           ? subagents?.find(({ id }) => childValue(id) === module)?.name ?? 'Subagent' : isMcpAppsModule(module) ? mcpApps.title(module) : isPiHistoryModule(module) ? 'Pi History'
           : isTerminalLink(module) ? terminalObserverTitle(module) : module === 'html-browser' ? htmlBrowserTitle(state) : moduleTitles[module]}
         renderTabIcon={({ value, id }) => value === 'canvas' ? <Workflow size={14} aria-hidden="true" />
@@ -404,7 +415,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents, onC
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
             : !visited ? null : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
               visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
-            : <TerminalView key={restartRevision} root={root} context={{ kind: 'task', id: task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost} setCloseAction={setCloseAction}
+            : <TerminalView key={restartRevision} root={root} context={{ kind: 'task', id: piWorkingTask(state) ?? task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost} setCloseAction={setCloseAction}
           visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}
           attachFromSource={restartRevision === undefined && piNavigation?.live && piNavigation !== dismissedPiSource && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
           onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={(id, browserAvailable) => {

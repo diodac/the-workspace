@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { TerminalContext } from '../../shared/desktop-api';
 import type { PiHistoryRef } from '../../shared/pi-history';
 
-type PiModule = { moduleId: string; label: string };
+type PiModule = { moduleId: string; label: string; context?: TerminalContext };
 export type FileDraftRecipient = PiModule & { attach(path: string): Promise<'image' | 'reference'> };
 
 export function useFileDraftRecipients(root: string, context: TerminalContext, focus: (moduleId: string) => void) {
@@ -22,7 +22,7 @@ export function useFileDraftRecipients(root: string, context: TerminalContext, f
     return modules.flatMap(module => {
       const ref = chats.get(module.moduleId);
       return ref ? [{ ...module, async attach(path) {
-        const kind = await window.workspace.appendPiFileDraft(root, context, ref, path);
+        const kind = await window.workspace.appendPiFileDraft(root, module.context ?? context, ref, path);
         focus(module.moduleId);
         return kind;
       } }] : [];
