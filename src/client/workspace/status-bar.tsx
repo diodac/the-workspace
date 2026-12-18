@@ -21,9 +21,10 @@ function RepositoryMonitor({ root }: { root: string }) {
     return () => { current = false; unsubscribe(); };
   }, [root]);
   if (!status) return null;
-  const needsAttention = (state: string) => state === 'blocked' || state === 'error';
+  const needsAttention = (state: string) => state === 'blocked' || state === 'error' || state === 'update available';
   const attention = status.entries.some(({ state }) => needsAttention(state));
-  const summary = status.running ? 'syncing…' : attention ? null : 'up to date';
+  const updates = status.entries.filter(({ state }) => state === 'update available').length;
+  const summary = updates ? `${updates} fork update${updates === 1 ? '' : 's'}` : status.running ? 'syncing…' : attention ? null : 'up to date';
   const entries = [...status.entries].sort((a, b) => Number(needsAttention(b.state)) - Number(needsAttention(a.state)));
   return <Popover>
     <PopoverTrigger asChild>
@@ -47,7 +48,7 @@ function RepositoryMonitor({ root }: { root: string }) {
         {entries.map((entry) => <div key={entry.name} className="border-b border-border py-2 last:border-0">
           <p className="break-all font-medium">{entry.name}</p>
           <p className="text-muted-foreground">{entry.state}{entry.lastFetched ? ` · Fetched ${formatLocalDateTime(entry.lastFetched)}` : ''}</p>
-          {entry.detail && <p className="text-[var(--warning-foreground)]">{entry.detail}</p>}
+          {entry.detail && <p className={entry.state === 'current' ? 'text-muted-foreground' : 'text-[var(--warning-foreground)]'}>{entry.detail}</p>}
         </div>)}
       </div>
       <p className="border-t border-border pt-2 text-muted-foreground">{status.nextCheck ? `Next check: ${formatLocalDateTime(status.nextCheck)}` : 'Automatic check every hour.'}</p>

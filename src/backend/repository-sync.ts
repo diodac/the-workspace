@@ -4,6 +4,8 @@ import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import type { RepositoryEntry, RepositoryStatus } from '../shared/runtime-status';
 
+import { checkForkReleases } from './fork-releases';
+
 const execute = promisify(execFile);
 const ignored = new Set(['node_modules', 'dist', 'build', 'coverage', 'vendor']);
 const interrupted = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_LOG'];
@@ -29,10 +31,11 @@ export function createRepositorySync(root: string, onChanged: (status: Repositor
   const signal = controller.signal;
   const repos = join(root, 'repos');
   let entries: RepositoryEntry[] = [];
+  let forks: RepositoryEntry[] = [];
   let running = false;
   let timer: NodeJS.Timeout | undefined;
   let nextCheck: number | null = null;
-  const snapshot = (): RepositoryStatus => ({ root, running, entries: entries.map((entry) => ({ ...entry })), nextCheck });
+  const snapshot = (): RepositoryStatus => ({ root, running, entries: [...forks, ...entries].map((entry) => ({ ...entry })), nextCheck });
   const changed = () => { if (!signal.aborted) onChanged(snapshot()); };
   const git = async (cwd: string, ...args: string[]) => {
     const { stdout } = await execute('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args], {
@@ -47,6 +50,12 @@ export function createRepositorySync(root: string, onChanged: (status: Repositor
     running = true;
     nextCheck = null;
     changed();
+    const releases = checkForkReleases(root, signal).then((results) => {
+      forks = results;
+      changed();
+    }).catch(() => {
+      if (!signal.aborted) forks = [{ name: 'Fork monitoring', state: 'error', lastFetched: null }];
+    });
     try {
       const paths: string[] = [];
       const dir = await lstat(repos).catch((error: NodeJS.ErrnoException) => {
@@ -104,6 +113,7 @@ export function createRepositorySync(root: string, onChanged: (status: Repositor
     } catch {
       if (!signal.aborted) entries = [{ name: 'repos/', state: 'error', lastFetched: null, detail: 'Could not scan reference repositories.' }];
     } finally {
+      await releases;
       running = false;
       if (!signal.aborted) {
         nextCheck = Date.now() + interval;

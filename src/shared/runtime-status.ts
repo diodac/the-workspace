@@ -2,7 +2,7 @@ import type { AgentState, TerminalContext } from './desktop-api';
 
 export type RepositoryEntry = {
   name: string;
-  state: 'pending' | 'checking' | 'fetching' | 'updating' | 'updated' | 'local' | 'blocked' | 'error';
+  state: 'pending' | 'checking' | 'fetching' | 'updating' | 'updated' | 'current' | 'update available' | 'local' | 'blocked' | 'error';
   lastFetched: number | null;
   detail?: string;
 };

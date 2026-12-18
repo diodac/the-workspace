@@ -849,7 +849,21 @@ app.whenReady().then(async () => {
     if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
     return server.repositories.refresh(activeRoot);
   });
+  const announcedReleases = new Set<string>();
   server.repositories.onChanged((status) => {
+    if (!status.running && activeRoot === status.root && Notification.isSupported()) {
+      for (const entry of status.entries) {
+        if (entry.state !== 'update available') continue;
+        const key = JSON.stringify([status.root, entry.name, entry.detail]);
+        if (announcedReleases.has(key)) continue;
+        announcedReleases.add(key);
+        const notice = new Notification({ title: `Fork update: ${entry.detail}`, body: entry.name, silent: true });
+        notifications.add(notice);
+        notice.on('close', () => notifications.delete(notice));
+        notice.on('failed', () => notifications.delete(notice));
+        notice.show();
+      }
+    }
     if (activeRoot === status.root && window && !window.isDestroyed() && window.webContents.getURL() === rendererUrl) {
       window.webContents.send(channels.repositoryChanged, status);
     }
