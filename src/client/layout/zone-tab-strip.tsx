@@ -1,9 +1,9 @@
 import * as Popover from '@radix-ui/react-popover';
 import { Check, ChevronDown } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
 import { describeSignals, SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 
-import type { ZoneModule } from './zone-tree';
+import type { SplitPlacement, ZoneModule } from './zone-tree';
 
 type Tab = { module: ZoneModule<unknown>; id: string; title: string; triggerId: string; signals?: readonly ViewSignal[]; customClose: boolean };
 
@@ -14,10 +14,12 @@ function revealTab(list: HTMLElement, tab: HTMLElement) {
   else if (bounds.right > visible.right) list.scrollLeft += Math.min(bounds.left - visible.left, bounds.right - visible.right);
 }
 
-export function ZoneTabStrip({ tabs, activeId, onSelect, renderClose, children }: {
+export function ZoneTabStrip({ tabs, activeId, onSelect, dragSource, dropTarget, renderClose, children }: {
   tabs: readonly Tab[];
   activeId: string | undefined;
   onSelect(id: string): void;
+  dragSource(id: string): HTMLAttributes<HTMLButtonElement>;
+  dropTarget(id: string): HTMLAttributes<HTMLDivElement> & { 'data-tab-drop'?: SplitPlacement };
   renderClose(tab: Tab): ReactNode;
   children: ReactNode;
 }) {
@@ -90,8 +92,8 @@ export function ZoneTabStrip({ tabs, activeId, onSelect, renderClose, children }
           }}>
           {tabs.map((tab, index) => {
             const { id, title, triggerId, signals } = tab;
-            return <div key={id} className="flex items-center gap-1" onFocus={() => { focusedRow.current = { id, index }; }}>
-              <Popover.Close title={title} aria-label={title} data-zone-tab-choice data-tab-color={tab.module.color}
+            return <div key={id} className="zone-tab-row" {...dropTarget(id)} onFocus={() => { focusedRow.current = { id, index }; }}>
+              <Popover.Close {...dragSource(id)} title={title} aria-label={title} data-zone-tab-choice data-tab-color={tab.module.color}
                 aria-description={describeSignals(signals)} aria-current={id === activeId || undefined}
                 className="zone-module-option flex min-w-0 flex-1 items-center gap-2" onClick={() => {
                   picked.current = true;

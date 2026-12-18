@@ -85,6 +85,22 @@ export function moveModule<Module>(tree: ZoneTree<Module>, sourceId: string, mod
     : zone.id === destinationId ? appendModule(zone, module) : zone);
 }
 
+export function reorderModule<Module>(tree: ZoneTree<Module>, zoneId: string, moduleId: string, targetId: string, placement: SplitPlacement): ZoneTree<Module> {
+  if (moduleId === targetId) return tree;
+  return updateZones(tree, (zone) => {
+    if (zone.id !== zoneId) return zone;
+    const from = zone.modules.findIndex(({ id }) => id === moduleId);
+    const target = zone.modules.findIndex(({ id }) => id === targetId);
+    if (from < 0 || target < 0) return zone;
+    const to = target + (placement === 'after' ? 1 : 0) - (from < target ? 1 : 0);
+    if (from === to) return zone;
+    const modules = zone.modules.slice();
+    const [module] = modules.splice(from, 1);
+    modules.splice(to, 0, module);
+    return { ...zone, modules };
+  });
+}
+
 export const clampRatio = (ratio: number) => Math.round(Math.max(0.15, Math.min(0.85, ratio)) * 1000) / 1000;
 
 export function resizeSplit<Module>(tree: ZoneTree<Module>, id: string, ratio: number): ZoneTree<Module> {

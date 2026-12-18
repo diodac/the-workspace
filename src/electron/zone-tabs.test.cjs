@@ -317,6 +317,40 @@ test('module colors are solid and use contrasting text without selecting the tab
   assert.equal(await pi.evaluate(label => label.parentElement.hasAttribute('data-tab-color')), false);
 });
 
+test('dragging on the zone strip and in its overflow menu shares a saved order', { timeout: 25_000 }, async t => {
+  const { page, left, right, resize } = await openFixture(t);
+  await resize(1100, 750);
+  await tab(right, 'Briefing').dragTo(tab(left, 'Files'));
+  await tab(left, 'Briefing', true).waitFor();
+  await tab(left, 'Files').click();
+  const fileHeading = panel(left, 'Files').getByText('Fixture file content');
+  await fileHeading.waitFor();
+  const originalHeading = await fileHeading.elementHandle();
+  const stripOrder = () => left.getByRole('tab').evaluateAll(tabs => tabs.map(tab => tab.getAttribute('aria-label')));
+
+  const { width } = await tab(left, 'Files').boundingBox();
+  await tab(left, taskId).dragTo(tab(left, 'Files'), { targetPosition: { x: width - 4, y: 12 } });
+  assert.deepEqual(await stripOrder(), ['Files', taskId, 'Briefing']);
+  await tab(left, 'Files', true).waitFor();
+
+  await page.addStyleTag({ content: 'div:has(> .zone-tabs) { max-width: 180px } .zone-tab { min-width: 150px }' });
+  await left.getByRole('button', { name: /show zone tabs/ }).click();
+  const menu = page.getByRole('dialog', { name: 'Zone tabs' });
+  const menuOrder = () => menu.locator('[data-zone-tab-choice]').evaluateAll(rows => rows.map(row => row.getAttribute('aria-label')));
+  assert.deepEqual(await menuOrder(), ['Files', taskId, 'Briefing']);
+  await button(menu, 'Briefing').dragTo(button(menu, 'Files'), { targetPosition: { x: 10, y: 4 } });
+  assert.deepEqual(await menuOrder(), ['Briefing', 'Files', taskId]);
+  assert.deepEqual(await stripOrder(), ['Briefing', 'Files', taskId]);
+  await tab(left, 'Files', true).waitFor();
+  await sameNode(fileHeading, originalHeading);
+
+  await page.keyboard.press('Escape');
+  await button(page, 'Close tab: Zone fixture').click();
+  await page.getByRole('button', { name: /^Zone fixture/ }).click();
+  await tab(left, 'Files', true).waitFor();
+  assert.deepEqual(await stripOrder(), ['Briefing', 'Files', taskId]);
+});
+
 test('zone switches and cross-zone drags preserve xterm, the file view and the native Browser', { timeout: 35_000 }, async t => {
   const { page, window, resize, visits, browserUrl, attachments, left, right } = await openFixture(t, { browser: true });
   await resize(1100, 750);

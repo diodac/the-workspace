@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import type { ScreenTabColor } from '../../shared/screen-tabs';
-import { activateModule, addModule, closeModule, closeZone, colorModule, createZone, findZone, moveModule, renameModule, resizeSplit, setModuleState, splitZone } from './zone-tree';
+import { activateModule, addModule, closeModule, closeZone, colorModule, createZone, findZone, moveModule, renameModule, reorderModule, resizeSplit, setModuleState, splitZone } from './zone-tree';
 import type { ModuleState, SplitDirection, SplitPlacement, ZoneTree } from './zone-tree';
 
 export type ZoneLayoutState<Module> = { tree: ZoneTree<Module>; maximizedZone?: string };
@@ -41,6 +41,8 @@ export function useZoneLayout<Module, State extends ZoneLayoutState<Module>>(set
       onColorModule: (moduleId: string, color?: ScreenTabColor) => setTree((current) => colorModule(current, moduleId, color)),
       onRenameModule: (moduleId: string, title?: string) => setTree((current) => renameModule(current, moduleId, title)),
       onMoveModule: (sourceId: string, moduleId: string, destinationId: string) => setTree((current) => moveModule(current, sourceId, moduleId, destinationId)),
+      onReorderModule: (zoneId: string, moduleId: string, targetId: string, placement: SplitPlacement) =>
+        setTree((current) => reorderModule(current, zoneId, moduleId, targetId, placement)),
     },
     showPreview: (sourceModuleId: string | undefined, value: Module, { automatic = false, beside = false, newInstanceId, state, matchState, fallbackToFirst = false }: {
       automatic?: boolean; beside?: boolean; newInstanceId?: string; state?: ModuleState; matchState?(state?: ModuleState): boolean; fallbackToFirst?: boolean;

@@ -30,6 +30,7 @@ interface ZoneLayoutProps<Module> {
   onActivateModule(zoneId: string, moduleId: string): void;
   onEnterModule?(module: ZoneModule<Module>): void;
   onMoveModule(sourceId: string, moduleId: string, destinationId: string): void;
+  onReorderModule(zoneId: string, moduleId: string, targetId: string, placement: SplitPlacement): void;
   moduleChoices: readonly ModuleChoice<Module>[];
   onAddModule(zoneId: string, module: Module): void;
   moduleTitle(module: Module, moduleId: string, state?: ModuleState): string;
@@ -192,11 +193,12 @@ function ZoneDivider({ direction, ratio, bounds, available, onResize }: {
 }
 
 const moduleDragType = 'application/x-workspace-zone-module';
+type TabDrop = { moduleId: string; axis: 'x' | 'y'; placement: SplitPlacement };
 const dropZone = (target: EventTarget | null) => target instanceof Element
   ? target.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
 
 export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
-  onActivateModule, onEnterModule, onMoveModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule, onColorModule,
+  onActivateModule, onEnterModule, onMoveModule, onReorderModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule, onColorModule,
   renderTabIcon, moduleSignals, moduleReference, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
   const prefix = useId();
   const { setHint, moduleId: referencedModule } = useModuleReferences();
@@ -206,6 +208,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
   const attachments = useRef(new Map<string, string>());
   const [restarts, setRestarts] = useState<Record<string, number>>({});
   const [target, setTarget] = useState<string>();
+  const [tabDrop, setTabDrop] = useState<TabDrop>();
   const [colorEditor, setColorEditor] = useState<string>();
   const [nameEditor, setNameEditor] = useState<{ id: string; title: string; customized: boolean }>();
   const [closeActions, setCloseActions] = useState(() => new Map<string, ModuleCloseAction>());
@@ -247,9 +250,58 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
     setNameEditor(undefined);
   }
 
+  function dragSource(zoneId: string, moduleId: string) {
+    return {
+      draggable: true,
+      onDragStart(event: DragEvent<HTMLButtonElement>) {
+        drag.current = { zoneId, moduleId };
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData(moduleDragType, moduleId);
+      },
+      onDragEnd: endDrag,
+    };
+  }
+
   function endDrag() {
     drag.current = undefined;
     setTarget(undefined);
+    setTabDrop(undefined);
+  }
+
+  function dropTarget(zoneId: string, moduleId: string, axis: TabDrop['axis']) {
+    const matches = (current?: TabDrop) => current?.moduleId === moduleId && current.axis === axis;
+    function placementAt(event: DragEvent<HTMLDivElement>): SplitPlacement {
+      const { left, top, width, height } = event.currentTarget.getBoundingClientRect();
+      return (axis === 'x' ? event.clientX < left + width / 2 : event.clientY < top + height / 2) ? 'before' : 'after';
+    }
+    function reorderSource(event: DragEvent<HTMLDivElement>) {
+      const source = drag.current;
+      return source?.zoneId === zoneId && source.moduleId !== moduleId && event.dataTransfer.types.includes(moduleDragType) ? source : undefined;
+    }
+    return {
+      'data-tab-drop': matches(tabDrop) ? tabDrop?.placement : undefined,
+      onDragOver(event: DragEvent<HTMLDivElement>) {
+        if (!reorderSource(event)) return;
+        event.stopPropagation();
+        event.preventDefault();
+        event.dataTransfer.dropEffect = 'move';
+        const placement = placementAt(event);
+        setTarget(undefined);
+        setTabDrop((current) => matches(current) && current?.placement === placement ? current : { moduleId, axis, placement });
+      },
+      onDragLeave(event: DragEvent<HTMLDivElement>) {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setTabDrop((current) => matches(current) ? undefined : current);
+      },
+      onDrop(event: DragEvent<HTMLDivElement>) {
+        const source = reorderSource(event);
+        if (!source) return;
+        event.stopPropagation();
+        event.preventDefault();
+        endDrag();
+        onReorderModule(zoneId, source.moduleId, moduleId, placementAt(event));
+      },
+    };
   }
 
   function destination(event: DragEvent) {
@@ -269,6 +321,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
         event.dataTransfer.dropEffect = 'move';
       }
       setTarget(zoneId);
+      setTabDrop(undefined);
     }}
     onDragLeave={(event) => {
       const nextZone = dropZone(event.relatedTarget);
@@ -327,7 +380,9 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
           {/* Zone tabs select on roving keys, enter on click, and leave selection alone when a drag starts.
               Radix Tabs select on mouse-down and only couple roving to selection via focus in automatic mode. */}
           {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
-            : <ZoneTabStrip tabs={tabs} activeId={activeId} renderClose={({ id, title, customClose }) =>
+            : <ZoneTabStrip tabs={tabs} activeId={activeId}
+              dragSource={(moduleId) => dragSource(id, moduleId)} dropTarget={(moduleId) => dropTarget(id, moduleId, 'y')}
+              renderClose={({ id, title, customClose }) =>
               customClose ? renderCustomClose(id, title) : closeButton(id, title)} onSelect={(moduleId) => {
               const module = modules.find((entry) => entry.id === moduleId);
               if (module) enterModule(module);
@@ -337,11 +392,11 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                 const panel = panelId(module.id);
                 const selected = module.id === activeId;
                 const indicatorId = signals?.length ? `${panel}-indicator` : undefined;
-                const tab = <div className="zone-tab" data-active={selected} data-tab-color={module.color}>
-                  <ModuleReference moduleId={moduleReference?.(module.value)}>{(reference) => <button {...reference}
+                const tab = <div className="zone-tab" data-active={selected} data-tab-color={module.color} {...dropTarget(id, module.id, 'x')}>
+                  <ModuleReference moduleId={moduleReference?.(module.value)}>{(reference) => <button {...reference} {...dragSource(id, module.id)}
                     type="button" id={triggerId} role="tab" aria-selected={selected} aria-controls={panel}
                     aria-label={title} aria-describedby={indicatorId} aria-haspopup="menu"
-                    tabIndex={selected ? 0 : -1} className="zone-tab-label" data-referenced={module.id === referencedModule || undefined} draggable title={title}
+                    tabIndex={selected ? 0 : -1} className="zone-tab-label" data-referenced={module.id === referencedModule || undefined} title={title}
                     onClick={() => enterModule(module)}
                     onContextMenu={(event) => {
                       event.preventDefault();
@@ -363,13 +418,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
                       onActivateModule(id, modules[next].id);
                       // Keep arrow navigation in the tab list; Enter or Space enters the module.
                       document.getElementById(`${panelId(modules[next].id)}-tab`)?.focus();
-                    }}
-                    onDragStart={(event) => {
-                      drag.current = { zoneId: id, moduleId: module.id };
-                      event.dataTransfer.effectAllowed = 'move';
-                      event.dataTransfer.setData(moduleDragType, module.id);
-                    }}
-                    onDragEnd={endDrag}>
+                    }}>
                     {icon && <span aria-hidden="true" className="inline-flex shrink-0">{icon}</span>}
                     {indicatorId && <span id={indicatorId} className="inline-flex shrink-0"><SignalIndicators signals={signals} /></span>}
                     <span className="min-w-0 truncate">{title}</span>
