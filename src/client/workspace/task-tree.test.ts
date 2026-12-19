@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { childTitle, taskConversations, taskTree } from './task-tree';
+import { childTitle, resumableTasks, taskTree } from './task-tree';
 import { screenTabKey } from '../../shared/screen-tabs';
 
 const task = (id: string, parent?: string) => ({ id, parent, title: id, archived: false, tags: [], error: null });
 const tasks = [task('other'), task('root'), task('a', 'root'), task('b', 'root'), task('leaf', 'b')];
-test('resume targets the current task even when a nested conversation is newer', () => {
+test('resume lists one latest session per task in tree order, including descendants of tasks without a session', () => {
   const catalog = new Map([...tasks, { ...task('old', 'root'), archived: true }, task('loop', 'loop')].map(t => [t.id, t]));
   const rows = ['leaf', 'other', 'root', 'a', 'root', 'old', 'loop'].map((taskId, i) =>
     ({ taskId, title: 'Review', href: `workspace://pi/conversation/${i}`, updatedAt: 10 - i }));
-  assert.deepEqual(taskConversations(catalog, 'root', rows), { latest: rows[2], recent: [rows[0], rows[3], rows[4]] });
-  assert.deepEqual(taskConversations(catalog, 'b', rows), { latest: undefined, recent: [rows[0]] });
+  const list = (id: string) => resumableTasks(catalog, id, [...rows].reverse()).map(({ task, session, depth }) => [task.id, session.href, depth]);
+  assert.deepEqual(list('root'), [['root', rows[2].href, 0], ['a', rows[3].href, 1], ['leaf', rows[0].href, 2]]);
+  assert.deepEqual(list('b'), [['leaf', rows[0].href, 1]]);
+  assert.deepEqual(list('loop'), [['loop', rows[6].href, 0]]);
 });
 
 const times = new Map([['leaf', 5], ['other', 3], ['a', 1]]);

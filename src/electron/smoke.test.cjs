@@ -3325,7 +3325,9 @@ test('Pi alerts, saved conversations and authorized peer follow-ups work in Work
     const resumeLast = async () => {
       await zone.getByRole('button', { name: 'Add module', exact: true }).first().click();
       const picker = page.getByRole('dialog', { name: 'Add module', exact: true });
-      await picker.getByRole('button', { name: /^Resume last Pi session/ }).click();
+      await picker.getByRole('button', { name: 'Resume Pi', exact: true }).click();
+      const submenu = page.getByRole('dialog', { name: 'Resume Pi', exact: true });
+      await submenu.getByRole('button', { name: /^First task.*Current task/ }).click({ timeout: 5000 });
       await picker.waitFor({ state: 'hidden', timeout: 8000 });
     };
     await resumeLast();

@@ -1,20 +1,31 @@
 import type { RecentPiConversation, SessionActivity, TaskSummary } from '../../shared/desktop-api';
 import { screenTabKey, type ScreenTabColor, type ScreenTabColors } from '../../shared/screen-tabs';
 
-export function taskConversations(tasks: ReadonlyMap<string, TaskSummary>, taskId: string, rows: readonly RecentPiConversation[]) {
-  function belongs(id: string) {
-    const seen = new Set<string>();
-    let task = tasks.get(id);
-    while (task && !task.archived && !task.error && !seen.has(task.id)) {
-      if (task.id === taskId) return true;
-      seen.add(task.id);
-      task = task.parent ? tasks.get(task.parent) : undefined;
-    }
-    return false;
+export function resumableTasks(tasks: ReadonlyMap<string, TaskSummary>, taskId: string, rows: readonly RecentPiConversation[]) {
+  const latest = new Map<string, RecentPiConversation>();
+  for (const row of rows) {
+    const previous = latest.get(row.taskId);
+    if (!previous || previous.updatedAt < row.updatedAt) latest.set(row.taskId, row);
   }
-  const matching = rows.filter(row => belongs(row.taskId));
-  const latest = matching.find(row => row.taskId === taskId);
-  return { latest, recent: matching.filter(row => row !== latest) };
+  const children = new Map<string, string[]>();
+  for (const task of tasks.values()) {
+    if (!task.parent) continue;
+    const siblings = children.get(task.parent) ?? [];
+    siblings.push(task.id);
+    children.set(task.parent, siblings);
+  }
+  const result: { task: TaskSummary; session: RecentPiConversation; depth: number }[] = [];
+  const seen = new Set<string>();
+  function visit(id: string, depth: number) {
+    const task = tasks.get(id);
+    if (!task || task.archived || task.error || seen.has(id)) return;
+    seen.add(id);
+    const session = latest.get(id);
+    if (session) result.push({ task, session, depth });
+    for (const child of children.get(id) ?? []) visit(child, depth + 1);
+  }
+  visit(taskId, 0);
+  return result;
 }
 
 export type TaskNode = {
