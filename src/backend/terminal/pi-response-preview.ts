@@ -42,6 +42,7 @@ type Pi = {
     emit(name: 'workspace:recover-child:v1', request: { id: string; terminal: string; result?: Promise<object> }): void;
     emit(name: 'workspace:delegation-access:v1', request: { enabled?: boolean | 'reconnect'; result?: Promise<string> }): void;
     emit(name: 'workspace:manual-forwarding:v1', request: { enabled?: boolean; current?: boolean }): void;
+    emit(name: 'workspace:reserve-sleep:v1', request: { sessionFile: string; leafId: string; result?: Promise<boolean>; cancel?: () => void }): void;
     emit(name: 'workspace:can-sleep:v1', request: { allowed?: boolean }): void;
   };
   on(name: 'session_start' | 'session_tree' | 'session_compact' | 'ui_prompt_start' | 'ui_prompt_end' | 'agent_start', handler: (event: unknown, ctx: Context) => void | Promise<void>): void;
@@ -103,6 +104,7 @@ export default function installResponsePreview(pi: Pi): void {
   let linked = new Set<string>();
   let historySessionId: string | null = null;
   const apps = new Map<string, AppView>();
+  const isChild = Boolean(process.env.WORKSPACE_DELEGATION_ID);
   let leadContext: Context | undefined;
   let stopWatchingInput: (() => void) | undefined;
   let inputRevision = 0;
@@ -126,7 +128,8 @@ export default function installResponsePreview(pi: Pi): void {
     // Unclassified input can open a terminal-only view. That makes automatic sleep unsafe,
     // but explicit restart may close those views after the user confirms.
     if (mode === 'sleep' && (!stopWatchingInput || inputRevision !== safeAtRevision)) return { reason: 'terminal-input' } as const;
-    if (process.env.WORKSPACE_DELEGATION_PROFILE) {
+    if (isChild && mode === 'restart') return { reason: 'integration-unavailable' } as const;
+    if (isChild || process.env.WORKSPACE_DELEGATION_PROFILE) {
       const decision: { allowed?: boolean } = {};
       pi.events?.emit('workspace:can-sleep:v1', decision);
       if (decision.allowed !== true) return { reason: 'delegation-pending' } as const;
@@ -168,7 +171,7 @@ export default function installResponsePreview(pi: Pi): void {
     socket.on('error', () => socket.destroy());
     let input = '';
     socket.setEncoding('utf8');
-    function read(data: string) {
+    async function read(data: string) {
       input += data;
       if (input.length > 128 * 1024) { socket.destroy(); return; }
       if (!input.endsWith('\n')) return;
@@ -190,6 +193,17 @@ export default function installResponsePreview(pi: Pi): void {
           if (!point || point.sessionId !== request.sessionId || point.sessionFile !== request.sessionFile || point.leafId !== request.leafId || point.cwd !== request.cwd) {
             socket.end(JSON.stringify(restart ? { reason: reason ?? 'conversation-changed' } : { sleeping: false }));
             return;
+          }
+          if (isChild) {
+            const reservation: { sessionFile: string; leafId: string; result?: Promise<boolean>; cancel?: () => void } = { sessionFile: point.sessionFile, leafId: point.leafId };
+            pi.events?.emit('workspace:reserve-sleep:v1', reservation);
+            const accepted = await reservation.result?.catch(() => false);
+            const current = checkpoint('sleep').point;
+            if (!accepted || socket.destroyed || !current || current.sessionFile !== point.sessionFile || current.leafId !== point.leafId) {
+              reservation.cancel?.();
+              socket.end('{"sleeping":false}');
+              return;
+            }
           }
           // Check again in the final request, then enter Pi's normal shutdown synchronously.
           shuttingDown = true;
@@ -331,10 +345,8 @@ export default function installResponsePreview(pi: Pi): void {
     session = ctx.sessionManager;
     latestTitle = undefined;
     promptAt = undefined;
-    if (!process.env.WORKSPACE_DELEGATION_ID) {
-      leadContext = ctx;
-      if (typeof ctx.ui.onTerminalInput === 'function') stopWatchingInput = ctx.ui.onTerminalInput(() => { inputRevision++; });
-    }
+    leadContext = ctx;
+    if (typeof ctx.ui.onTerminalInput === 'function') stopWatchingInput = ctx.ui.onTerminalInput(() => { inputRevision++; });
     insertDraft = (text, append) => {
       try {
         const before = ctx.ui.getEditorText();

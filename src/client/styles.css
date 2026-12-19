@@ -195,14 +195,14 @@ html[data-theme='dark'] { color-scheme: dark; }
     @apply flex shrink-0 items-center rounded-md border border-transparent pr-0.5 text-muted-foreground hover:bg-accent;
   }
 
-  .zone-tab[data-active='true'] { @apply border-border bg-muted text-foreground; }
+  .zone-tab[data-active='true'] { @apply bg-muted text-foreground; }
   .zone-tab:has(> .zone-tab-label[data-referenced]) { @apply border-blue-500 bg-blue-500/15 text-foreground; }
   .zone-tab[data-tab-color],
   .zone-module-option[data-zone-tab-choice][data-tab-color] {
     background: var(--screen-tab-color);
     color: contrast-color(var(--screen-tab-color));
   }
-  .zone-tab[data-tab-color][data-active='true'] {
+  .zone-tab[data-active='true'] {
     border-color: currentColor;
     box-shadow: inset 0 0 0 1px currentColor;
   }
@@ -280,7 +280,7 @@ html[data-theme='dark'] { color-scheme: dark; }
   }
 
   .task-card-slot:has(.task-card-open:focus-visible) { @apply outline-2 -outline-offset-2 outline-ring; }
-  .task-card-slot:has(.task-card-open:hover) { @apply bg-muted; }
+  .task-card-slot:hover { @apply bg-foreground/10; }
 
   .pin-task { @apply absolute top-1.5 right-1.5 opacity-0; }
   .task-card-slot:is(:hover, :focus-within) .pin-task,

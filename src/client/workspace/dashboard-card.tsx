@@ -147,7 +147,7 @@ export function DashboardCard(props: Props) {
     return () => observer.disconnect();
   }, []);
   return <li ref={slot} className="min-w-0 self-start">
-    <Card data-working={props.node.working > 0} data-waiting={props.node.waiting} className="task-card data-[waiting=true]:border-amber-500/80 data-[waiting=true]:ring-2 data-[waiting=true]:ring-amber-500/20 min-w-0 gap-0 overflow-hidden border border-border py-0 shadow-sm ring-0 has-[.task-card-open:hover]:bg-accent data-[waiting=false]:data-[working=true]:border-emerald-500/70 data-[working=true]:ring-2 data-[waiting=false]:data-[working=true]:ring-emerald-500/15">
+    <Card data-working={props.node.working > 0} data-waiting={props.node.waiting} className="task-card data-[waiting=true]:border-amber-500/80 data-[waiting=true]:ring-2 data-[waiting=true]:ring-amber-500/20 min-w-0 gap-0 overflow-hidden border border-border py-0 shadow-sm ring-0 data-[waiting=false]:data-[working=true]:border-emerald-500/70 data-[working=true]:ring-2 data-[waiting=false]:data-[working=true]:ring-emerald-500/15">
       <TaskRow {...props} />
     </Card>
   </li>;

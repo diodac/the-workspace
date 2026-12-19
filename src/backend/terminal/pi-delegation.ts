@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdtemp, open, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import type { Socket } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +20,8 @@ type SendRequest = { id: string; task: string; delivery?: Delivery };
 type ToolResult = { content: { type: 'text'; text: string }[]; details: object };
 type Report = { state: 'done' | 'aborted' | 'failed'; text: string };
 type Assignment = { id: string; delivery: Delivery };
-type Job = { name: string; endpoint: string; pending?: Assignment; terminal?: string; stop?: () => void };
+type Sleep = { sessionFile: string; leafId: string; forwarding: boolean; granted: boolean; token: string };
+type Job = { sleep?: Sleep; argv?: string[]; name: string; endpoint: string; pending?: Assignment; terminal?: string; stop?: () => void };
 type RecordValue = Record<string, unknown>;
 type Boundary = { entries: unknown[]; outcome: string };
 type BoundaryResult = { entries: unknown[]; continue: true };
@@ -45,6 +47,7 @@ type Pi = {
     on(name: 'workspace:recover-child:v1', handler: (request: { id: string; terminal: string; result?: Promise<object> }) => void): void;
     on(name: 'workspace:delegation-access:v1', handler: (request: { enabled?: boolean | 'reconnect'; result?: Promise<'enabled' | 'disabled' | 'limit'> }) => void): void;
     on(name: 'workspace:manual-forwarding:v1', handler: (request: { enabled?: boolean; current?: boolean }) => void): void;
+    on(name: 'workspace:reserve-sleep:v1', handler: (request: { sessionFile: string; leafId: string; result?: Promise<boolean>; cancel?: () => void }) => void): void;
     on(name: 'workspace:can-sleep:v1', handler: (request: { allowed?: boolean }) => void): void;
   };
   on<Name extends keyof PiEvents>(name: Name, handler: (event: PiEvents[Name], ctx: Context) => void | Promise<void> | BoundaryResult): void;
@@ -166,7 +169,7 @@ export function savedChildren(manager: Context['sessionManager']): SavedChild[] 
 
 // Pi stores each cwd in a sibling directory. Never select by timestamp: a
 // directory can hold several agents, ordinary Pi sessions and conversation forks.
-export async function savedChildFile(parentDir: string, { id, cwd }: SavedChild) {
+export async function savedChildFile(parentDir: string, { id, cwd }: SavedChild, sleep?: Sleep) {
   const directory = join(dirname(parentDir), `--${cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`);
   if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid session directory.');
   let match: string | undefined;
@@ -176,9 +179,12 @@ export async function savedChildFile(parentDir: string, { id, cwd }: SavedChild)
     const handle = await open(file, 'r');
     try {
       let header = true;
+      let matched = false;
+      let leaf: unknown;
       for await (const line of handle.readLines()) {
         let row;
-        try { row = JSON.parse(line); } catch { break; }
+        try { row = JSON.parse(line); } catch { if (matched) throw new Error('Invalid saved history.'); break; }
+        if (matched) { leaf = row?.id; continue; }
         if (header) {
           if (row?.type !== 'session' || row.cwd !== cwd || row.parentSession || !isId(row.id) || !entry.name.endsWith(`_${row.id}.jsonl`)) break;
           header = false;
@@ -186,10 +192,12 @@ export async function savedChildFile(parentDir: string, { id, cwd }: SavedChild)
           if (text(row.message).startsWith(taskMarker(id))) {
             if (match) throw new Error('Multiple histories match this subagent.');
             match = file;
+            if (sleep) { matched = true; leaf = row.id; continue; }
           }
           break;
         }
       }
+      if (matched && (file !== sleep?.sessionFile || leaf !== sleep.leafId)) throw new Error('The sleeping conversation changed.');
     } finally { await handle.close(); }
   }
   if (!match) throw new Error('No matching original subagent history.');
@@ -502,13 +510,13 @@ function installMessages(pi: Pi, jobs: Map<string, Job>, upstream?: () => Contac
     drain();
     return { ok: true };
   }
-  return Object.assign(receive, { isMessageTurn: () => !!running });
+  return Object.assign(receive, { isMessageTurn: () => !!running, idle: () => !running && !queue.length && !waiting.size });
 }
 
 type Outgoing = { assignmentId: string; report: Report; deadline: number; delay: number };
 type Recovery = { socket: string; parentId: string; parentName: string; name: string; depth: number; limit: number;
   task: string; profile: string; executable: string; settings: string };
-type ChildSnapshot = { recovery?: Recovery; pending?: string; forwarding: boolean; granted: boolean; outgoing: Outgoing[] };
+type ChildSnapshot = { acknowledged?: string; recovery?: Recovery; pending?: string; forwarding: boolean; granted: boolean; outgoing: Outgoing[] };
 type LeadSnapshot = { directory: string; jobs: [string, Job][]; receipts: Map<string, string> };
 
 // Pi replaces the extension runner (and invalidates every ctx) on /reload, but
@@ -553,6 +561,7 @@ export default function workspaceDelegation(pi: Pi) {
   let settingsFile = process.env.WORKSPACE_DELEGATION_SETTINGS;
   const depthLimit = async () => Math.min(inheritedLimit, settingsFile && isAbsolute(settingsFile) ? await readDelegationDepth(settingsFile) : 1);
   let receiveMessage: ReturnType<typeof installMessages> | undefined;
+  let childIdle: (() => boolean) | undefined;
   if (childId || parentSocket) {
     if (!isId(childId) || !parentSocket) return;
     const detached = process.env.WORKSPACE_DELEGATION_DETACHED === '1';
@@ -585,7 +594,9 @@ export default function workspaceDelegation(pi: Pi) {
     const submitted: string[] = [];
     let questions = '';
     let transcript = '';
-    let forwarding = !detached;
+    let forwarding = !detached || process.env.WORKSPACE_DELEGATION_FORWARDING === '1';
+    let acknowledged: string | undefined;
+    let reservation: string | undefined;
     let forwardingRevision = 0;
     const childReload = reloadSlot<ChildSnapshot>('child');
     const outgoing = new Set<Outgoing>();
@@ -594,7 +605,7 @@ export default function workspaceDelegation(pi: Pi) {
       if (!active || !outgoing.has(item)) return;
       const reply = await request(parentSocket, { id: childId, assignmentId: item.assignmentId, ...item.report }).catch(() => undefined);
       if (!active) return;
-      if (reply?.ok === true) { outgoing.delete(item); return; }
+      if (reply?.ok === true) { acknowledged = item.assignmentId; outgoing.delete(item); return; }
       // Retry transport failures (including a lost acknowledgement), never a
       // definitive rejection. Keep the original result, not a later manual turn.
       if (!reply && Date.now() < item.deadline) {
@@ -610,6 +621,20 @@ export default function workspaceDelegation(pi: Pi) {
       if (!systemPromptOptions) return;
       const limit = await depthLimit().catch(() => 0);
       systemPromptOptions.sections.workspace_hierarchy = `You are a Workspace subagent: ${JSON.stringify(ownName)} (${childId}). Immediate parent: ${JSON.stringify(parentName)} (${parentId ?? 'unknown'}). Depth: ${depth || 1} (root = 0). Further delegation: ${active && granted && depth < limit ? 'allowed within scope' : 'disabled'}. If asked to delegate when unavailable, explain the restriction and ask the user to enable delegation in Subagents or change the depth limit. Never silently do the requested delegated work yourself. Manual forwarding: ${active && forwarding ? 'enabled' : 'disabled'}. ${active && receiveMessage ? 'Message your parent only on explicit user request.' : 'Parent messaging unavailable.'}`;
+    });
+    childIdle = () => active && !!acknowledged && !pending && !outgoing.size && !submitted.length && !questions && !transcript;
+    pi.events?.on('workspace:reserve-sleep:v1', state => {
+      if (!childIdle?.() || reservation) return;
+      const token = reservation = randomUUID();
+      const payload = { id: childId, terminal: parent, token };
+      const revision = forwardingRevision;
+      const permission = granted;
+      state.result = request(parentSocket, { ...payload, kind: 'sleep', assignmentId: acknowledged, forwarding, granted,
+        sessionFile: state.sessionFile, leafId: state.leafId }).then(reply => reply.ok === true && forwardingRevision === revision && granted === permission);
+      state.cancel = () => {
+        reservation = undefined;
+        void request(parentSocket, { ...payload, kind: 'cancel-sleep' }).catch(() => {});
+      };
     });
     function clearManualExchange() {
       submitted.length = 0;
@@ -640,6 +665,10 @@ export default function workspaceDelegation(pi: Pi) {
         granted = saved.granted;
         forwarding = saved.forwarding;
         pending = saved.pending;
+        // Older reload snapshots lack the receipt ID. The parent still has to
+        // confirm this exact assignment from its own acknowledgement map.
+        const last = branchMessages(ctx).findLast(message => message.role === instructionType);
+        acknowledged = saved.acknowledged ?? (last ? /^\[Workspace delegation ([\w-]+)\]\n/.exec(text(last))?.[1] : detached ? undefined : childId);
         for (const item of saved.outgoing) { outgoing.add(item); void sendReport(item, ctx); }
       } else pending = detached ? undefined : childId;
       try { server = await openInbox(ctx, parentSocket); }
@@ -647,7 +676,8 @@ export default function workspaceDelegation(pi: Pi) {
     });
     async function openInbox(ctx: Context, socket: string) {
       const inbox = mailboxServer(({ id, task, control, correction: update, ...message }) => {
-        if (!active || !isId(id)) return { error: 'Invalid assignment.' };
+        if (!active || reservation || !isId(id)) return { error: 'Invalid assignment.' };
+        if (message.kind === 'ready') return { ok: id === childId, terminal: parent };
         if (message.kind === messageType) return receiveMessage?.(id, message, true) ?? { ok: false };
         if (control !== undefined) {
           if (id !== pending || cancelling || ctx.isIdle()) return { error: 'That assignment is not running.' };
@@ -664,6 +694,7 @@ export default function workspaceDelegation(pi: Pi) {
         }
         if (!validTask(task)) return { error: 'Invalid assignment.' };
         if (pending || !ctx.isIdle()) return { error: 'This subagent is busy. Wait for its current run to finish before sending another assignment.' };
+        acknowledged = undefined;
         pending = id;
         pi.sendMessage({ customType: instructionType, display: true, details: { id, childId },
           content: `${taskMarker(id)}Follow-up from your lead agent:\n\n${task}`,
@@ -743,7 +774,7 @@ export default function workspaceDelegation(pi: Pi) {
       }
     });
     pi.on('session_shutdown', ({ reason }, ctx) => {
-      if (reason === 'reload' && active) childReload.save(ctx, { recovery, pending, forwarding, granted, outgoing: [...outgoing] });
+      if (reason === 'reload' && active) childReload.save(ctx, { acknowledged, recovery, pending, forwarding, granted, outgoing: [...outgoing] });
       for (const timer of retries) clearTimeout(timer);
       retries.clear();
       active = false;
@@ -824,7 +855,8 @@ export default function workspaceDelegation(pi: Pi) {
   const peerConnections = new Set<Socket>();
   let closed = false;
   pi.events?.on('workspace:can-sleep:v1', (decision) => {
-    decision.allowed = !closed && jobs.size === 0 && restoring.size === 0 && peerConnections.size === 0 && peerIdle?.() === true;
+    decision.allowed = !closed && jobs.size === 0 && restoring.size === 0 && peerConnections.size === 0
+      && (childId ? childIdle?.() === true && receiveMessage?.idle() === true : peerIdle?.() === true);
   });
   let mailbox: Promise<{ directory: string; socket: string; close: () => void }> | undefined;
   const leadReload = reloadSlot<LeadSnapshot>('lead');
@@ -905,6 +937,20 @@ export default function workspaceDelegation(pi: Pi) {
         }
         return { ok: true };
       }
+      if ((message.kind === 'sleep' || message.kind === 'cancel-sleep') && isId(id)) {
+        const job = jobs.get(id);
+        if (!job?.terminal || job.terminal !== message.terminal || job.pending || !isId(message.token)) return { ok: false };
+        if (message.kind === 'cancel-sleep') {
+          if (job.sleep?.token === message.token) delete job.sleep;
+          return { ok: true };
+        }
+        const { sessionFile, leafId, forwarding, granted, token } = message;
+        if (job.sleep || !isId(assignmentId) || receipts.get(assignmentId) !== id || !session
+          || !savedChildren(session.sessionManager).some(child => child.id === id)
+          || typeof sessionFile !== 'string' || typeof leafId !== 'string' || typeof forwarding !== 'boolean' || typeof granted !== 'boolean') return { ok: false };
+        job.sleep = { sessionFile, leafId, forwarding, granted, token };
+        return { ok: true };
+      }
       if (message.kind === 'probe' && isId(id)) return { ok: jobs.has(id) };
       if (message.kind === messageType && isId(id)) return receiveMessage?.(id, message) ?? { ok: false };
       if (message.kind === manualTurnType) return { ok: isId(id) && receiveManualTurn(id, message.text, message.comment) };
@@ -925,8 +971,9 @@ export default function workspaceDelegation(pi: Pi) {
     job.stop = monitorChild(socket, job.terminal, id, () => {
       if (closed || jobs.get(id) !== job) return;
       if (job.pending) finish(id, job.pending.id, { state: 'failed', text: 'The child terminal ended before returning a result.' });
-      jobs.delete(id);
       job.stop?.();
+      if (job.sleep) { delete job.terminal; delete job.stop; }
+      else jobs.delete(id);
     });
   }
 
@@ -967,33 +1014,37 @@ export default function workspaceDelegation(pi: Pi) {
     if (taskKey && session && !closed) state.children = savedChildren(session.sessionManager).map(({ id, name }) => ({ id, name }));
   });
   pi.events?.on('workspace:resume-child:v1', state => {
-    const ctx = session;
-    const { id } = state;
-    if (!ctx || !taskKey || !isId(id) || closed) return;
+    if (session && taskKey && isId(state.id) && !closed) state.result = restoreChild(state.id, session);
+  });
+
+  const restoreChild = (id: string, ctx: Context): Promise<string> => {
     const pending = restoring.get(id);
-    if (pending) { state.result = pending; return; }
+    if (pending) return pending;
     const resume = async () => {
       if (!granted || (childId && !active)) throw new Error('Enable delegation in the parent first.');
       const directory = ctx.sessionManager.getSessionDir?.();
       const child = savedChildren(ctx.sessionManager).find(entry => entry.id === id);
       if (!directory || !child) throw new Error('This child is not on the current parent branch.');
-      if (jobs.has(id)) throw new Error('This child is already running.');
-      const file = await savedChildFile(directory, child);
+      const previous = jobs.get(id);
+      if (previous && (!previous.sleep || previous.terminal)) throw new Error('This child is already running.');
+      const file = await savedChildFile(directory, child, previous?.sleep);
       const { terminals } = await herdr(hcSocket, 'terminal.list', { labels: { 'workspace-app-delegation': id } });
       if (!Array.isArray(terminals) || terminals.some(t => record(t).state === 'live')) throw new Error('Cannot rule out a live child.');
       if (closed || ctx !== session || !savedChildren(ctx.sessionManager).some(entry => entry.id === id && entry.cwd === child.cwd)) {
         throw new Error('The parent conversation changed.');
       }
-      await spawnChild(hcSocket, { name: child.name, cwd: child.cwd, task: '', detached: true, allowDelegation: false }, ctx, undefined, { id, file });
+      await spawnChild(hcSocket, { name: child.name, cwd: child.cwd, task: '', detached: true, argv: previous?.argv,
+        allowDelegation: previous?.sleep?.granted ?? false }, ctx, undefined, { id, file, previous });
       const address = jobs.get(id)?.terminal;
       if (!address) throw new Error('The restored terminal exited.');
       return address;
     };
-    state.result = resume().finally(() => restoring.delete(id));
-    restoring.set(id, state.result);
-  });
+    const result = resume().finally(() => restoring.delete(id));
+    restoring.set(id, result);
+    return result;
+  };
 
-  async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, taskType, delivery, detached = false, allowDelegation: requestedGrant }: LaunchRequest, ctx: Context, signal?: AbortSignal, resume?: { id: string; file: string }): Promise<ToolResult> {
+  async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, taskType, delivery, detached = false, allowDelegation: requestedGrant }: LaunchRequest, ctx: Context, signal?: AbortSignal, resume?: { id: string; file: string; previous?: Job }): Promise<ToolResult> {
     if (!taskKey || !parent || !profile || !executable) throw new Error('Spawning a subagent requires a Workspace Pi in a task. To start an authorized, independent Pi in an existing task instead, use workspace_start_task.');
     const limit = await depthLimit();
     const allowDelegation = requestedGrant ?? (detached && depth + 1 < limit);
@@ -1004,7 +1055,7 @@ export default function workspaceDelegation(pi: Pi) {
     let argv = validatePiArgs(args ?? []);
     if (taskType !== undefined) argv = validatePiArgs(applyDelegationPreset(argv, taskType, await loadPresets()));
     const cwd = await resolveChildCwd(ctx.cwd, requested);
-    if (resume && (cwd !== requested || jobs.has(resume.id))) throw new Error('Child directory changed or child already running.');
+    if (resume && (cwd !== requested || jobs.get(resume.id) !== resume.previous)) throw new Error('Child directory changed or child already running.');
     if (closed || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
     const current = mailbox ??= createMailbox();
     let endpoint;
@@ -1012,7 +1063,7 @@ export default function workspaceDelegation(pi: Pi) {
     catch (error) { if (mailbox === current) mailbox = undefined; throw error; }
     if (current !== mailbox || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
     const id = resume?.id ?? randomUUID();
-    const job: Job = { name, endpoint: childSocket(endpoint.socket, id), pending: detached ? undefined : { id, delivery: delivery ?? 'followUp' } };
+    const job: Job = { name, argv, endpoint: childSocket(endpoint.socket, id), pending: detached ? undefined : { id, delivery: delivery ?? 'followUp' } };
     // Read the installed profile at spawn time so an existing lead can pick it up after /reload.
     const integration = await preparePiIntegration(await readPiLaunchProfile(profileDirectory), { role: 'subagent', task: true, notifyEndpoint });
     try {
@@ -1027,6 +1078,7 @@ export default function workspaceDelegation(pi: Pi) {
         },
         env: { ...integration.env, WORKSPACE_DELEGATION_ID: id, WORKSPACE_DELEGATION_REPLY: endpoint.socket,
           WORKSPACE_DELEGATION_NAME: name, WORKSPACE_DELEGATION_PARENT_NAME: ownName, WORKSPACE_DELEGATION_PARENT_ID: childId ?? parent,
+          WORKSPACE_DELEGATION_FORWARDING: resume?.previous?.sleep?.forwarding ? '1' : '0',
           WORKSPACE_DELEGATION_DETACHED: detached ? '1' : '0', WORKSPACE_DELEGATION_DEPTH: String(depth + 1),
           WORKSPACE_DELEGATION_LIMIT: String(limit), WORKSPACE_DELEGATION_GRANTED: allowDelegation ? '1' : '0',
           ...(depth + 1 < limit && { WORKSPACE_DELEGATION_TASK: taskKey, WORKSPACE_DELEGATION_PROFILE: profile,
@@ -1042,15 +1094,36 @@ export default function workspaceDelegation(pi: Pi) {
         details: { id, terminal, cwd, name, detached, allowDelegation } };
       return { content: [{ type: 'text', text: `Started ${name} in Herdr terminal ${terminal} (working directory: ${cwd}). Subagent ID: ${id}. Initial assignment ID: ${id}. Its report will arrive automatically; continue without polling. To reuse this session, call workspace_delegate in continue mode with this ID after it reports.` }], details: { id, assignmentId: id, terminal, cwd, name } };
     } catch (error) {
-      jobs.delete(id);
+      if (jobs.get(id) === job) {
+        if (resume?.previous) jobs.set(id, resume.previous);
+        else jobs.delete(id);
+      }
       await integration.discard();
       throw error;
     }
   }
 
-  async function continueChild({ id, task, delivery }: SendRequest): Promise<ToolResult> {
-    const job = jobs.get(id);
-    if (!job?.terminal) throw new Error('No live subagent with that ID belongs to this lead session.');
+  async function continueChild({ id, task, delivery }: SendRequest, signal?: AbortSignal): Promise<ToolResult> {
+    let job = jobs.get(id);
+    if (job?.sleep || restoring.has(id)) {
+      const deadline = Date.now() + 15_000;
+      while (job?.sleep && job.terminal && Date.now() < deadline) await delay(50);
+      if (job?.sleep && job.terminal) throw new Error('This subagent is still shutting down.');
+      signal?.throwIfAborted();
+      if (session && (job?.sleep || restoring.has(id))) {
+        const terminal = await restoreChild(id, session);
+        job = jobs.get(id);
+        // Probe only readiness. Never repeat an assignment after uncertain delivery.
+        for (;;) {
+          if (!job || jobs.get(id) !== job || job.terminal !== terminal || Date.now() >= deadline) throw new Error('The restored subagent did not become ready.');
+          const ready = await request(job.endpoint, { id, kind: 'ready' }).catch(() => undefined);
+          if (ready?.ok && ready.terminal === terminal) break;
+          await delay(100);
+        }
+      }
+    }
+    signal?.throwIfAborted();
+    if (closed || !granted || !job?.terminal || jobs.get(id) !== job) throw new Error('No live subagent with that ID belongs to this lead session.');
     if (job.pending) throw new Error('This subagent still owes a report. Wait for it before sending another assignment.');
     const assignment = { id: randomUUID(), delivery: delivery ?? 'followUp' };
     job.pending = assignment;
@@ -1154,7 +1227,7 @@ export default function workspaceDelegation(pi: Pi) {
       }
       if (mode === 'continue') {
         if (!isId(id) || name !== undefined || argv !== undefined || target !== undefined) throw new Error('Continue requires a subagent id and does not accept a name, argv or target.');
-        return continueChild({ id, task, delivery });
+        return continueChild({ id, task, delivery }, signal);
       }
       if (mode !== 'peer' || !target || id !== undefined || name !== undefined || argv !== undefined) {
         throw new Error('Peer requires a copied target reference and does not accept a subagent id, name or argv.');

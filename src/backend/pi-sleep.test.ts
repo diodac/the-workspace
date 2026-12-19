@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import type { AgentActivity } from '../shared/desktop-api';
 import { preparePiRestart, preparePiSleep, requestPiRestart, requestPiSleep } from './terminal/pi-channel';
+import { preparePiIntegration } from './terminal/pi-launch';
 import installResponsePreview from './terminal/pi-response-preview';
 import { createPiSleepStore, verifyPiSleepPoint } from './terminal/pi-sleep-store';
 import { createTerminalSessions } from './terminal/sessions';
@@ -60,11 +61,14 @@ async function fixture(t: TestContext) {
 
   async function startPi(socket: string, shutdown: () => void, launchCwd = cwd) {
     const listeners = new Map<string, (...args: unknown[]) => unknown>();
-    const state = { draft: '', idle: true, pending: false, leafId: 'answer', customEditor: false, delegationIdle: true };
+    const state = { draft: '', idle: true, pending: false, leafId: 'answer', customEditor: false, delegationIdle: true, reserve: async () => false, cancelled: 0 };
     let onInput: (() => void) | undefined;
     process.env.WORKSPACE_PI_PREVIEW_SOCKET = socket;
     installResponsePreview({ on: (name, handler) => { listeners.set(name, handler as (...args: unknown[]) => unknown); },
-      events: { on() {}, emit(name, request) { if (name === 'workspace:can-sleep:v1') Object.assign(request, { allowed: state.delegationIdle }); } },
+      events: { on() {}, emit(name, request) {
+        if (name === 'workspace:can-sleep:v1') Object.assign(request, { allowed: state.delegationIdle });
+        if (name === 'workspace:reserve-sleep:v1') Object.assign(request, { result: state.reserve(), cancel: () => state.cancelled++ });
+      } },
       registerMarkdownTransformer() {}, registerEntryRenderer() {} });
     const ctx = {
       hasUI: true, cwd: launchCwd, shutdown, isIdle: () => state.idle, hasPendingMessages: () => state.pending,
@@ -180,7 +184,7 @@ async function terminalFixture(t: TestContext, idleMs = 25) {
   const workspace = { listTasks: async (root: string) => ({ root, tasks: [{ ...task, directory: f.cwd }] }),
     readTask: async () => ({ ...task, directory: f.cwd, markdown: '' }) };
   function start() {
-    const sessions = createTerminalSessions(provider, workspace, 'fixture', { directory: profile, extensions: [{ file: 'preview.ts', feature: 'preview' }] },
+    const sessions = createTerminalSessions(provider, workspace, 'fixture', { directory: profile, extensions: [{ file: 'preview.ts', feature: 'preview' }, { file: 'delegate.ts', feature: 'delegation' }] },
       () => {}, () => {}, () => {}, undefined, undefined, undefined, { profile, idleMs, sweepMs: 10 });
     sessions.startObserving(f.root);
     f.cleanup.push(() => { sessions.detachAll(); sessions.stopObserving(); });
@@ -188,6 +192,36 @@ async function terminalFixture(t: TestContext, idleMs = 25) {
   }
   return { ...f, start, activity, launches, terminals, pi, sleepStore };
 }
+
+test('a detached subagent needs a parent reservation and a still-safe editor before exiting', { timeout: 5000 }, async t => {
+  const f = await terminalFixture(t);
+  const first = f.start();
+  await first.attach(f.root, context, target, size, colors);
+  first.detachAll();
+  first.stopObserving();
+  const plan = await preparePiIntegration({ directory: f.root, extensions: [{ file: 'preview.ts', feature: 'preview' }] }, { role: 'subagent', task: true });
+  f.cleanup.push(plan.discard);
+  process.env.WORKSPACE_DELEGATION_ID = terminalKey;
+  const { state } = await f.startPi(plan.piChannel!, () => {
+    f.terminals.delete('t2');
+    f.activity('t2', { state: 'exited', question: false });
+  });
+  const env = f.launches[0].env;
+  f.terminals.set('t2', { address: 't2', parent: 't1', cwd: f.cwd, activity: done, labels: { ...plan.labels,
+    'workspace-app-subagent-task': env.WORKSPACE_DELEGATION_TASK, 'workspace-app-subagent-profile': env.WORKSPACE_DELEGATION_PROFILE,
+    'workspace-app-subagent-name': 'Worker', 'workspace-app-subagent-parent': 't1', 'workspace-app-delegation': terminalKey } });
+  f.activity('t1', { state: 'working', question: false });
+  f.start();
+  await until(() => state.cancelled > 0, 'Parent veto should leave the child alive');
+  state.reserve = async () => { state.draft = 'typing'; return true; };
+  await until(() => !!state.draft, 'Expected another attempt');
+  assert.ok(f.terminals.has('t2'));
+  state.reserve = async () => true;
+  state.draft = '';
+  await until(() => !f.terminals.has('t2'), 'Expected graceful subagent shutdown');
+  assert.deepEqual(await f.sleepStore.list(), []);
+  assert.ok(f.terminals.has('t1'));
+});
 
 test('only detached task leads sleep; the original terminal key resumes the verified file after restart', { timeout: 10_000 }, async t => {
   const f = await terminalFixture(t);

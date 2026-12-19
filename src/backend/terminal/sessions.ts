@@ -299,11 +299,37 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
       const contextKey = contextKeyFor(root, context);
       for (const [address, agent] of sessions) {
         const { session, coreId } = agent;
-        if (session.kind !== 'pi-session' || !session.terminalKey || !agent.available) continue;
-        const terminalKey = session.terminalKey;
-        const record = savedForModule(sleep, context, terminalKey);
         const due = () => context.kind === 'task' && observation === scope && agent.available && agent.idleSince !== undefined
           && Date.now() - Math.max(agent.idleSince, agent.detachedSince) >= idleMs && !hasView(coreId, address) && !requestedAttachments.has(contextKey);
+        if (session.kind === 'subagent') {
+          if (due()) await withContext(root, context, async () => {
+            if (!due() || context.kind !== 'task') return;
+            const peer = await provider.connect();
+            try {
+              if (peer.coreId !== coreId) return;
+              const cwd = await taskDirectory(root, context.id);
+              const candidate = async () => {
+                const terminals = await peer.list();
+                const live = terminals.find(t => t.address === address);
+                if (!live || !due() || !sleepable(live.activity) || terminals.some(t => t.parent === address)
+                  || subagentFromTerminal(live, cwd)?.id !== session.id) return;
+                return { channel: piChannelFromLabels(live.labels), cwd: live.cwd };
+              };
+              const child = await candidate();
+              if (!child?.channel) return;
+              const point = await preparePiSleep(child.channel);
+              if (!point || point.cwd !== child.cwd) return;
+              await verifyPiSleepPoint(point);
+              if ((await candidate())?.channel !== child.channel) return;
+              // The live parent owns recovery, not the task module sleep store.
+              if (await requestPiSleep(child.channel, point)) shuttingDown.add(processKey(coreId, address));
+            } finally { peer.close(); }
+          }).catch(() => {});
+          continue;
+        }
+        if (!session.terminalKey || !agent.available) continue;
+        const terminalKey = session.terminalKey;
+        const record = savedForModule(sleep, context, terminalKey);
         const waking = record && (record.address !== address || record.coreId !== coreId) && agent.activity.state !== 'exited';
         if (!waking && (!due() || (record && shuttingDown.has(processKey(coreId, address))))) continue;
         await withContext(root, context, async () => {

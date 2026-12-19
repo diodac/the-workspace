@@ -32,7 +32,7 @@ Restart is not available for subagents and requires that Pi have no live child t
 
 ## Sleep and resume
 
-A task’s main Pi can exit normally after at least 15 minutes both idle and detached. A hidden tab with an attached terminal is not detached. Pi stays running if the app cannot verify the saved conversation and its current branch, or if there is a draft, pending work, an open prompt or MCP App, or a live child terminal. Shells, general tabs and subagents are not put to sleep. A sleeping module in the saved task layout resumes its exact conversation when the task reopens. If you removed the module with **Detach Session**, use **Resume Pi** in that task. The terminal redraws the conversation; it does not restore the old scroll position or terminal-only output. Existing Pi processes need the updated integration (use `/reload` after updating the app).
+A task’s main Pi can exit normally after at least 15 minutes both idle and detached. A hidden tab with an attached terminal is not detached. Pi stays running if the app cannot verify the saved conversation and its current branch, or if there is a draft, pending work, an open prompt or MCP App, or a live child terminal. Shells and general tabs are not put to sleep. A sleeping module in the saved task layout resumes its exact conversation when the task reopens. If you removed the module with **Detach Session**, use **Resume Pi** in that task. The terminal redraws the conversation; it does not restore the old scroll position or terminal-only output. Existing Pi processes need the updated integration (use `/reload` after updating the app).
 
 ## Pi response previews
 
@@ -89,6 +89,10 @@ To delegate in a different directory, ask Pi to use `spawn` with `cwd`, for exam
 Herdr runs the child in a separate, interactive terminal in the same task directory. A new child opens as a background tab in its parent's zone. The parent's **Subagents** button lists its live children. Each child's **Parent agent** menu has a **Go to parent agent** action. Hover or keyboard-focus a linked agent in either menu to highlight its tab. Select it to focus the existing tab or reopen it in the current zone without rerunning the assignment.
 
 New subagents support the same Workspace features as a lead terminal: MCP Apps, Browser, response previews, history, drafts, questions, alerts, and the app restart tool. Browser still requires an attached terminal and the usual sharing or origin approval. When upgrading from a version without delegation recovery, let pending assignments finish before the first `/reload`.
+
+A subagent can sleep after at least 15 minutes idle and detached once its parent acknowledges its assignment report. A hidden but attached tab stays running. An independent thread that has never reported an assignment stays running too. Drafts, open prompts, MCP Apps, pending work and child terminals prevent sleep. To enable this for existing agents, run `/reload` in both the parent and child after updating the app.
+
+The running parent keeps the sleeping child’s ID. `continue` starts a new terminal with the original saved conversation and sends the new assignment once. If the saved branch changed, the parent refuses to send the assignment. Automatic wake requires the original parent process; ending that process loses the automatic wake link. Manually ending a running child is not sleep.
 
 Use `continue` with the original subagent ID to give the same Pi another assignment without losing its conversation. Wait for the child's report before sending it more work. Different children can work in parallel. The lead's tool guidelines recommend self-contained assignments, separate writers, independent review and verification; they do not grant permission to delegate.
 

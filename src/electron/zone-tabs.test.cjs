@@ -304,7 +304,15 @@ test('module colors are solid and use contrasting text without selecting the tab
   await pi.click({ button: 'right' });
   const picker = page.getByRole('dialog', { name: /^Set tab color:/ });
   await picker.getByRole('button', { name: 'Yellow', exact: true }).click();
-  await tab(left, 'Files', true).waitFor();
+  const files = tab(left, 'Files', true);
+  await files.waitFor();
+  const active = await files.locator('..').evaluate(element => {
+    const css = getComputedStyle(element);
+    return { border: css.borderTopColor, text: css.color, shadow: css.boxShadow };
+  });
+  assert.equal(active.border, active.text);
+  assert.match(active.shadow, /inset/);
+  assert.equal(await pi.locator('..').evaluate(element => getComputedStyle(element).boxShadow), 'none');
   for (const scheme of ['light', 'dark']) {
     const style = await pi.evaluate((label, scheme) => {
       const tab = label.parentElement;

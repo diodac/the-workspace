@@ -29,11 +29,15 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   type Launch = { env: NodeJS.ProcessEnv; argv: string[]; parent: string; labels: Record<string, string> };
   const launches: Launch[] = [];
   const previewDir = await mkdtemp('/tmp/workspace-pi-');
+  const monitors = new Map<string, () => void>();
   let parentAddress = 't0';
   const server = createServer(client => {
     client.on('error', () => {});
     client.once('data', data => {
       const { method, params } = JSON.parse(data.toString());
+      if (method === 'events.subscribe') {
+        monitors.set(params.terminal, () => client.write(JSON.stringify({ method: 'event', params: { terminal: params.terminal, type: 'finished' } }) + '\n'));
+      }
       if (method === 'terminal.list') {
         client.end(JSON.stringify({ result: { terminals: [] } }) + '\n');
       }
@@ -355,10 +359,40 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   await assert.rejects(reboot.restore(id), /already running/);
   assert.equal(launches.length, 8);
   const resumed = await agent(8);
+  const sleepable = async () => {
+    const decision: { allowed?: boolean } = {};
+    await resumed.emit('workspace:can-sleep:v1', decision);
+    return decision.allowed;
+  };
   await resumed.answer('No replay');
+  assert.equal(await sleepable(), false, 'A detached thread without a report cannot sleep');
   assert.deepEqual(reboot.messages, []);
   await reboot.run!({ mode: 'continue', id, task: 'New assignment' });
+  assert.equal(await sleepable(), false, 'An assignment is still pending');
   await resumed.answer('New report');
   assert.equal(reboot.messages.length, 1);
   assert.match(reboot.messages[0], /New report/);
+  assert.equal(await sleepable(), true);
+  const saved = history() + '\n' + JSON.stringify({ type: 'message', id: 'answer' }) + '\n';
+  await writeFile(file, saved);
+  const reservation: { sessionFile: string; leafId: string; result?: Promise<boolean> } = { sessionFile: file, leafId: 'answer' };
+  await resumed.emit('workspace:reserve-sleep:v1', reservation);
+  assert.equal(await reservation.result, true);
+  await resumed.emit('session_shutdown', { reason: 'quit' });
+  monitors.get('t8')!();
+  await writeFile(file, saved + '{"id":"different"}\n');
+  await assert.rejects(reboot.run!({ mode: 'continue', id, task: 'Reject changed history' }), /conversation changed/);
+  assert.equal(launches.length, 8);
+  await writeFile(file, saved);
+  const followUp = reboot.run!({ mode: 'continue', id, task: 'Wake exactly once' });
+  for (let i = 0; i < 100 && launches.length < 9; i++) await delay(10);
+  assert.deepEqual(launches[8].argv.slice(-2), ['--session', file]);
+  assert.equal(launches[8].env.WORKSPACE_DELEGATION_ID, id);
+  const awake = await agent(9);
+  await followUp;
+  assert.equal(awake.messages.length, 1);
+  assert.match(awake.messages[0], /Wake exactly once/);
+  await awake.answer('Report after waking');
+  assert.equal(reboot.messages.length, 2);
+  assert.match(reboot.messages[1], /Report after waking/);
 });

@@ -155,7 +155,7 @@ test('Dashboard Card keeps separate keyboard and pointer actions over the whole 
   assert.equal(await list.locator('button button').count(), 0);
   assert.equal(await overview.getByRole('button').count(), 2);
   assert.equal(await open.getAttribute('title'), 'overview');
-  const surface = overview.locator('[data-slot="card"]');
+  const surface = overview.locator('.task-card-slot');
   const background = () => surface.evaluate(el => getComputedStyle(el).backgroundColor);
   const rest = await background();
   await open.hover();
@@ -218,6 +218,15 @@ test('Dashboard packs shorter columns, expands subtasks and reveals completed wo
   await button(page, 'Collapse all').click();
   assert.equal(await list.getByText('Child 1', { exact: true }).count(), 0);
   await button(page, 'Expand all').click();
+  const group = list.locator('[data-slot="card"]').first();
+  const backgrounds = () => group.evaluate(card => [card, ...card.querySelectorAll('.task-card-slot')].map(el => getComputedStyle(el).backgroundColor));
+  await page.getByRole('searchbox').hover();
+  const rest = await backgrounds();
+  for (const index of [1, 2]) {
+    await button(list, `Child ${index}`).hover();
+    const hovered = await backgrounds();
+    assert.deepEqual(hovered.flatMap((color, i) => color === rest[i] ? [] : [i]), [index + 1]);
+  }
   await page.getByRole('radio', { name: /Working 1/ }).click();
   assert.equal(await list.locator(':scope > li').count(), 1);
   assert.equal(await list.locator('[data-working="true"]').count(), 1);
