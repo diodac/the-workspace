@@ -29,4 +29,10 @@ test('rewrites compounds that use the task worktrees without depending on their 
       { folder: 'my-task', name: 'Catalog' }, { folder: 'the-workspace', name: 'Cache' }, external,
     ], stopAll: false }],
   });
+
+  const launchOptions = { compounds: ['Start only the cache'], stopAll: true };
+  filterAndRewriteLaunchConfig(input, ['example/catalog-api'], output, false, { taskFolderName: 'my-task', launchOptions });
+  assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')).compounds, [{
+    name: 'Start only the cache', configurations: [{ folder: 'the-workspace', name: 'Cache' }], stopAll: true,
+  }]);
 });

@@ -20,6 +20,19 @@ open "out/macos/The Workspace-darwin-$(node -p process.arch)/The Workspace.app"
 
 In the app, choose **File → Open Workspace…**. If you already have a workspace, skip `workspace:init` and select that folder. For a new workspace, choose a new or empty folder outside the app checkout.
 
+### Update an existing workspace
+
+After pulling the app checkout on each computer, pause edits to the workspace tools and run from the checkout:
+
+```sh
+npm run workspace:update -- "$HOME/My Workspace" --dry-run
+npm run workspace:update -- "$HOME/My Workspace"
+```
+
+This updates `tools/run-with-node.sh` and four bundled skills: `the-workspace` (including the task CLI), `the-workspace-app`, `workspace-canvas` and `multi-agent-orchestration`. Invoke the last one explicitly with `/skill:multi-agent-orchestration`. Follow the printed dependency installation step if the CLI package files change. No automatic updates run on app startup.
+
+The updater compares files with `.the-workspace/managed-files.json`. On first use in an older workspace it adopts identical files and adds missing ones, but cannot distinguish older copies from local edits. It skips a whole skill on differences without a known baseline, local edits, tracked deletions or symlinks. Exit code 2 means some groups were skipped; others can still update. Review the listed paths against the checkout, back up your edits and reconcile them manually before rerunning. The updater never prunes obsolete files or replaces private skills, settings, `task.config.json`, `.nvmrc`, project instructions or tasks.
+
 ## Create a workspace without cloning the app
 
 If a [GitHub release](https://github.com/diodac/the-workspace/releases) has an installer `.tgz`, use its download URL:

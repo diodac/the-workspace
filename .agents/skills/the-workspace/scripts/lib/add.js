@@ -148,7 +148,7 @@ function addReposToTaskSpaceUnlocked({
       allRepoPaths,
       resolveTaskLaunchJson(task),
       dryRun,
-      { taskFolderName: task },
+      { taskFolderName: task, launchOptions: config.launch },
     ) : 0;
 
     const compose = source ? writeTaskProcessCompose(

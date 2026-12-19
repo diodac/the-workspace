@@ -142,8 +142,15 @@ export function resolveTaskLaunchJson(task) {
 
 export const DEFAULT_PROCESS_COMPOSE_SOURCE = path.join(WORKSPACE_ROOT, 'environments/process-compose.yaml');
 
-export function resolveProcessComposeSource(source) {
-  return path.resolve(source ?? process.env.WORK_SPACE_PROCESS_COMPOSE ?? DEFAULT_PROCESS_COMPOSE_SOURCE);
+export function resolveComposeDefaults({ compose = {} } = loadConfig()) {
+  return {
+    source: path.resolve(WORKSPACE_ROOT, compose.source ?? DEFAULT_PROCESS_COMPOSE_SOURCE),
+    port: compose.port,
+  };
+}
+
+export function resolveProcessComposeSource(source, defaults = resolveComposeDefaults()) {
+  return path.resolve(source ?? process.env.WORK_SPACE_PROCESS_COMPOSE ?? defaults.source);
 }
 
 export function resolveTaskProcessCompose(task) {
@@ -166,7 +173,24 @@ export function taskWorkspaceFolderEntry(task) {
 export function loadConfig() {
   const configPath = path.join(SKILL_SCRIPTS, 'task.config.json');
   const raw = fs.readFileSync(configPath, 'utf8');
-  return JSON.parse(raw);
+  const config = JSON.parse(raw);
+  validateIntegrations(config);
+  return config;
+}
+
+export function validateIntegrations({ compose = {}, launch = {} }) {
+  for (const [key, value] of Object.entries({ compose, launch })) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${key} must be an object.`);
+  }
+  const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+  if (compose.source !== undefined && !nonempty(compose.source)) throw new Error('compose.source must be a non-empty path.');
+  if (compose.port !== undefined && (!Number.isInteger(compose.port) || compose.port < 1 || compose.port > 65535)) {
+    throw new Error('compose.port must be an integer from 1 to 65535.');
+  }
+  if (launch.compounds !== undefined && (!Array.isArray(launch.compounds) || !launch.compounds.every(nonempty))) {
+    throw new Error('launch.compounds must be an array of names.');
+  }
+  if (launch.stopAll !== undefined && typeof launch.stopAll !== 'boolean') throw new Error('launch.stopAll must be a boolean.');
 }
 
 export function resolveRepoPaths(repoArgs) {

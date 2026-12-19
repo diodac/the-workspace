@@ -39,7 +39,7 @@ test('initializes an empty workspace outside the app and runs the CLI from it', 
   assert.deepEqual(readdirSync(workspace).sort(), ['.agents', '.gitignore', '.nvmrc', '.the-workspace', 'AGENTS.md', 'README.md', 'repos', 'tasks', 'the-workspace.code-workspace', 'tools']);
   assert.equal(readFileSync(join(workspace, '.the-workspace/settings.json'), 'utf8'),
     readFileSync(join(import.meta.dirname, 'workspace-template/settings.json'), 'utf8'));
-  assert.deepEqual(readdirSync(join(workspace, '.agents/skills')).sort(), ['the-workspace', 'the-workspace-app']);
+  assert.deepEqual(readdirSync(join(workspace, '.agents/skills')).sort(), ['multi-agent-orchestration', 'the-workspace', 'the-workspace-app', 'workspace-canvas']);
   assert.deepEqual(readdirSync(join(workspace, 'repos')), []);
   assert.deepEqual(JSON.parse(runTask(workspace, 'list', '--all', '--json')).tasks, []);
 

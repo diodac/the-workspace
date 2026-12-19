@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { parse } from 'yaml';
 import { loadProcessComposeSource, writeTaskProcessCompose } from '../lib/compose.js';
-import { resolveProcessComposeSource, WORKSPACE_ROOT } from '../lib/paths.js';
+import { resolveComposeDefaults, resolveProcessComposeSource, validateIntegrations, WORKSPACE_ROOT } from '../lib/paths.js';
 
 const TASK = 'zz-compose-test';
 const taskDir = path.join(workDir, TASK);
@@ -71,6 +71,25 @@ test.beforeEach(() => {
   fs.mkdirSync(sourceDir, { recursive: true });
   fs.writeFileSync(sourcePath, SOURCE, 'utf8');
   fs.rmSync(taskDir, { recursive: true, force: true });
+});
+
+test('workspace defaults apply the port hint only to the configured template', () => {
+  const defaults = resolveComposeDefaults({ compose: { source: path.relative(WORKSPACE_ROOT, sourcePath), port: 4321 } });
+  assert.equal(resolveProcessComposeSource(undefined, defaults), sourcePath);
+  const selected = loadProcessComposeSource(undefined, defaults);
+  writeTaskProcessCompose(selected, ['example/catalog-api'], outputPath, false, { task: TASK });
+  assert.match(fs.readFileSync(outputPath, 'utf8'), /process-compose -p 4321 up/);
+  const other = path.join(sourceDir, 'other.yaml');
+  fs.writeFileSync(other, SOURCE);
+  assert.equal(loadProcessComposeSource(other, defaults).port, undefined);
+});
+
+test('rejects malformed local integration options', () => {
+  for (const compose of [{ port: 0 }, { port: 65536 }, { port: '1234' }, { source: ' ' }]) {
+    assert.throws(() => validateIntegrations({ compose }), /compose\./);
+  }
+  assert.throws(() => validateIntegrations({ launch: { compounds: 'Group' } }), /launch.compounds/);
+  assert.throws(() => validateIntegrations({ launch: { stopAll: 'yes' } }), /launch.stopAll/);
 });
 
 test('task repos run from the worktree, the rest from repos/', () => {

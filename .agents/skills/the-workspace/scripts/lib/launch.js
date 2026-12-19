@@ -38,12 +38,13 @@ function qualifyConfigRef(configName, localNames, taskFolderName) {
   };
 }
 
-function rewriteCompounds(sourceCompounds, localNames, taskFolderName) {
+function rewriteCompounds(sourceCompounds, localNames, taskFolderName, { compounds, stopAll } = {}) {
   const hubConfigName = ref => typeof ref === 'string' ? ref : ref?.folder === HUB_WORKSPACE_FOLDER ? ref.name : undefined;
   return (sourceCompounds ?? []).flatMap(compound => {
     const refs = compound.configurations ?? [];
-    if (!refs.some(ref => localNames.has(hubConfigName(ref)))) return [];
-    return [{ ...compound, configurations: refs.map(ref => {
+    const selected = compounds ? compounds.includes(compound.name) : refs.some(ref => localNames.has(hubConfigName(ref)));
+    if (!selected) return [];
+    return [{ ...compound, ...(stopAll === undefined ? {} : { stopAll }), configurations: refs.map(ref => {
       const name = hubConfigName(ref);
       return name === undefined ? ref : qualifyConfigRef(name, localNames, taskFolderName);
     }) }];
@@ -53,7 +54,7 @@ function rewriteCompounds(sourceCompounds, localNames, taskFolderName) {
 /**
  * Task launch.json:
  * - configurations: only repos in this task (cwd rewritten to the worktree)
- * - compounds: copy groups that use at least one local worktree config, qualifying
+ * - compounds: copy explicitly selected groups or those using a local config, qualifying
  *   refs to distinguish the task folder from the root in a multi-root workspace
  */
 export function filterAndRewriteLaunchConfig(
@@ -61,7 +62,7 @@ export function filterAndRewriteLaunchConfig(
   repoPaths,
   outputPath,
   dryRun = false,
-  { taskFolderName } = {},
+  { taskFolderName, launchOptions } = {},
 ) {
   if (!taskFolderName) {
     throw new Error('filterAndRewriteLaunchConfig requires taskFolderName (multi-root folder name).');
@@ -93,7 +94,7 @@ export function filterAndRewriteLaunchConfig(
   };
 
   const localNames = new Set(rewritten.map((config) => config.name));
-  const compounds = rewriteCompounds(launch.compounds, localNames, taskFolderName);
+  const compounds = rewriteCompounds(launch.compounds, localNames, taskFolderName, launchOptions);
   if (compounds.length) output.compounds = compounds;
 
   const content = `${stringify(output, null, 4)}\n`;
