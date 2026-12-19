@@ -32,6 +32,7 @@ interface ZoneLayoutProps<Module> {
   onMoveModule(sourceId: string, moduleId: string, destinationId: string): void;
   onReorderModule(zoneId: string, moduleId: string, targetId: string, placement: SplitPlacement): void;
   moduleChoices: readonly ModuleChoice<Module>[];
+  renderModuleExtras?(close: () => void): ReactNode;
   onAddModule(zoneId: string, module: Module): void;
   moduleTitle(module: Module, moduleId: string, state?: ModuleState): string;
   renderTabIcon?(module: ZoneModule<Module>): ReactNode;
@@ -138,15 +139,17 @@ const splitActions = [
   { direction: 'top-and-bottom', label: 'Split top and bottom', reverseSide: 'above', Icon: Rows2 },
 ] as const;
 
-function AddModuleMenu<Module>({ choices, onAdd }: { choices: readonly ModuleChoice<Module>[]; onAdd(module: Module): void }) {
-  return <Popover>
+function AddModuleMenu<Module>({ choices, onAdd, extras }: { choices: readonly ModuleChoice<Module>[]; onAdd(module: Module): void; extras?(close: () => void): ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger aria-label="Add module" title="Add module" className="zone-icon-button">
       <Plus aria-hidden />
     </PopoverTrigger>
-    <PopoverContent unstyled aria-label="Add module" align="end" sideOffset={4} collisionPadding={8} className="zone-module-picker">
+    <PopoverContent unstyled aria-label="Add module" align="end" sideOffset={4} collisionPadding={8} className="zone-module-picker max-h-[var(--radix-popover-content-available-height)] overflow-y-auto">
       {choices.map(({ value, label }) => (
         <PopoverClose key={label} className="zone-module-option" onClick={() => onAdd(value)}>{label}</PopoverClose>
       ))}
+      {open && extras?.(() => setOpen(false))}
     </PopoverContent>
   </Popover>;
 }
@@ -198,7 +201,7 @@ const dropZone = (target: EventTarget | null) => target instanceof Element
   ? target.closest<HTMLElement>('[data-zone-id]')?.dataset.zoneId : undefined;
 
 export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
-  onActivateModule, onEnterModule, onMoveModule, onReorderModule, moduleChoices, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule, onColorModule,
+  onActivateModule, onEnterModule, onMoveModule, onReorderModule, moduleChoices, renderModuleExtras, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule, onColorModule,
   renderTabIcon, moduleSignals, moduleReference, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
   const prefix = useId();
   const { setHint, moduleId: referencedModule } = useModuleReferences();
@@ -371,7 +374,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
             }}><Icon /></ZoneIconButton>
         ))}
         {modules.length === 0 && <ZoneIconButton label="Close zone" onClick={() => onCloseZone(id)}><X /></ZoneIconButton>}
-        {moduleChoices.length > 0 && <AddModuleMenu choices={moduleChoices} onAdd={(module) => onAddModule(id, module)} />}
+        {moduleChoices.length > 0 && <AddModuleMenu choices={moduleChoices} extras={renderModuleExtras} onAdd={(module) => onAddModule(id, module)} />}
       </>;
       return <section key={`zone:${id}`} aria-label="Zone" inert={hidden} style={position(maximized ? fullBounds : entry.bounds)}
         data-zone-id={id} data-module-drop={target === id || undefined}

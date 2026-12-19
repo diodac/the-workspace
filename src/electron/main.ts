@@ -901,6 +901,7 @@ app.whenReady().then(async () => {
     if (!activeRoot || root !== activeRoot) throw new Error('Invalid workspace selection.');
     return activeRoot;
   };
+  ipcMain.handle(channels.recentPiConversations, (event, root: unknown) => server.recentPiConversations(validateActiveRoot(event, root)));
   ipcMain.handle(channels.inbox, (event, root: unknown) => server.getInbox(validateActiveRoot(event, root)));
   ipcMain.handle(channels.inboxAdd, (event, root: unknown, input: unknown) => server.addInboxItem(validateActiveRoot(event, root), input));
   ipcMain.handle(channels.inboxEdit, (event, root: unknown, input: unknown) => server.editInboxItem(validateActiveRoot(event, root), input));

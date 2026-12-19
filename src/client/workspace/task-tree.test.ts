@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { childTitle, taskTree } from './task-tree';
+import { childTitle, taskConversations, taskTree } from './task-tree';
 import { screenTabKey } from '../../shared/screen-tabs';
 
 const task = (id: string, parent?: string) => ({ id, parent, title: id, archived: false, tags: [], error: null });
 const tasks = [task('other'), task('root'), task('a', 'root'), task('b', 'root'), task('leaf', 'b')];
+test('resume targets the current task even when a nested conversation is newer', () => {
+  const catalog = new Map([...tasks, { ...task('old', 'root'), archived: true }, task('loop', 'loop')].map(t => [t.id, t]));
+  const rows = ['leaf', 'other', 'root', 'a', 'root', 'old', 'loop'].map((taskId, i) =>
+    ({ taskId, title: 'Review', href: `workspace://pi/conversation/${i}`, updatedAt: 10 - i }));
+  assert.deepEqual(taskConversations(catalog, 'root', rows), { latest: rows[2], recent: [rows[0], rows[3], rows[4]] });
+  assert.deepEqual(taskConversations(catalog, 'b', rows), { latest: undefined, recent: [rows[0]] });
+});
+
 const times = new Map([['leaf', 5], ['other', 3], ['a', 1]]);
 
 test('newest prompt promotes each ancestor, pins win at each level, and tab colors stay local', () => {

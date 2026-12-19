@@ -14,6 +14,7 @@ import { ImageViewer } from '../ui/image-viewer';
 import { SendPreviewButton } from './parent-reply-dialog';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { CanvasPreview, useCanvasPreview } from './canvas-preview';
+import { RecentPiMenu } from './recent-pi-menu';
 import { BrowserLinkNavigation } from '../browser-link-navigation';
 import { useAgentBrowserRequests, useBrowserLinks } from './browser-links';
 import type { BrowserPlacementRequest } from '../../shared/browser';
@@ -110,8 +111,8 @@ function ReviewableMarkdown({ label, source, text, copyMarkdown, toolbarEnd }: {
   </ReviewSurface>;
 }
 
-export function TaskScreen({ root, task, active, visited, startedPi, agents: taskAgents, activity, onCompletionsSeen, piScrollSensitivity, piNavigation, browserRequests, onBrowserRequestHandled, canvasOpen }: {
-  root: string; task: TaskSummary; active: boolean; visited: boolean; startedPi?: readonly StartedPi[]; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
+export function TaskScreen({ root, task, tasks, active, visited, startedPi, agents: taskAgents, activity, onCompletionsSeen, piScrollSensitivity, piNavigation, browserRequests, onBrowserRequestHandled, canvasOpen }: {
+  root: string; task: TaskSummary; tasks: ReadonlyMap<string, TaskSummary>; active: boolean; visited: boolean; startedPi?: readonly StartedPi[]; agents?: readonly SessionActivity[]; piNavigation?: PiSourceNavigation;
   activity: ReadonlyMap<string, readonly SessionActivity[]>;
   browserRequests?: readonly BrowserPlacementRequest[]; onBrowserRequestHandled?(id: string): void; canvasOpen?: CanvasOpenRequest;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
@@ -365,6 +366,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents: tas
         onCloseModule={(zoneId, moduleId) => mcpApps.dismiss(zoneId, moduleId, () => controls.onCloseModule(zoneId, moduleId))}
         onCloseZone={(zoneId) => mcpApps.dismiss(zoneId, undefined, () => controls.onCloseZone(zoneId))}
         moduleChoices={moduleChoices}
+        renderModuleExtras={canRun ? close => <RecentPiMenu root={root} taskId={task.id} tasks={tasks} close={close} /> : undefined}
         onAddModule={add}
         onEnterModule={({ id, value }) => setTerminalFocus(isPiModule(value) || value === 'shell'
           ? { moduleId: id, source: 'activation' } : undefined)}

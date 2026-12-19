@@ -350,7 +350,7 @@ export function WorkspaceView({ catalog, dashboardError, onTagsChanged, refreshC
                 }} />
                 <JiraToolbar links={task.jiraLinks ?? []} />
               </div>}
-              {(visited.has(key) || launches || browserRequests) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} active={active} piNavigation={piFor('task', task.id)}
+              {(visited.has(key) || launches || browserRequests) && (task ? <TaskScreen key={String(task.archived)} root={catalog.root} task={task} tasks={tasks} active={active} piNavigation={piFor('task', task.id)}
                 visited={visited.has(key)} startedPi={launches} agents={activity.get(key)} activity={activity} browserRequests={browserRequests}
                 canvasOpen={canvasOpen?.taskId === task.id ? canvasOpen : undefined}
                 onBrowserRequestHandled={id => browserRequestHandled(key, id)} onCompletionsSeen={acknowledge} piScrollSensitivity={settings.piScrollSensitivity} />

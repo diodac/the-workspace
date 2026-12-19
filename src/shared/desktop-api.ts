@@ -21,6 +21,7 @@ import type { InboxChange, InboxDestination, InboxDraft, InboxEdit, InboxNowChan
 export type BackendStatus = { state: 'ready' };
 
 export type TaskSummary = { parent?: string; jiraLinks?: JiraLink[]; id: string; title: string; archived: boolean; tags: string[]; error: string | null; workspacePath?: string };
+export type RecentPiConversation = { taskId: string; href: string; title: string; updatedAt: number };
 export type TaskDetail = TaskSummary & { markdown: string };
 export type WorkspaceCatalog = { root: string; tasks: TaskSummary[] };
 export type TasksChanged = { root: string; taskIds: string[] };
@@ -123,6 +124,7 @@ export type ApplicationMenuCommand = { kind: 'theme'; theme: AppTheme } | { kind
 export type ApplicationMenuState = { theme: AppTheme; showPerformance: boolean; canOpenWorkspace: boolean };
 
 export interface DesktopApi extends WorkspaceOperations, TerminalApi {
+  recentPiConversations(root: string): Promise<RecentPiConversation[]>;
   getInbox(root: string): Promise<InboxSnapshot>;
   onInboxChanged(listener: (snapshot: InboxSnapshot) => void): () => void;
   addInboxItem(root: string, draft: InboxDraft): Promise<void>;
@@ -206,6 +208,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
 }
 
 export const channels = {
+  recentPiConversations: 'pi:recent-conversations',
   inbox: 'inbox:get',
   inboxChanged: 'inbox:changed',
   inboxAdd: 'inbox:add',

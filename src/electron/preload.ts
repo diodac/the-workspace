@@ -34,6 +34,7 @@ function deliverCanvasChange(_event: unknown, change: CanvasesChanged) {
 }
 
 const api: DesktopApi = {
+  recentPiConversations: root => ipcRenderer.invoke(channels.recentPiConversations, root),
   getInbox: root => ipcRenderer.invoke(channels.inbox, root),
   addInboxItem: (root, draft) => ipcRenderer.invoke(channels.inboxAdd, root, draft),
   editInboxItem: (root, edit) => ipcRenderer.invoke(channels.inboxEdit, root, edit),

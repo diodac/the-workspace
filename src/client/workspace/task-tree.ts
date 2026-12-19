@@ -1,5 +1,21 @@
-import type { SessionActivity, TaskSummary } from '../../shared/desktop-api';
+import type { RecentPiConversation, SessionActivity, TaskSummary } from '../../shared/desktop-api';
 import { screenTabKey, type ScreenTabColor, type ScreenTabColors } from '../../shared/screen-tabs';
+
+export function taskConversations(tasks: ReadonlyMap<string, TaskSummary>, taskId: string, rows: readonly RecentPiConversation[]) {
+  function belongs(id: string) {
+    const seen = new Set<string>();
+    let task = tasks.get(id);
+    while (task && !task.archived && !task.error && !seen.has(task.id)) {
+      if (task.id === taskId) return true;
+      seen.add(task.id);
+      task = task.parent ? tasks.get(task.parent) : undefined;
+    }
+    return false;
+  }
+  const matching = rows.filter(row => belongs(row.taskId));
+  const latest = matching.find(row => row.taskId === taskId);
+  return { latest, recent: matching.filter(row => row !== latest) };
+}
 
 export type TaskNode = {
   task: TaskSummary; children: TaskNode[]; agents?: readonly SessionActivity[]; color?: ScreenTabColor;

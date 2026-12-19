@@ -30,6 +30,21 @@ test('restore only user prompt times from matching legacy histories after restar
   assert.deepEqual(await source.taskPromptTimes(), new Map([['legacy', 102]]));
 });
 
+test('recent task conversations include attended sessions without disclosing file paths', async t => {
+  const directory = await mkdtemp('/tmp/workspace-recent-');
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const [i, taskId] of ['first', 'second', undefined].entries()) {
+    await writeInboxConversation(directory, { sessionId: `s${i}`, sessionFile: '/private/session.jsonl', taskId,
+      tabId: taskId ? undefined : 'general', title: 'Review', state: 'attended', version: crypto.randomUUID(), updatedAt: i + 1 });
+  }
+  const source = createInboxConversations(directory, () => {});
+  t.after(() => source.close());
+  assert.deepEqual(await source.recent(), [
+    { taskId: 'second', href: 'workspace://pi/conversation/s1', title: 'Review', updatedAt: 2 },
+    { taskId: 'first', href: 'workspace://pi/conversation/s0', title: 'Review', updatedAt: 1 },
+  ]);
+});
+
 test('Inbox titles use at most eight whole words and mark truncated text', () => {
   assert.equal(inboxPromptTitle('  Check\n\tthe rollout. '), 'Check the rollout.');
   assert.equal(inboxPromptTitle('one two three four five six seven eight nine'), 'one two three four five six seven eight…');

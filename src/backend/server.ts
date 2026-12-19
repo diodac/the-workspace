@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, relative, sep } from 'node:path';
 import type { BrowserTaskDirectory } from '../shared/browser';
-import type { SubagentReplySelection, BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiConversationOpened, PiTarget, TaskPiStarted, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
+import type { RecentPiConversation, SubagentReplySelection, BackendStatus, FileDirectory, JiraSyncUpdate, TaskDetail, TasksChanged, TextFile, PiConversationOpened, PiTarget, TaskPiStarted, TerminalColors, TerminalContext, TerminalSize, TerminalTarget, WorkspaceCatalog } from '../shared/desktop-api';
 import { isPiLinkId, isTaskId, livePiLink, parsePiSessionReference, piConversationLink, taskLink, type PiConversationResult, type PiNavigationLink, type PiResponseRef, type WorkspaceLinkResult } from '../shared/workspace-links';
 import type { JiraSyncStatus, RepositoryStatus } from '../shared/runtime-status';
 import { createRepositorySync } from './repository-sync';
@@ -41,6 +41,7 @@ type AttachRequest = { root: string; context: TerminalContext; target: TerminalT
 const readMcpDisplaySettings = (root: string) => readWorkspaceSettings(root).then(settings => settings.mcpApps, () => undefined);
 
 type Commands = {
+  'pi.recent': { request: string; response: RecentPiConversation[] };
   'inbox.get': { request: string; response: InboxSnapshot };
   'inbox.add': { request: { root: string; input: unknown }; response: void };
   'inbox.edit': Commands['inbox.add'];
@@ -173,6 +174,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     if (active?.root !== root) throw new Error('Invalid workspace selection.');
     return active.inbox;
   }
+  bus.register('pi.recent', root => active?.root === root && active.inboxConversations ? active.inboxConversations.recent() : []);
   bus.register('inbox.get', root => requireInbox(root).snapshot());
   async function verifyInboxTask(root: string, id: string) {
     const { tasks } = await workspace.listTasks(root);
@@ -477,6 +479,7 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
       reportAlert, addInboxCase, buildWorkspaceLink, startTaskPi, resumePi, capturePiCanvas, handlePiCanvas,
       isPiAttended: token => !!active && !!options.isWindowAttentive?.() && terminal.isPiAttended(active.root, token),
     }) : undefined,
+    recentPiConversations: (root: string) => bus.execute('pi.recent', root),
     getInbox: (root: string) => bus.execute('inbox.get', root),
     refreshInbox: () => active?.inbox.refresh(),
     addInboxItem: (root: string, input: unknown) => bus.execute('inbox.add', { root, input }),

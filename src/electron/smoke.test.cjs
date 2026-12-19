@@ -3322,10 +3322,19 @@ test('Pi alerts, saved conversations and authorized peer follow-ups work in Work
     const conversationLink = inbox.locator('a[href^="workspace://pi/conversation/"]');
     const originalHref = await conversationLink.getAttribute('href');
     assert.ok(originalHref);
-    await conversationLink.click();
+    const resumeLast = async () => {
+      await zone.getByRole('button', { name: 'Add module', exact: true }).first().click();
+      const picker = page.getByRole('dialog', { name: 'Add module', exact: true });
+      await picker.getByRole('button', { name: /^Resume last Pi session/ }).click();
+      await picker.waitFor({ state: 'hidden', timeout: 8000 });
+    };
+    await resumeLast();
     await page.waitForFunction(() => [...document.querySelectorAll('.xterm-rows')].some(el => el.textContent.includes('Alert fixture done add-case')));
     const [resumed] = await running();
-    assert.ok(resumed?.address && resumed.address !== source.address, 'A link resumes the saved conversation in a new Herdr terminal');
+    assert.ok(resumed?.address && resumed.address !== source.address, 'The menu resumes the saved conversation in a new Herdr terminal');
+    await resumeLast();
+    assert.deepEqual((await running()).map(t => t.address), [resumed.address], 'A second selection reuses the live terminal');
+    await conversationLink.click();
     assert.equal(await conversationLink.getAttribute('href'), originalHref);
 
     const userData = await desktop.evaluate(({ BrowserWindow, app }) => {
@@ -3392,7 +3401,7 @@ test('Pi alerts, saved conversations and authorized peer follow-ups work in Work
     assert.notEqual(reference[1], resumed.address);
     await first.and(page.locator('[aria-selected="true"]')).waitFor();
     const reopenedRows = page.getByRole('tabpanel', { name: /^First task/ }).locator('.xterm-rows');
-    await reopenedRows.getByText('Alert fixture done hidden-turn', { exact: false }).waitFor();
+    await reopenedRows.getByText('Alert fixture done hidden-turn', { exact: false }).filter({ visible: true }).waitFor();
     const reopened = await requestResume('resume-live', conversationId);
     assert.equal(reopened.isError, false);
     assert.ok(reopened.content.some(({ text }) => text.includes(reference[0])));

@@ -144,6 +144,13 @@ export function createInboxConversations(directory: string, publish: (facts: Inb
     promptTimes,
     taskPromptTimes,
     close() { closed = true; clearTimeout(timer); watcher?.close(); },
+    async recent() {
+      await ready;
+      if (closed) return [];
+      return [...conversations.values()].flatMap(({ taskId, sessionId, title, updatedAt }) =>
+        taskId ? [{ taskId, href: piConversationLink(sessionId), title, updatedAt }] : [])
+        .sort((a, b) => b.updatedAt - a.updatedAt || a.href.localeCompare(b.href));
+    },
     get(sessionId: string) { return closed ? undefined : conversations.get(sessionId); },
   };
 }
