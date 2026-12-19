@@ -8,6 +8,7 @@ import {
   normalizeRepoPath,
   repoBasename,
   resolveExistingTaskRepoPaths,
+  resolveComposeDefaults,
   resolveProcessComposeSource,
   resolveReposDir,
   resolveTaskProcessCompose,
@@ -32,7 +33,7 @@ function resolveLocalWorkingDir(sourceDir, reposDir, repoPathsByLength) {
   return repoPath ? `${repoBasename(repoPath)}${fromRepos.slice(repoPath.length)}` : null;
 }
 
-function headerComment(task, sourcePath, localNames, nestWatchNames) {
+function headerComment(task, sourcePath, localNames, nestWatchNames, port) {
   const local = localNames.length > 0 ? localNames.join(', ') : '(none)';
   const fromHub = path.relative(WORKSPACE_ROOT, sourcePath);
   const source = fromHub.startsWith(`..${path.sep}`) ? sourcePath : toPosix(fromHub);
@@ -43,7 +44,7 @@ function headerComment(task, sourcePath, localNames, nestWatchNames) {
     ` Worktree services (tasks/${task}): ${local}`,
     ' Other services keep their source working directories.',
     ' process-compose resolves working_dir against the current directory. Start from here:',
-    `   cd tasks/${task} && process-compose up`,
+    `   cd tasks/${task} && process-compose${port ? ` -p ${port}` : ''} up`,
   ];
   if (nestWatchNames.length > 0) {
     lines.push(` --preserveWatchOutput added (nest start --watch): ${nestWatchNames.join(', ')}`);
@@ -90,9 +91,9 @@ function withPreserveWatchOutput(command, dir) {
   );
 }
 
-export function loadProcessComposeSource(source) {
+export function loadProcessComposeSource(source, defaults = resolveComposeDefaults()) {
   if (source !== undefined && !source.trim()) die('--compose-source requires a file path.');
-  const sourcePath = resolveProcessComposeSource(source);
+  const sourcePath = resolveProcessComposeSource(source, defaults);
   if (!fs.statSync(sourcePath, { throwIfNoEntry: false })?.isFile()) {
     die(`Process Compose source is not a file: ${sourcePath}`);
   }
@@ -103,11 +104,11 @@ export function loadProcessComposeSource(source) {
   if (!isMap(doc.get('processes', true))) {
     throw new Error(`${sourcePath} has no "processes" map.`);
   }
-  return { sourcePath, doc };
+  return { sourcePath, doc, port: sourcePath === defaults.source ? defaults.port : undefined };
 }
 
 /** Generate a task config while retaining processes that have no task worktree. */
-export function writeTaskProcessCompose({ sourcePath, doc }, repoPaths, outputPath, dryRun, { task }) {
+export function writeTaskProcessCompose({ sourcePath, doc, port }, repoPaths, outputPath, dryRun, { task }) {
   const processes = doc.get('processes', true);
   const taskDir = path.dirname(outputPath);
   const sourceDir = path.dirname(sourcePath);
@@ -158,7 +159,7 @@ export function writeTaskProcessCompose({ sourcePath, doc }, repoPaths, outputPa
   if (isScalar(firstKey)) {
     firstKey.commentBefore = undefined;
   }
-  doc.commentBefore = headerComment(task, sourcePath, localNames, nestWatchNames);
+  doc.commentBefore = headerComment(task, sourcePath, localNames, nestWatchNames, port);
 
   logAction(
     dryRun,

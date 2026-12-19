@@ -65,7 +65,9 @@ to reuse it or choose another ID.
 
 When adding code, resolve repository paths under `repos/` from explicit user input,
 ticket components, references and existing code. Pass paths relative to `repos/`.
-Ask about ambiguous choices. `scripts/task.config.json` defines optional rules for
+Ask about ambiguous choices. Keep local settings in the installed workspace's
+`scripts/task.config.json`, never in the app checkout. The updater preserves this
+file. It defines optional rules for
 copying or linking artifacts from reference clones. No artifacts are copied or
 linked by default. The helper does not install dependencies or start services.
 
@@ -80,9 +82,24 @@ for compatibility, but new workflows do not need it.
 
 Editor and runtime integrations are explicit. If you provide a root
 `.vscode/launch.json`, `--vscode` generates task debug configuration and registers
-the folder. `--environment` generates Process Compose
-from `environments/process-compose.yaml` if you provide that template. Use
-`--compose-source <file>` to select another template. This does not start services.
+the folder. By default it copies compound groups that reference a local configuration.
+To select groups by exact name instead, set `launch.compounds` in `scripts/task.config.json`
+(an array of names; `[]` selects none). `launch.stopAll` optionally overrides the
+source boolean on selected groups. For example, merge these keys alongside `artifacts`:
+
+```json
+{
+  "launch": { "compounds": ["Debug sample stack"], "stopAll": true },
+  "compose": { "source": "environments/sample.yaml", "port": 4321 }
+}
+```
+
+`--environment` generates Process Compose
+from `environments/process-compose.yaml` if you provide that template. To change
+the default, set `compose.source` in the same JSON file (relative to the workspace
+root or absolute). `compose.port` (1–65535) adds a port to the generated startup
+hint only for that template. `WORK_SPACE_PROCESS_COMPOSE` overrides the default;
+`--compose-source <file>` takes precedence over both. This does not start services.
 Neither integration is required by doctor. Regenerate the files
 after adding repositories if you use these integrations.
 

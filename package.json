@@ -12,6 +12,7 @@
     "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
     "test": "tsx --test src/backend/*.test.ts src/client/workspace/browser-address-bar.test.ts src/client/workspace/task-layout.test.ts src/client/workspace/task-tree.test.ts src/client/workspace/canvas-*.test.ts src/client/ui/use-native-surface.test.ts src/electron/browser-find.test.ts src/electron/browser-external.test.ts src/electron/browser-popups.test.ts src/electron/canvas-source.test.ts src/electron/html-preview-files.test.ts",
     "workspace:init": "node tools/init-workspace.mjs",
+    "workspace:update": "node tools/update-workspace.mjs",
     "workspace:pack": "node tools/pack-workspace.mjs",
     "pi:install": "node tools/install-pi.mjs",
     "package:mac": "node tools/package-mac.mjs",

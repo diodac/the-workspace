@@ -210,7 +210,7 @@ tips, so a real run can discover newer commits or branch conflicts.
 - `vscode add|remove|status <task>` controls that entry separately. Applying the
   folder list may reload a running VS Code/Cursor window.
 - `--environment` on create/add, or `compose <task>`, generates
-  `tasks/<task>/process-compose.yaml` from `environments/process-compose.yaml` if supplied by the workspace owner.
+  `tasks/<task>/process-compose.yaml` from `environments/process-compose.yaml` or the workspace owner's configured `compose.source` (see [setup](setup.md)).
   `--compose-source <file>` selects another source and implies `--environment` on
   create/add. Resolve the flag relative to the current directory and source
   `working_dir` entries relative to the source file's directory. Regeneration replaces
