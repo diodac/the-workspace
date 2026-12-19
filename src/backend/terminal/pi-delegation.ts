@@ -36,11 +36,12 @@ type PiEvents = {
   message_end: { message: Message };
 };
 type Pi = {
-  registerCommand?(name: string, command: { description: string; handler(args: string, ctx: Context & { ui: { select(title: string, choices: string[]): Promise<string | undefined>; notify(text: string, level: 'info' | 'warning'): void } }): Promise<void> }): void;
   getActiveTools?(): string[];
   setActiveTools?(names: string[]): void;
   events?: {
     on(name: 'workspace:send-to-parent:v1', handler: (request: { answer: string; comment?: string; sent?: Promise<boolean> }) => void): void;
+    on(name: 'workspace:saved-children:v1', handler: (request: { children?: { id: string; name: string }[] }) => void): void;
+    on(name: 'workspace:resume-child:v1', handler: (request: { id: string; result?: Promise<string> }) => void): void;
     on(name: 'workspace:recover-child:v1', handler: (request: { id: string; terminal: string; result?: Promise<object> }) => void): void;
     on(name: 'workspace:delegation-access:v1', handler: (request: { enabled?: boolean | 'reconnect'; result?: Promise<'enabled' | 'disabled' | 'limit'> }) => void): void;
     on(name: 'workspace:manual-forwarding:v1', handler: (request: { enabled?: boolean; current?: boolean }) => void): void;
@@ -823,7 +824,7 @@ export default function workspaceDelegation(pi: Pi) {
   const peerConnections = new Set<Socket>();
   let closed = false;
   pi.events?.on('workspace:can-sleep:v1', (decision) => {
-    decision.allowed = !closed && jobs.size === 0 && peerConnections.size === 0 && peerIdle?.() === true;
+    decision.allowed = !closed && jobs.size === 0 && restoring.size === 0 && peerConnections.size === 0 && peerIdle?.() === true;
   });
   let mailbox: Promise<{ directory: string; socket: string; close: () => void }> | undefined;
   const leadReload = reloadSlot<LeadSnapshot>('lead');
@@ -961,39 +962,35 @@ export default function workspaceDelegation(pi: Pi) {
     jobs.clear();
   });
 
-  let restoring = false;
-  if (taskKey) pi.registerCommand?.('restore-subagents', {
-    description: 'Resume one or all saved direct children after a reboot, without replaying assignments',
-    async handler(args, ctx) {
+  const restoring = new Map<string, Promise<string>>();
+  pi.events?.on('workspace:saved-children:v1', state => {
+    if (taskKey && session && !closed) state.children = savedChildren(session.sessionManager).map(({ id, name }) => ({ id, name }));
+  });
+  pi.events?.on('workspace:resume-child:v1', state => {
+    const ctx = session;
+    const { id } = state;
+    if (!ctx || !taskKey || !isId(id) || closed) return;
+    const pending = restoring.get(id);
+    if (pending) { state.result = pending; return; }
+    const resume = async () => {
+      if (!granted || (childId && !active)) throw new Error('Enable delegation in the parent first.');
       const directory = ctx.sessionManager.getSessionDir?.();
-      if (restoring || !directory || closed || !granted || (childId && !active) || !ctx.isIdle()) {
-        ctx.ui.notify('Use the idle original parent with delegation enabled.', 'warning');
-        return;
+      const child = savedChildren(ctx.sessionManager).find(entry => entry.id === id);
+      if (!directory || !child) throw new Error('This child is not on the current parent branch.');
+      if (jobs.has(id)) throw new Error('This child is already running.');
+      const file = await savedChildFile(directory, child);
+      const { terminals } = await herdr(hcSocket, 'terminal.list', { labels: { 'workspace-app-delegation': id } });
+      if (!Array.isArray(terminals) || terminals.some(t => record(t).state === 'live')) throw new Error('Cannot rule out a live child.');
+      if (closed || ctx !== session || !savedChildren(ctx.sessionManager).some(entry => entry.id === id && entry.cwd === child.cwd)) {
+        throw new Error('The parent conversation changed.');
       }
-      restoring = true;
-      try {
-        const children = savedChildren(ctx.sessionManager).filter(child => !jobs.has(child.id));
-        const labels = children.map(child => `${child.name} · ${child.id.slice(0, 8)}`);
-        const all = `Restore all (${children.length})`;
-        const input = args.trim();
-        const choice = !input && children.length ? await ctx.ui.select('Resume idle subagents (manual forwarding and delegation off)', [...labels, all]) : undefined;
-        if (!input && children.length && !choice) return;
-        const selected = input ? children.filter(child => child.id === input) : choice === all ? children : children.filter((_, i) => labels[i] === choice);
-        if (!selected.length) { ctx.ui.notify('No missing subagents on this branch. Check the original parent conversation.', 'warning'); return; }
-        const failed: string[] = [];
-        for (const child of selected) {
-          if (closed || !granted || !ctx.isIdle()) break;
-          try {
-            const file = await savedChildFile(directory, child);
-            const { terminals } = await herdr(hcSocket, 'terminal.list', { labels: { 'workspace-app-delegation': child.id } });
-            if (!Array.isArray(terminals) || terminals.some(t => record(t).state !== 'exited')) throw new Error('Cannot rule out a live child.');
-            await spawnChild(hcSocket, { name: child.name, cwd: child.cwd, task: '', detached: true, allowDelegation: false }, ctx, undefined, { id: child.id, file });
-          } catch (error) { failed.push(`${child.name}: ${error instanceof Error ? error.message : String(error)}`); }
-        }
-        const count = selected.filter(child => jobs.has(child.id)).length;
-        ctx.ui.notify([`Started ${count}/${selected.length} saved subagents.`, ...failed].join('\n'), count === selected.length ? 'info' : 'warning');
-      } finally { restoring = false; }
-    },
+      await spawnChild(hcSocket, { name: child.name, cwd: child.cwd, task: '', detached: true, allowDelegation: false }, ctx, undefined, { id, file });
+      const address = jobs.get(id)?.terminal;
+      if (!address) throw new Error('The restored terminal exited.');
+      return address;
+    };
+    state.result = resume().finally(() => restoring.delete(id));
+    restoring.set(id, state.result);
   });
 
   async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, taskType, delivery, detached = false, allowDelegation: requestedGrant }: LaunchRequest, ctx: Context, signal?: AbortSignal, resume?: { id: string; file: string }): Promise<ToolResult> {

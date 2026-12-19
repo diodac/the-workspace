@@ -2403,7 +2403,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
         pi.on('agent_settled', () => process.stdout.write('\\x1b]7501;state=done\\x07'));
       }
     `);
-    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(path.join(scratch, 'pi-home'))}\nif [ "$WORKSPACE_DELEGATION_ID" = "" ] && [ "\${PWD##*/}" = first ]; then\n  set -- --session ${quote(history)} "$@"\nfi\nexec ${quote(piBinary)} --offline --no-approve --model fixture/offline-test --no-extensions --no-skills --no-themes --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
+    await writeFile(wrapper, `#!/bin/sh\nexport PI_CODING_AGENT_DIR=${quote(path.join(scratch, 'pi-home'))}\nif [ "$WORKSPACE_DELEGATION_ID" = "" ] && [ "\${PWD##*/}" = first ]; then\n  set -- --session ${quote(history)} "$@"\nfi\nif [ -z "$WORKSPACE_DELEGATION_ID" ]; then set -- --model fixture/offline-test "$@"; fi\nexec ${quote(piBinary)} --offline --no-approve --no-extensions --no-skills --no-themes --no-prompt-templates -e ${quote(fixture)} "$@"\n`, { mode: 0o700 });
     const core = JSON.parse(await hc('server', 'start', '--json'));
     coreStarted = true;
     assert.equal(core.live, 0);
@@ -2432,7 +2432,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
       await page.getByRole('dialog', { name: 'Parent agent' }).getByRole('button', { name: 'Go to parent agent' }).click();
     };
     const parentMenu = () => parent.getByRole('button', { name: 'Subagents', exact: true });
-    const childEntry = () => page.getByRole('dialog', { name: 'Subagents' }).getByRole('button', { name: /Fixture reviewer/ });
+    const childEntry = () => page.getByRole('dialog', { name: 'Subagents' }).getByRole('button', { name: 'Fixture reviewer', exact: true });
     const focus = async (name) => {
       const panel = page.getByRole('tabpanel', { name, exact: true });
       await page.waitForFunction((element) => document.activeElement === element, await panel.locator('[data-terminal-input]').elementHandle());
@@ -2552,6 +2552,29 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await workerTab.getByText('Turn complete', { exact: true }).waitFor();
     const reopenedTask = reopened.getByRole('tab', { name: /^First task/ });
     await reopenedTask.getByText('Turn complete', { exact: true }).waitFor();
+
+    // Lose both processes and reopen the saved parent via the fixture wrapper. The inactive tab
+    // must keep its label without spawning anything until it is selected.
+    const savedTab = await workerTab.getAttribute('id');
+    await hc('kill', child.address, '--json');
+    await hc('kill', child.parent, '--json');
+    await reopened.reload();
+    await workerTab.waitFor();
+    assert.equal(await workerTab.getAttribute('id'), savedTab);
+    assert.equal(await workerTab.getAttribute('aria-selected'), 'false');
+    assert.deepEqual(await reopened.evaluate(folder => window.workspace.listSubagents(folder, 'first'), canonicalRoot), []);
+    await workerTab.click();
+    await workerTab.locator('..').getByRole('button', { name: 'Parent agent', exact: true }).waitFor();
+    const [resumedChild] = await reopened.evaluate(folder => window.workspace.listSubagents(folder, 'first'), canonicalRoot);
+    assert.equal(resumedChild.id, child.id);
+    assert.notEqual(resumedChild.parent, child.parent);
+    const resumedLead = () => hc('get', resumedChild.parent, '--json').then(JSON.parse);
+    const newLead = await resumedLead();
+    assert.equal(newLead.cwd, originalLead.cwd);
+    assert.notEqual(newLead.pid, originalLead.pid);
+    assert.notEqual(resumedChild.address, child.address);
+    await reopened.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true }).locator('.xterm-rows').getByText(/Worker carried context across all phases/).last().waitFor();
+    await restored.getByRole('tab', { name: 'first', exact: true }).click();
     await restored.getByRole('button', { name: 'Split side by side' }).click();
     await workerTab.dragTo(reopened.getByRole('heading', { name: 'Empty zone' }));
     const splitWorkerTab = reopened.getByRole('tab', { name: 'Fixture reviewer', exact: true });
@@ -2573,13 +2596,12 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
       await reopened.keyboard.press('Enter');
     };
     await parentTrigger.click();
-    await reopened.getByRole('button', { name: 'Forward manual exchanges', pressed: true }).waitFor();
-    await forwardingToggle.click();
     await crossedOut.waitFor();
     await reopened.getByRole('button', { name: 'Forward manual exchanges', pressed: false }).waitFor();
     await reopened.keyboard.press('Escape');
     await askWorker('What did you see in the paused check?');
-    await reopened.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true }).locator('.xterm-rows').getByText(/The paused check found two missing labels/).last().waitFor();
+    await reopened.getByRole('tabpanel', { name: 'Fixture reviewer', exact: true }).locator('.xterm-rows').getByText(/The paused check found two missing labels/).last().waitFor({ timeout: 5000 })
+      .catch(async error => { throw new Error(await hc('read', resumedChild.address, '--lines', '20'), { cause: error }); });
     await parentTrigger.click();
     await forwardingToggle.click();
     await crossedOut.waitFor({ state: 'detached' });
@@ -2589,7 +2611,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     const updatedEntries = (await readFile(history, 'utf8')).trim().split('\n').map(JSON.parse);
     const exchanges = updatedEntries.filter(({ customType }) => customType === 'workspace-delegation-manual-turn');
     assert.equal(exchanges.length, 1, 'Assignments and paused turns are not forwarded as manual exchanges');
-    assert.deepEqual(exchanges[0].details, { id: child.id, terminal: child.address });
+    assert.deepEqual(exchanges[0].details, { id: child.id, terminal: resumedChild.address });
     assert.match(exchanges[0].content, /User in subagent terminal:\nWhat did you see in the manual check\?\n\nSubagent reply:\nThe manual check found one missing label\./);
     const workerTabId = await splitWorkerTab.getAttribute('id');
     const workerEnd = splitWorkerTab.locator('..').getByRole('button', { name: 'End session' });
@@ -2598,7 +2620,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     await workerEnd.click();
     await reopened.locator(`[id="${workerTabId}"]`).waitFor({ state: 'detached' });
     assert.deepEqual(await reopened.evaluate((folder) => window.workspace.listSubagents(folder, 'first'), canonicalRoot), []);
-    assert.equal((await leadInfo()).pid, originalLead.pid);
+    assert.equal((await resumedLead()).pid, newLead.pid);
 
     await reopened.getByRole('tab', { name: 'The Workspace' }).click();
     await reopened.getByRole('button', { name: /^Second task/ }).click();
@@ -2673,7 +2695,7 @@ test('Pi and a worker outside the workspace survive Electron closing, exchange p
     relaunchedPid = replacement.pid;
     const replacementReply = await fetch(`http://127.0.0.1:${replacement.port}/restart`, { method: 'POST' });
     assert.equal(replacementReply.status, 403, 'The replacement Electron process serves the same profile');
-    assert.equal((await leadInfo()).pid, originalLead.pid, 'Approved app restart does not replace Pi');
+    assert.equal((await resumedLead()).pid, newLead.pid, 'Approved app restart does not replace Pi');
   } finally {
     if (relaunchedPid) {
       try { process.kill(relaunchedPid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }

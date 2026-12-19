@@ -37,6 +37,8 @@ type Pi = {
   events?: {
     on(name: 'workspace:mcp-apps:host:v1', handler: (request: AppHostRequest) => void): void;
     emit(name: 'workspace:send-to-parent:v1', request: { answer: string; comment?: string; sent?: Promise<boolean> }): void;
+    emit(name: 'workspace:saved-children:v1', request: { children?: { id: string; name: string }[] }): void;
+    emit(name: 'workspace:resume-child:v1', request: { id: string; result?: Promise<string> }): void;
     emit(name: 'workspace:recover-child:v1', request: { id: string; terminal: string; result?: Promise<object> }): void;
     emit(name: 'workspace:delegation-access:v1', request: { enabled?: boolean | 'reconnect'; result?: Promise<string> }): void;
     emit(name: 'workspace:manual-forwarding:v1', request: { enabled?: boolean; current?: boolean }): void;
@@ -92,6 +94,7 @@ export default function installResponsePreview(pi: Pi): void {
     catch { ctx.ui.setStatus('workspace-inbox', 'Could not update the Workspace Inbox'); }
   }
   let session: Session | undefined;
+  let catalog: { session: Session; leaf: string | null; children?: { id: string; name: string }[] } | undefined;
   let insertDraft: ((text: string, append: boolean) => boolean) | undefined;
   let insertDraftFile: ((path: unknown, version: unknown, expected: unknown, isClosed: () => boolean) => Promise<DraftFileKind>) | undefined;
   const draftImages = createDraftImages();
@@ -200,7 +203,12 @@ export default function installResponsePreview(pi: Pi): void {
           return;
         }
         if (request?.command === 'list-mcp-apps') {
+          if (session && (catalog?.session !== session || catalog.leaf !== session.getLeafId())) {
+            catalog = { session, leaf: session.getLeafId() };
+            pi.events?.emit('workspace:saved-children:v1', catalog);
+          }
           socket.end(JSON.stringify({ sessionId: session?.getSessionId(), historySessionId,
+            savedChildren: session ? catalog?.children : undefined,
             apps: Array.from(apps, ([id, { url, server, tool }]) => ({ id, url, server, tool })) }));
           return;
         }
@@ -222,6 +230,14 @@ export default function installResponsePreview(pi: Pi): void {
           socket.setTimeout(17_000);
           pi.events?.emit('workspace:send-to-parent:v1', selection);
           void Promise.resolve(selection.sent).then(sent => socket.end(JSON.stringify({ sent: sent === true })), () => socket.end('{"sent":false}'));
+          return;
+        }
+        if (request?.command === 'resume-child') {
+          const state: { id: string; result?: Promise<string> } = { id: request.id };
+          if (session && validId(request.id)) pi.events?.emit('workspace:resume-child:v1', state);
+          socket.setTimeout(20_000);
+          void Promise.resolve(state.result).then(address => socket.end(JSON.stringify({ address })),
+            error => socket.end(JSON.stringify({ error: error instanceof Error ? error.message : 'Subagent unavailable.' })));
           return;
         }
         if (request?.command === 'recover-child') {

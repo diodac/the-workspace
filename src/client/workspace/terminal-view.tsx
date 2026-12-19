@@ -9,7 +9,7 @@ import type { ImageSource } from '../image-source';
 import { parseCanvasLink } from '../../shared/canvas-preview';
 import type { CanvasArtifact } from './canvas-preview';
 import type { PiHistoryRef } from '../../shared/pi-history';
-import type { TerminalColors, TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
+import type { SavedSubagent, TerminalColors, TerminalContext, TerminalSize, TerminalTarget } from '../../shared/desktop-api';
 import { isTerminalLink, parseWorkspaceNavigationLink, type TerminalLink } from '../../shared/workspace-links';
 import { WorkspaceLinkNavigation } from '../workspace-link-navigation';
 import { displayError } from './display-error';
@@ -24,7 +24,7 @@ const terminalColors = {
 } satisfies Record<'dark' | 'light', TerminalColors>;
 
 type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'navigation-source' }>;
-export function TerminalView({ root, context, target, subagentAddress, visible, actionsHost, setCloseAction, piScrollSensitivity, onLinkActivate, onOpenTerminalLink, onImageActivate, onCanvasActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
+export function TerminalView({ root, context, target, subagentAddress, resumeFrom, onSavedChildren, visible, actionsHost, setCloseAction, piScrollSensitivity, onLinkActivate, onOpenTerminalLink, onImageActivate, onCanvasActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
   root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number; visible: boolean;
   setCloseAction?(action?: ModuleCloseAction): void;
   onFocus?(): void;
@@ -41,6 +41,8 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
   onPiConversationChange?(ref?: PiHistoryRef): void;
   attachFromSource?: SourceTarget;
   subagentAddress?: string;
+  resumeFrom?: string;
+  onSavedChildren?(attachment: string, children?: SavedSubagent[]): void;
 }) {
   const { kind: contextKind, id: contextId } = context;
   const kind = target.kind;
@@ -68,7 +70,14 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
   const conversationChanged = useEffectEvent((ref?: PiHistoryRef) => onPiConversationChange?.(ref));
   const getPiScrollSensitivity = useEffectEvent(() => piScrollSensitivity);
   // Apply to a new attachment only; focusing a live view should not reconnect its stream.
-  const getTarget = useEffectEvent(() => attachFromSource ?? target);
+  const savedChanged = useEffectEvent((attachment: string, children?: SavedSubagent[]) => onSavedChildren?.(attachment, children));
+  const getTarget = useEffectEvent(() => {
+    if (attachFromSource) return attachFromSource;
+    if (target.kind !== 'subagent' || subagentAddress) return target;
+    if (!visible || !resumeFrom) return;
+    resumedFrom.current = resumeFrom;
+    return { ...target, resumeFrom };
+  });
   const currentTerminal = useRef<Terminal | null>(null);
   const focusSuperseded = useRef(false);
   const host = useRef<HTMLDivElement>(null);
@@ -81,15 +90,18 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
   // A restored child keeps its tab ID but has a new Herdr address. Retry a
   // closed view once per address, never interrupting an attached stream.
   const attachedChild = useRef<string | undefined>(undefined);
+  const resumedFrom = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!subagentAddress || attachedChild.current === subagentAddress) return;
-    if (state.kind === 'connecting') return;
-    attachedChild.current = subagentAddress;
-    if (state.kind === 'closed' && !ending) {
+    if (kind !== 'subagent' || state.kind === 'connecting' || ending) return;
+    if (subagentAddress) {
+      if (attachedChild.current === subagentAddress) return;
+      attachedChild.current = subagentAddress;
+    } else if (!visible || !resumeFrom || resumedFrom.current === resumeFrom || attachedChild.current) return;
+    if (state.kind === 'closed') {
       setState({ kind: 'connecting' });
       setAttempt(value => value + 1);
     }
-  }, [subagentAddress, state.kind, ending]);
+  }, [kind, subagentAddress, resumeFrom, visible, state.kind, ending]);
 
   useLayoutEffect(() => {
     const attachment = current.current;
@@ -106,6 +118,7 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
     let linkRequest: AbortController | undefined;
     let appsTimer: ReturnType<typeof setTimeout> | undefined;
     let lastApps = '';
+    let lastChildren = '[]';
     let lastSessionId: string | null | undefined;
 
     async function observePi(attachment: string) {
@@ -113,6 +126,8 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
       if (!active || id !== attachment) return;
       if (view) {
         const { apps, historySessionId, sessionId } = view;
+        const children = JSON.stringify(view.savedChildren ?? []);
+        if (children !== lastChildren) { lastChildren = children; savedChanged(attachment, view.savedChildren); }
         const ids = apps.map(({ id }) => id).join(',');
         if (ids !== lastApps) { lastApps = ids; appsChanged({ attachment, apps }); }
         if (sessionId !== lastSessionId) {
@@ -126,6 +141,7 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
 
     function stopObservingPi() {
       clearTimeout(appsTimer);
+      if (id && lastChildren !== '[]') savedChanged(id);
       if (id && lastApps) appsChanged({ attachment: id, apps: [] });
       lastApps = '';
       lastSessionId = undefined;
@@ -235,6 +251,7 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
     async function attach() {
       try {
         const destination = getTarget();
+        if (!destination) { stop('Waiting for the original parent conversation.'); return; }
         const initialColors = colors;
         const { attachment, browserAvailable } = await api.attachTerminal(root, { kind: contextKind, id: contextId }, destination, lastSize, initialColors);
         if (!active) { await api.detachTerminal(attachment); return; }
@@ -357,9 +374,6 @@ export function TerminalView({ root, context, target, subagentAddress, visible, 
       </>, actionsHost)}
       {readOnly && <p className="shrink-0 border-b border-border px-2 py-1 text-xs text-muted-foreground">
         Read-only{state.kind === 'connecting' ? ' · Connecting…' : ''}
-      </p>}
-      {state.kind === 'closed' && target.kind === 'subagent' && !subagentAddress && <p className="select-text px-2 py-1 text-xs">
-        To resume after a reboot, run <code>/restore-subagents {target.id}</code> in the original parent Pi conversation.
       </p>}
       {state.message && <p role="status" className="shrink-0 truncate px-2 py-1 text-xs text-muted-foreground" title={state.message}>{state.message}</p>}
       {/* FitAddon measures the host's full box, so keep padding on its wrapper. */}

@@ -75,8 +75,6 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
     const branch: { type: string; customType?: string; content?: string; message?: { role: string; content: string; stopReason?: string; toolName?: string; details?: object } }[] = [
       { type: 'message', message: { role: 'user', content: launch?.argv.at(-1) ?? '' } },
     ];
-    const notices: string[] = [];
-    let restore: ((id: string) => Promise<void>) | undefined;
     const ctx = { cwd: dir, mode: 'tui', isIdle: () => !busy, sessionManager: { getSessionDir: () => join(dir, 'parent'), getSessionId: () => `session-${index}`, getBranch: () => branch },
       hasPendingMessages: () => false, abort: () => assert.fail(), ui: { getEditorText: () => '', notify: (warning: string) => assert.fail(warning) } };
     type Execute = (input: object) => Promise<unknown>;
@@ -89,10 +87,6 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
       install({ on, events: { on }, getActiveTools: () => [...liveTools],
         setActiveTools: names => { liveTools.clear(); names.forEach(name => liveTools.add(name)); },
         sendMessage: msg => { messages.push(msg.content); branch.push({ type: 'custom_message', ...msg }); },
-        registerCommand: (name, command) => {
-          if (name === 'restore-subagents') restore = id => command.handler(id, { ...ctx, ui: { ...ctx.ui,
-            select: async (_, choices) => choices.at(-1), notify: value => { notices.push(value); } } });
-        },
         registerTool: tool => {
           const execute: Execute = input => tool.execute('test', input as never, undefined, undefined, ctx);
           if (tool.name === 'workspace_message') message = execute;
@@ -118,7 +112,12 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
       await emit('workspace:delegation-access:v1', state);
       return state.result;
     };
-    return { get run() { return run; }, restore, notices, liveTools, access, emit, messages, answer, start, message, branch, setBusy: (value: boolean) => { busy = value; } };
+    const restore = async (id: string) => {
+      const state: { id: string; result?: Promise<string> } = { id };
+      await emit('workspace:resume-child:v1', state);
+      return state.result;
+    };
+    return { get run() { return run; }, restore, liveTools, access, emit, messages, answer, start, message, branch, setBusy: (value: boolean) => { busy = value; } };
   }
   const root = await agent(0);
   const spawn = { mode: 'spawn', task: 'Review', name: 'Reviewer' };
@@ -337,22 +336,23 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   const history = (fork = false) => [JSON.stringify({ type: 'session', id: sessionId, cwd, parentSession: fork ? file : undefined }),
     JSON.stringify({ type: 'message', message: { role: 'user', content: `[Workspace delegation ${id}]\nOld assignment` } })].join('\n');
   await writeFile(file, history());
-  await reboot.restore!(id);
-  assert.match(reboot.notices.pop()!, /No missing/);
+  await assert.rejects(reboot.restore(id), /not on the current parent branch/);
   reboot.branch.push({ type: 'message', message: { role: 'toolResult', toolName: 'workspace_delegate',
     content: 'Started Reviewer in Herdr terminal t7 (working directory: ...)', details: { id, terminal: 't7', cwd } } });
   const copy = join(sessions, `copy_${sessionId}.jsonl`);
   await writeFile(copy, history());
-  await reboot.restore!(id);
-  assert.match(reboot.notices.pop()!, /Multiple histories/);
+  const catalog = {};
+  await reboot.emit('workspace:saved-children:v1', catalog);
+  assert.deepEqual(catalog, { children: [{ id, name: 'Reviewer' }] });
+  assert.equal(launches.length, 7);
+  await assert.rejects(reboot.restore(id), /Multiple histories/);
   await writeFile(copy, history(true));
-  await reboot.restore!('');
-  assert.match(reboot.notices.pop()!, /Started 1\/1/);
+  assert.deepEqual(await Promise.all([reboot.restore(id), reboot.restore(id)]), ['t8', 't8']);
   assert.deepEqual(launches[7].argv.slice(-2), ['--session', file]);
   assert.equal(launches[7].parent, 't0');
   assert.equal(launches[7].labels['workspace-app-delegation'], id);
   assert.equal(launches[7].labels['workspace-app-subagent-name'], 'Reviewer');
-  await reboot.restore!(id);
+  await assert.rejects(reboot.restore(id), /already running/);
   assert.equal(launches.length, 8);
   const resumed = await agent(8);
   await resumed.answer('No replay');

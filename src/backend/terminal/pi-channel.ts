@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { dirname, join } from 'node:path';
-import type { SubagentReplySelection } from '../../shared/desktop-api';
+import { isTerminalKey, type SavedSubagent, type SubagentReplySelection } from '../../shared/desktop-api';
 import { isPiLinkId, type PiResponseRef } from '../../shared/workspace-links';
 import { readMcpApps } from '../../shared/mcp-app';
 import { readPiSleepPoint, type PiSleepPoint } from './pi-sleep-store';
@@ -10,6 +10,7 @@ const maxTextBytes = 48 * 1024;
 type PiTextCommand = 'insert-draft' | 'append-draft';
 
 type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
+  | { command: 'resume-child'; id: string }
   | { command: 'list-mcp-apps' } | { command: 'close-mcp-app'; id: string }
   | { command: 'snapshot-history'; sessionId: string; destination: string }
   | { command: 'append-history-draft'; sessionId: string; text: string }
@@ -18,7 +19,7 @@ type PiRequest = PiResponseRef | { command: PiTextCommand; text: string }
   | { command: 'delegation-access'; enabled?: boolean | 'reconnect' } | { command: 'manual-forwarding'; enabled?: boolean } | { command: 'current-conversation' }
   | { command: 'prepare-sleep' | 'prepare-restart' } | ({ command: 'sleep' | 'restart' } & PiSleepPoint);
 
-type PiReply = { replies?: unknown; sent?: unknown; markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown;
+type PiReply = { address?: unknown; savedChildren?: unknown; replies?: unknown; sent?: unknown; markdown?: unknown; inserted?: unknown; error?: unknown; apps?: unknown; closed?: unknown; historySessionId?: unknown;
   saved?: unknown; access?: unknown; forwarding?: unknown; sessionId?: unknown; point?: unknown; sleeping?: unknown; restarting?: unknown; reason?: unknown; fileKind?: unknown };
 
 const restartReasons = {
@@ -135,12 +136,20 @@ export async function subagentForwarding(path: string, enabled?: boolean): Promi
   return reply.forwarding;
 }
 
+export async function resumeChild(path: string, id: string) {
+  const reply = await request(path, { command: 'resume-child', id }, 8192, 20_000);
+  if (typeof reply?.address !== 'string') throw new Error(typeof reply?.error === 'string' ? reply.error : 'Restart the parent Pi to enable recovery.');
+  return reply.address;
+}
+
 export async function readPiViewState(path: string) {
-  const reply = await request(path, { command: 'list-mcp-apps' }, 32 * 1024);
+  const reply = await request(path, { command: 'list-mcp-apps' }, 512 * 1024);
+  const savedChildren = Array.isArray(reply?.savedChildren) ? reply.savedChildren.filter((child): child is SavedSubagent =>
+    isTerminalKey(child?.id) && typeof child.name === 'string' && child.name.length <= 64) : undefined;
   const historySessionId = isPiLinkId(reply?.historySessionId) ? reply.historySessionId : null;
   // Older extensions only report the ID after compaction.
   const sessionId = isPiLinkId(reply?.sessionId) ? reply.sessionId : historySessionId;
-  return { apps: readMcpApps(reply?.apps), sessionId, historySessionId };
+  return { apps: readMcpApps(reply?.apps), sessionId, historySessionId, ...(savedChildren && { savedChildren }) };
 }
 
 export async function snapshotPiHistory(path: string, sessionId: string, destination: string): Promise<void> {

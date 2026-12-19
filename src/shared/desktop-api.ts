@@ -70,7 +70,8 @@ export function isTerminalKey(value: unknown): value is string {
 }
 type TerminalKeyTarget = { kind: 'terminal'; key: string };
 type PiSessionTarget = { kind: 'pi-session'; key: string };
-type SubagentTarget = { kind: 'subagent'; id: string };
+export type SavedSubagent = { id: string; name: string };
+type SubagentTarget = { kind: 'subagent'; id: string; resumeFrom?: string };
 export type PiTarget = TerminalKeyTarget | PiSessionTarget | SubagentTarget;
 export type TerminalObserverTarget = { kind: 'observe-child'; source: string; href: TerminalLink };
 export type TerminalTarget = (TerminalKeyTarget & { program: TerminalProgram }) | PiSessionTarget | SubagentTarget | { kind: 'alert-source'; key: string } | { kind: 'navigation-source'; key: string } | ({ kind: 'inbox-source' } & InboxRef) | TerminalObserverTarget;
@@ -83,10 +84,10 @@ export function isPiTarget(value: unknown): value is PiTarget {
 
 export function isTerminalTarget(value: unknown): value is TerminalTarget {
   if (!value || typeof value !== 'object') return false;
-  const { kind, key, program, id, version, source, href } = value as Record<string, unknown>;
+  const { kind, key, program, id, version, source, href, resumeFrom } = value as Record<string, unknown>;
   return (kind === 'observe-child' && isTerminalKey(source) && isTerminalLink(href))
     || (kind === 'terminal' && isTerminalKey(key) && (program === 'pi' || program === 'shell'))
-    || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id))
+    || (kind === 'pi-session' && isPiSessionKey(key)) || (kind === 'subagent' && isTerminalKey(id) && (resumeFrom === undefined || isTerminalKey(resumeFrom)))
     || ((kind === 'alert-source' || kind === 'navigation-source') && isTerminalKey(key)) || (kind === 'inbox-source' && isPiSessionKey(id) && isPiSessionKey(version));
 }
 
@@ -155,7 +156,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   onBrowserOpenRequest(listener: (request: BrowserOpenRequest) => void): () => void;
   previewPiResponse(attachment: string, href: string): Promise<string>;
   resolvePiFileLink(attachment: string, href: string): Promise<string | undefined>;
-  getPiViewState(attachment: string): Promise<{ apps: McpApp[]; sessionId: string | null; historySessionId: string | null }>;
+  getPiViewState(attachment: string): Promise<{ savedChildren?: SavedSubagent[]; apps: McpApp[]; sessionId: string | null; historySessionId: string | null }>;
   openPiHistory(attachment: string, sessionId: string): Promise<void>;
   readPiHistory(ref: PiHistoryRef): Promise<PiHistory>;
   appendPiHistoryDraft(ref: PiHistoryRef, text: string): Promise<void>;

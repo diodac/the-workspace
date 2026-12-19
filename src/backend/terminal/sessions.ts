@@ -10,7 +10,7 @@ import type { WorkspaceInventory, WorkspaceReader } from '../workspace-cli';
 import { workspaceSettingsPath } from '../workspace-settings';
 import type { PiProcess } from '../../shared/runtime-status';
 import type { AlertSource } from '../../shared/pi-alerts';
-import { currentPiConversation, hasPiPeerEndpoint, preparePiSleep, requestPiRestart, requestPiSleep } from './pi-channel';
+import { currentPiConversation, hasPiPeerEndpoint, preparePiSleep, requestPiRestart, requestPiSleep, resumeChild } from './pi-channel';
 import { planPiRestart, sameRestartPlan, type FindRestartConversation, type RestartConfirmation } from './pi-restart';
 import { createPiSleepStore, verifyPiSleepPoint, type SleepingPi } from './pi-sleep-store';
 import type { InboxConversation } from './pi-inbox-state';
@@ -1067,7 +1067,17 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
             opened = openPiSession(live, source.session, taskPin);
           } else if (target.kind === 'subagent') {
             const cwd = await taskDirectory(root, context.id);
-            const child = (await findSubagents(peer, root, context.id, cwd)).find(({ id }) => id === target.id);
+            let child = (await findSubagents(peer, root, context.id, cwd)).find(({ id }) => id === target.id);
+            if (!child && target.resumeFrom) {
+              const parent = views.get(target.resumeFrom);
+              if (!parent?.piChannel || parent.readOnly || parent.root !== root || parent.coreId !== peer.coreId
+                || parent.context.kind !== 'task' || parent.context.id !== context.id) throw new Error('The original parent is unavailable.');
+              const address = await resumeChild(parent.piChannel, target.id);
+              child = (await findSubagents(peer, root, context.id, cwd)).find(candidate =>
+                candidate.id === target.id && candidate.address === address && candidate.parent === parent.address);
+              if (!child) throw new Error('Could not verify the restored subagent.');
+              onSubagentsChanged(root);
+            }
             if (!child) throw new Error('This subagent terminal is no longer running.');
             opened = openPiSession(child.terminal, { kind: 'subagent', id: child.id }, await verifiedBrowserTaskDirectory(root, cwd));
           } else if (target.kind === 'pi-session') {
