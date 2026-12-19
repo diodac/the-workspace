@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdtemp, realpath, rm, rmdir, stat } from 'node:fs/promises';
+import { lstat, mkdtemp, open, readdir, realpath, rm, rmdir, stat } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,7 +10,7 @@ import { piChannelFromLabels, piChannelLabel, preparePiIntegration, readPiLaunch
 import { parsePiSessionReference } from './pi-workspace-links';
 
 type Message = { role: string; toolName?: string; details?: unknown; stopReason?: string; content?: string | { type: string; text?: string }[] };
-type Context = { mode: string; cwd: string; isIdle(): boolean; abort(): void; hasPendingMessages(): boolean; sessionManager: { getSessionId?(): string; getHeader?(): { parentSession?: string } | null; getBranch(): { type: string; message?: Message; customType?: string; content?: Message['content'] }[] }; ui: { getEditorText(): string; notify(text: string, level: 'warning'): void } };
+type Context = { mode: string; cwd: string; isIdle(): boolean; abort(): void; hasPendingMessages(): boolean; sessionManager: { getSessionDir?(): string; getSessionId?(): string; getHeader?(): { parentSession?: string } | null; getBranch(): { type: string; message?: Message; customType?: string; content?: Message['content'] }[] }; ui: { getEditorText(): string; notify(text: string, level: 'warning'): void } };
 type Delivery = 'followUp' | 'steer';
 type SpawnOptions = { detached?: boolean; allowDelegation?: boolean };
 type DelegateRequest = SpawnOptions & { mode: 'spawn' | 'continue' | 'peer' | 'steer' | 'cancel'; assignmentId?: string; task?: string; taskType?: string; name?: string; argv?: string[]; cwd?: string; id?: string; target?: string; delivery?: Delivery };
@@ -36,6 +36,7 @@ type PiEvents = {
   message_end: { message: Message };
 };
 type Pi = {
+  registerCommand?(name: string, command: { description: string; handler(args: string, ctx: Context & { ui: { select(title: string, choices: string[]): Promise<string | undefined>; notify(text: string, level: 'info' | 'warning'): void } }): Promise<void> }): void;
   getActiveTools?(): string[];
   setActiveTools?(names: string[]): void;
   events?: {
@@ -143,6 +144,55 @@ function monitorChild(socketPath: string, terminal: string, jobId: string, onExi
   }
   connect();
   return () => { stopped = true; clearTimeout(retry); socket?.destroy(); };
+}
+
+type SavedChild = { id: string; name: string; cwd: string };
+
+// Only original spawn results on this branch establish a parent edge. Follow-up
+// assignments have the same child ID, but no launch directory.
+export function savedChildren(manager: Context['sessionManager']): SavedChild[] {
+  if (manager.getHeader?.()?.parentSession) return [];
+  const children = new Map<string, SavedChild>();
+  for (const { message } of manager.getBranch()) {
+    if (message?.role !== 'toolResult' || message.toolName !== 'workspace_delegate') continue;
+    const { id, terminal, cwd, name } = record(message.details);
+    if (!isId(id) || typeof terminal !== 'string' || !terminalPattern.test(terminal) || typeof cwd !== 'string' || !isAbsolute(cwd)) continue;
+    const label = typeof name === 'string' ? name : /^(?:Started|Opened separate thread) (.+?) in Herdr terminal /.exec(text(message))?.[1];
+    children.set(id, { id, cwd, name: label?.trim().slice(0, 64) || 'Subagent' });
+  }
+  return [...children.values()];
+}
+
+// Pi stores each cwd in a sibling directory. Never select by timestamp: a
+// directory can hold several agents, ordinary Pi sessions and conversation forks.
+export async function savedChildFile(parentDir: string, { id, cwd }: SavedChild) {
+  const directory = join(dirname(parentDir), `--${cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`);
+  if (!(await lstat(directory)).isDirectory()) throw new Error('Invalid session directory.');
+  let match: string | undefined;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
+    const file = join(directory, entry.name);
+    const handle = await open(file, 'r');
+    try {
+      let header = true;
+      for await (const line of handle.readLines()) {
+        let row;
+        try { row = JSON.parse(line); } catch { break; }
+        if (header) {
+          if (row?.type !== 'session' || row.cwd !== cwd || row.parentSession || !isId(row.id) || !entry.name.endsWith(`_${row.id}.jsonl`)) break;
+          header = false;
+        } else if (row?.message?.role === 'user') {
+          if (text(row.message).startsWith(taskMarker(id))) {
+            if (match) throw new Error('Multiple histories match this subagent.');
+            match = file;
+          }
+          break;
+        }
+      }
+    } finally { await handle.close(); }
+  }
+  if (!match) throw new Error('No matching original subagent history.');
+  return match;
 }
 
 export async function resolveChildCwd(current: string, requested?: string): Promise<string> {
@@ -911,7 +961,42 @@ export default function workspaceDelegation(pi: Pi) {
     jobs.clear();
   });
 
-  async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, taskType, delivery, detached = false, allowDelegation: requestedGrant }: LaunchRequest, ctx: Context, signal?: AbortSignal): Promise<ToolResult> {
+  let restoring = false;
+  if (taskKey) pi.registerCommand?.('restore-subagents', {
+    description: 'Resume one or all saved direct children after a reboot, without replaying assignments',
+    async handler(args, ctx) {
+      const directory = ctx.sessionManager.getSessionDir?.();
+      if (restoring || !directory || closed || !granted || (childId && !active) || !ctx.isIdle()) {
+        ctx.ui.notify('Use the idle original parent with delegation enabled.', 'warning');
+        return;
+      }
+      restoring = true;
+      try {
+        const children = savedChildren(ctx.sessionManager).filter(child => !jobs.has(child.id));
+        const labels = children.map(child => `${child.name} · ${child.id.slice(0, 8)}`);
+        const all = `Restore all (${children.length})`;
+        const input = args.trim();
+        const choice = !input && children.length ? await ctx.ui.select('Resume idle subagents (manual forwarding and delegation off)', [...labels, all]) : undefined;
+        if (!input && children.length && !choice) return;
+        const selected = input ? children.filter(child => child.id === input) : choice === all ? children : children.filter((_, i) => labels[i] === choice);
+        if (!selected.length) { ctx.ui.notify('No missing subagents on this branch. Check the original parent conversation.', 'warning'); return; }
+        const failed: string[] = [];
+        for (const child of selected) {
+          if (closed || !granted || !ctx.isIdle()) break;
+          try {
+            const file = await savedChildFile(directory, child);
+            const { terminals } = await herdr(hcSocket, 'terminal.list', { labels: { 'workspace-app-delegation': child.id } });
+            if (!Array.isArray(terminals) || terminals.some(t => record(t).state !== 'exited')) throw new Error('Cannot rule out a live child.');
+            await spawnChild(hcSocket, { name: child.name, cwd: child.cwd, task: '', detached: true, allowDelegation: false }, ctx, undefined, { id: child.id, file });
+          } catch (error) { failed.push(`${child.name}: ${error instanceof Error ? error.message : String(error)}`); }
+        }
+        const count = selected.filter(child => jobs.has(child.id)).length;
+        ctx.ui.notify([`Started ${count}/${selected.length} saved subagents.`, ...failed].join('\n'), count === selected.length ? 'info' : 'warning');
+      } finally { restoring = false; }
+    },
+  });
+
+  async function spawnChild(socket: string, { name, argv: args, cwd: requested, task, taskType, delivery, detached = false, allowDelegation: requestedGrant }: LaunchRequest, ctx: Context, signal?: AbortSignal, resume?: { id: string; file: string }): Promise<ToolResult> {
     if (!taskKey || !parent || !profile || !executable) throw new Error('Spawning a subagent requires a Workspace Pi in a task. To start an authorized, independent Pi in an existing task instead, use workspace_start_task.');
     const limit = await depthLimit();
     const allowDelegation = requestedGrant ?? (detached && depth + 1 < limit);
@@ -922,13 +1007,14 @@ export default function workspaceDelegation(pi: Pi) {
     let argv = validatePiArgs(args ?? []);
     if (taskType !== undefined) argv = validatePiArgs(applyDelegationPreset(argv, taskType, await loadPresets()));
     const cwd = await resolveChildCwd(ctx.cwd, requested);
+    if (resume && (cwd !== requested || jobs.has(resume.id))) throw new Error('Child directory changed or child already running.');
     if (closed || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
     const current = mailbox ??= createMailbox();
     let endpoint;
     try { endpoint = await current; }
     catch (error) { if (mailbox === current) mailbox = undefined; throw error; }
     if (current !== mailbox || signal?.aborted) throw new Error('The delegate request was cancelled before launch.');
-    const id = randomUUID();
+    const id = resume?.id ?? randomUUID();
     const job: Job = { name, endpoint: childSocket(endpoint.socket, id), pending: detached ? undefined : { id, delivery: delivery ?? 'followUp' } };
     // Read the installed profile at spawn time so an existing lead can pick it up after /reload.
     const integration = await preparePiIntegration(await readPiLaunchProfile(profileDirectory), { role: 'subagent', task: true, notifyEndpoint });
@@ -949,14 +1035,15 @@ export default function workspaceDelegation(pi: Pi) {
           ...(depth + 1 < limit && { WORKSPACE_DELEGATION_TASK: taskKey, WORKSPACE_DELEGATION_PROFILE: profile,
             WORKSPACE_DELEGATION_PI: executable, WORKSPACE_DELEGATION_SETTINGS: settingsFile }),
         },
-        argv: [executable, ...argv, ...integration.args, '--', `${taskMarker(id)}${task}\n\nWork within this assignment. ${permission} ${reporting}`],
+        argv: [executable, ...argv, ...integration.args, ...(resume ? ['--session', resume.file]
+          : ['--', `${taskMarker(id)}${task}\n\nWork within this assignment. ${permission} ${reporting}`])],
       });
       if (typeof result.address !== 'string' || !terminalPattern.test(result.address)) throw new Error('Herdr did not return a local terminal address.');
       const terminal = job.terminal = result.address;
       if (jobs.has(id)) watchChild(socket, id, job);
       if (detached) return { content: [{ type: 'text', text: `Opened separate thread ${name} in Herdr terminal ${terminal}. Subagent ID: ${id}. No report is expected; manual forwarding starts off. Further delegation: ${allowDelegation ? 'enabled' : 'disabled'}.` }],
-        details: { id, terminal, cwd, detached, allowDelegation } };
-      return { content: [{ type: 'text', text: `Started ${name} in Herdr terminal ${terminal} (working directory: ${cwd}). Subagent ID: ${id}. Initial assignment ID: ${id}. Its report will arrive automatically; continue without polling. To reuse this session, call workspace_delegate in continue mode with this ID after it reports.` }], details: { id, assignmentId: id, terminal, cwd } };
+        details: { id, terminal, cwd, name, detached, allowDelegation } };
+      return { content: [{ type: 'text', text: `Started ${name} in Herdr terminal ${terminal} (working directory: ${cwd}). Subagent ID: ${id}. Initial assignment ID: ${id}. Its report will arrive automatically; continue without polling. To reuse this session, call workspace_delegate in continue mode with this ID after it reports.` }], details: { id, assignmentId: id, terminal, cwd, name } };
     } catch (error) {
       jobs.delete(id);
       await integration.discard();

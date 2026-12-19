@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
@@ -34,6 +34,9 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
     client.on('error', () => {});
     client.once('data', data => {
       const { method, params } = JSON.parse(data.toString());
+      if (method === 'terminal.list') {
+        client.end(JSON.stringify({ result: { terminals: [] } }) + '\n');
+      }
       if (method === 'terminal.get') {
         const address = params.terminal;
         const labels = address === 't0' ? { 'workspace-app-pi-task': 'task', 'workspace-pi-preview': previewDir.split('/').pop() }
@@ -72,7 +75,9 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
     const branch: { type: string; customType?: string; content?: string; message?: { role: string; content: string; stopReason?: string; toolName?: string; details?: object } }[] = [
       { type: 'message', message: { role: 'user', content: launch?.argv.at(-1) ?? '' } },
     ];
-    const ctx = { cwd: dir, mode: 'tui', isIdle: () => !busy, sessionManager: { getSessionId: () => `session-${index}`, getBranch: () => branch },
+    const notices: string[] = [];
+    let restore: ((id: string) => Promise<void>) | undefined;
+    const ctx = { cwd: dir, mode: 'tui', isIdle: () => !busy, sessionManager: { getSessionDir: () => join(dir, 'parent'), getSessionId: () => `session-${index}`, getBranch: () => branch },
       hasPendingMessages: () => false, abort: () => assert.fail(), ui: { getEditorText: () => '', notify: (warning: string) => assert.fail(warning) } };
     type Execute = (input: object) => Promise<unknown>;
     let run: Execute | undefined, message: Execute | undefined;
@@ -84,6 +89,10 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
       install({ on, events: { on }, getActiveTools: () => [...liveTools],
         setActiveTools: names => { liveTools.clear(); names.forEach(name => liveTools.add(name)); },
         sendMessage: msg => { messages.push(msg.content); branch.push({ type: 'custom_message', ...msg }); },
+        registerCommand: (name, command) => {
+          if (name === 'restore-subagents') restore = id => command.handler(id, { ...ctx, ui: { ...ctx.ui,
+            select: async (_, choices) => choices.at(-1), notify: value => { notices.push(value); } } });
+        },
         registerTool: tool => {
           const execute: Execute = input => tool.execute('test', input as never, undefined, undefined, ctx);
           if (tool.name === 'workspace_message') message = execute;
@@ -109,7 +118,7 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
       await emit('workspace:delegation-access:v1', state);
       return state.result;
     };
-    return { get run() { return run; }, liveTools, access, emit, messages, answer, start, message, branch, setBusy: (value: boolean) => { busy = value; } };
+    return { get run() { return run; }, restore, notices, liveTools, access, emit, messages, answer, start, message, branch, setBusy: (value: boolean) => { busy = value; } };
   }
   const root = await agent(0);
   const spawn = { mode: 'spawn', task: 'Review', name: 'Reviewer' };
@@ -316,4 +325,40 @@ test('lead and child communicate over real mailboxes with isolated handoff and b
   assert.equal(lead.messages.length, 2);
   assert.match(lead.messages[1], /Only the new result/);
   assert.equal(launches.length, 7);
+
+  // Simulate a reboot with no in-memory jobs or old Herdr addresses.
+  assert.ok(id);
+  const reboot = await agent(0);
+  const cwd = await realpath(dir);
+  const sessions = join(dir, `--${cwd.slice(1).replaceAll('/', '-')}--`);
+  await mkdir(sessions);
+  const sessionId = '01a27f43-4882-7053-ba42-6f33044559b3';
+  const file = join(sessions, `saved_${sessionId}.jsonl`);
+  const history = (fork = false) => [JSON.stringify({ type: 'session', id: sessionId, cwd, parentSession: fork ? file : undefined }),
+    JSON.stringify({ type: 'message', message: { role: 'user', content: `[Workspace delegation ${id}]\nOld assignment` } })].join('\n');
+  await writeFile(file, history());
+  await reboot.restore!(id);
+  assert.match(reboot.notices.pop()!, /No missing/);
+  reboot.branch.push({ type: 'message', message: { role: 'toolResult', toolName: 'workspace_delegate',
+    content: 'Started Reviewer in Herdr terminal t7 (working directory: ...)', details: { id, terminal: 't7', cwd } } });
+  const copy = join(sessions, `copy_${sessionId}.jsonl`);
+  await writeFile(copy, history());
+  await reboot.restore!(id);
+  assert.match(reboot.notices.pop()!, /Multiple histories/);
+  await writeFile(copy, history(true));
+  await reboot.restore!('');
+  assert.match(reboot.notices.pop()!, /Started 1\/1/);
+  assert.deepEqual(launches[7].argv.slice(-2), ['--session', file]);
+  assert.equal(launches[7].parent, 't0');
+  assert.equal(launches[7].labels['workspace-app-delegation'], id);
+  assert.equal(launches[7].labels['workspace-app-subagent-name'], 'Reviewer');
+  await reboot.restore!(id);
+  assert.equal(launches.length, 8);
+  const resumed = await agent(8);
+  await resumed.answer('No replay');
+  assert.deepEqual(reboot.messages, []);
+  await reboot.run!({ mode: 'continue', id, task: 'New assignment' });
+  await resumed.answer('New report');
+  assert.equal(reboot.messages.length, 1);
+  assert.match(reboot.messages[0], /New report/);
 });

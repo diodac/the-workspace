@@ -431,7 +431,7 @@ export function TaskScreen({ root, task, active, visited, startedPi, agents: tas
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
             : !visited ? null : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
               visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
-            : <TerminalView key={restartRevision} root={root} context={{ kind: 'task', id: piWorkingTask(state) ?? task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost} setCloseAction={setCloseAction}
+            : <TerminalView key={restartRevision} subagentAddress={isSubagentModule(module) ? children.get(module)?.address : undefined} root={root} context={{ kind: 'task', id: piWorkingTask(state) ?? task.id }} target={terminalTarget(module, moduleId)} actionsHost={actionsHost} setCloseAction={setCloseAction}
           visible={active && selected && (!maximizedZone || maximizedZone === zoneId)}
           attachFromSource={restartRevision === undefined && piNavigation?.live && piNavigation !== dismissedPiSource && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
           onClose={() => close(moduleId)} piScrollSensitivity={piScrollSensitivity} onAttachmentChange={(id, browserAvailable) => {
