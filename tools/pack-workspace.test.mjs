@@ -33,7 +33,7 @@ test('npx installs the small release archive and initializes a workspace without
     assert.ok(entries.includes('package/tools/pi-extensions/quote-selection.ts'));
     assert.ok(entries.includes('package/.agents/skills/workspace-canvas/canvas.sh'));
     assert.ok(entries.includes('package/.agents/skills/multi-agent-orchestration/templates/assignment.md'));
-    assert.ok(entries.every(entry => /^package\/(?:\.agents\/skills\/(?:the-workspace|the-workspace-app|workspace-canvas|multi-agent-orchestration)\/|tools\/|\.nvmrc$|package\.json$|README\.md$)/.test(entry)));
+    assert.ok(entries.every(entry => /^package\/(?:\.agents\/skills\/(?:the-workspace|the-workspace-app|workspace-canvas|multi-agent-orchestration|service-discovery)\/|tools\/|\.nvmrc$|package\.json$|README\.md$)/.test(entry)));
     assert.ok(entries.every(entry => !/(?:^|\/)(?:test|node_modules|\.git|\.the-workspace|\.pi|\.env[^/]*)\//.test(`${entry}/`)));
 
     server = createServer((request, response) => {

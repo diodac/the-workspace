@@ -26,6 +26,7 @@ export function managedGroups() {
       'scripts/package-lock.json', ...lib],
     'the-workspace-app': ['SKILL.md'],
     'workspace-canvas': ['SKILL.md', 'canvas.sh'],
+    'service-discovery': ['SKILL.md', 'examples.md'],
     'multi-agent-orchestration': ['SKILL.md', 'references/operating-model.md', 'references/delegation.md',
       'references/verification.md', 'references/decision-making.md', 'references/workspace.md',
       'templates/project-briefing.md', 'templates/assignment.md', 'templates/agent-report.md'],
