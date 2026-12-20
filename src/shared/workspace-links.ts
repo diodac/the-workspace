@@ -20,6 +20,7 @@ export function parseTerminalLink(href: unknown): TerminalLinkRef | undefined {
   if (typeof href === 'string' && href.startsWith(prefix)) return parseTerminalRef(href.slice(prefix.length));
 }
 
+export const terminalObserverTitle = (href: TerminalLink) => `Terminal ${parseTerminalLink(href)?.address ?? ''}`;
 export const isTerminalLink = (href: unknown): href is TerminalLink => !!parseTerminalLink(href);
 
 export function parseLivePiLink(href: unknown): TerminalLinkRef | undefined {

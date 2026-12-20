@@ -161,6 +161,12 @@ The lead sees the preset names and descriptions before each turn. When asked to 
 
 Edits take effect on the next turn. Lead terminals started before this feature need a new Pi process; reconnecting or running `/reload` in the old process does not add the workspace settings path.
 
+## Find open Pi agents
+
+Ask Pi to find an open agent by tab title or task ID. `tool_search` loads `workspace_agents` on demand; without tool search, this tool is unavailable. No tab list is added to the prompt. `list` and `search` return other attached Pi sessions on the same core, including background tabs but not detached, sleeping or closed sessions. Pages default to 30 results for `list` and 10 for `search`. Set `limit` (1–100) to change the page size. To continue, pass `nextOffset` as `offset` with the same scope and query. By default lookup stays in the caller's task or General tab. Leads can request `scope: "workspace"`; subagents cannot.
+
+Use `info` with the short ID and the same scope to get a live reference and applicable contact targets. Lookup never opens a tab, reads conversation history or sends a message. Normal delegation permissions and user authorization still apply.
+
 ## Share a live Pi session
 
 Right-click the module tab of a running Pi or subagent and choose **Copy Pi Session Reference**. The clipboard contains just `workspace://pi/live/<coreId>/<terminal>`. The same link opens the live Pi tab when clicked in Workspace and can be passed as `target` to `workspace_delegate` in `peer` mode. `workspace_link` also accepts it for `kind: "pi"`. Existing `Pi session: Herdr terminal … (core ID: …)` references still work for both tools. The core and terminal must still match a live Pi; a bare terminal address is not a peer target.

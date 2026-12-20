@@ -1,5 +1,5 @@
 import * as Popover from '@radix-ui/react-popover';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
 import { describeSignals, SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 
@@ -14,8 +14,9 @@ function revealTab(list: HTMLElement, tab: HTMLElement) {
   else if (bounds.right > visible.right) list.scrollLeft += Math.min(bounds.left - visible.left, bounds.right - visible.right);
 }
 
-export function ZoneTabStrip({ tabs, activeId, onSelect, dragSource, dropTarget, renderClose, children }: {
+export function ZoneTabStrip({ tabs, activeId, onSelect, onMarkAllRead, dragSource, dropTarget, renderClose, children }: {
   tabs: readonly Tab[];
+  onMarkAllRead?(): void;
   activeId: string | undefined;
   onSelect(id: string): void;
   dragSource(id: string): HTMLAttributes<HTMLButtonElement>;
@@ -90,6 +91,7 @@ export function ZoneTabStrip({ tabs, activeId, onSelect, dragSource, dropTarget,
               list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
             }
           }}>
+          <div className="min-h-0 overflow-y-auto">
           {tabs.map((tab, index) => {
             const { id, title, triggerId, signals } = tab;
             return <div key={id} className="zone-tab-row" {...dropTarget(id)} onFocus={() => { focusedRow.current = { id, index }; }}>
@@ -109,6 +111,12 @@ export function ZoneTabStrip({ tabs, activeId, onSelect, dragSource, dropTarget,
               {renderClose(tab)}
             </div>;
           })}
+          </div>
+          {onMarkAllRead && <div className="mt-1 shrink-0 border-t border-border pt-1">
+            <Popover.Close className="zone-module-option flex w-full items-center gap-2" onClick={onMarkAllRead}>
+              <CheckCheck aria-hidden className="size-3.5" />Mark all as read
+            </Popover.Close>
+          </div>}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>}

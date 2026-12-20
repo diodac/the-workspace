@@ -28,17 +28,19 @@ import type { ModuleState, ZoneModule, ZoneTree } from '../layout/zone-tree';
 import { displayError } from './display-error';
 import type { ViewSignal } from '../ui/signal-indicators';
 import { agentSignals } from './agent-activity';
-import { useAcknowledgeVisibleCompletions } from './seen-activity';
+import { useCompletionAcknowledgements } from './seen-activity';
 import { TerminalView } from './terminal-view';
-import { TerminalObserver, terminalObserverTitle } from './terminal-observer';
-import { isTerminalLink } from '../../shared/workspace-links';
+import { TerminalObserver } from './terminal-observer';
+import { isTerminalLink, terminalObserverTitle } from '../../shared/workspace-links';
 import { BrowserView, type BrowserPiChoice, type BrowserTabInfo } from './browser-view';
 import { useScreenPiFocus } from './use-screen-pi-focus';
-import { isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
+import { PiHistoryView } from './pi-history';
+import { isPiHistoryModule, usePiHistoryModules, type PiHistoryModule } from './pi-history-model';
 import { isMcpAppsModule, useMcpAppModules, useSubagentMcpApps } from './mcp-apps';
 import { addStartedPi, canvasDocument, isLeadPiModule, isParentModule, isPiModule, isSubagentModule, piWorkingTask, placeCanvas, restoreTaskLayout, saveTaskLayout, taskLayoutKey } from './task-layout';
 import type { StartedPi, TaskLayout, TaskModule, TaskPreviewModule } from './task-layout';
-import { childValue, discoverSubagentTabs, isParentOf, ParentAgentMenu, parentValue, SubagentMenu } from './subagent-tabs';
+import { ParentAgentMenu, SubagentMenu } from './subagent-tabs';
+import { childValue, discoverSubagentTabs, isParentOf, parentValue } from './subagent-tabs-model';
 
 const moduleTitles: Record<'shell' | 'briefing' | 'journal' | 'files' | 'git' | 'browser' | 'canvas' | TaskPreviewModule, string> = {
   shell: 'Shell', briefing: 'Briefing', journal: 'Journal', files: 'Files', git: 'Git changes', browser: 'Browser',
@@ -186,7 +188,7 @@ export function TaskScreen({ root, task, tasks, active, visited, startedPi, agen
     { value: 'files', label: moduleTitles.files },
     ...(canRun ? [{ value: 'git', label: moduleTitles.git }, { value: 'browser', label: moduleTitles.browser }, { value: 'canvas', label: moduleTitles.canvas }] as const : []),
   ] as const;
-  useAcknowledgeVisibleCompletions(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
+  const markAllReadFor = useCompletionAcknowledgements(active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen);
   const { setTree, setMaximizedZone, close, controls, showPreview } = useZoneLayout<TaskModule, TaskLayout>(setLayout);
   const previews = useWorkspacePreviews<TaskModule, TaskLayout>(layoutKey, setLayout, showPreview);
   const { canvas, openCanvas } = useCanvasPreview(showPreview);
@@ -390,9 +392,10 @@ export function TaskScreen({ root, task, tasks, active, visited, startedPi, agen
         renderTabIcon={({ value, id }) => value === 'canvas' ? <Workflow size={14} aria-hidden="true" />
           : value === 'html-browser' || value === 'browser' && !browserTabs.get(id)?.loading ? <Globe size={14} aria-hidden="true" /> : null}
         moduleSignals={moduleSignals}
+        markAllReadFor={markAllReadFor}
         renderTabActions={renderAgentActions}
         moduleHandlesClose={(module) => isPiModule(module) || module === 'shell'}
-        renderModule={(module, { moduleId, zoneId, selected, state, restartRevision, actionsHost, setCloseAction, onAttachmentChange }) => module === 'briefing' || module === 'journal'
+        renderModule={(module, { moduleId, tabTitle, zoneId, selected, state, restartRevision, actionsHost, setCloseAction, onAttachmentChange }) => module === 'briefing' || module === 'journal'
           ? <TaskDocument key={module} root={root} task={task} kind={module} />
           : module === 'git' ? <GitChanges root={root} task={task.id} />
           : module === 'canvas' ? <Canvas key={layoutKey} root={root} taskId={task.id} selectedFile={canvasDocument(state)}
@@ -444,7 +447,7 @@ export function TaskScreen({ root, task, tasks, active, visited, startedPi, agen
             : isPiHistoryModule(module) ? renderHistory(module, moduleId, state, active && selected && (!maximizedZone || maximizedZone === zoneId))
             : !visited ? null : isTerminalLink(module) ? <TerminalObserver root={root} context={{ kind: 'task', id: task.id }} href={module} state={state} actionsHost={actionsHost}
               visible={active && selected && (!maximizedZone || maximizedZone === zoneId)} />
-            : <TerminalView key={restartRevision} subagentAddress={isSubagentModule(module) ? children.get(module)?.address : undefined}
+            : <TerminalView key={restartRevision} tabTitle={tabTitle} subagentAddress={isSubagentModule(module) ? children.get(module)?.address : undefined}
           resumeFrom={isSubagentModule(module) ? savedChildren.get(module)?.attachment : undefined}
           onSavedChildren={(attachment, entries) => setCatalogs(current => {
             const next = new Map(current);

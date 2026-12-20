@@ -110,7 +110,7 @@ export interface TerminalApi {
   resizeTerminal(id: string, size: TerminalSize): Promise<void>;
   updateTerminalColors(id: string, colors: TerminalColors): Promise<void>;
   detachTerminal(id: string): Promise<void>;
-  setTerminalVisibility(id: string, visible: boolean): Promise<void>;
+  setTerminalVisibility(id: string, visible: boolean, tabTitle?: string): Promise<void>;
   endTerminal(id: string): Promise<void>;
 }
 
@@ -204,7 +204,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   subagentReplyPreview(root: string, taskId: string, id: string, ref: PiResponseRef): Promise<string>;
   subagentReplies(root: string, taskId: string, id: string, send?: SubagentReplySelection): Promise<SubagentReply[]>;
   subagentDelegation(root: string, taskId: string, id: string, enabled?: boolean | 'reconnect'): Promise<'enabled' | 'disabled' | 'limit'>;
-  subagentForwarding(root: string, taskId: string, id: string, enabled?: boolean): Promise<boolean>;
+  subagentForwarding(root: string, taskId: string, id: string, enabled?: boolean): Promise<boolean | null>;
   onSubagentsChanged(listener: () => void): () => void;
 }
 

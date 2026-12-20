@@ -1,7 +1,10 @@
 const assert = require('node:assert/strict');
 
 const playwrightPage = `<!doctype html><title>Local browser fixture</title>
+  <meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'">
   <h1>Playwright fixture</h1>
+  <button id="ref-click">Check reference</button>
+  <div contenteditable="true" role="textbox" aria-label="Editor">Replace me</div>
   <label>Account name <input placeholder="Account placeholder" data-testid="account"></label>
   <input id="private" type="password" aria-label="Private password fixture" value="PASSWORD-FIXTURE-ONLY">
   <button aria-labelledby="private">Other control</button>
@@ -18,7 +21,14 @@ const playwrightPage = `<!doctype html><title>Local browser fixture</title>
   </section>
   <script>
     const widget = document.querySelector('#widget').attachShadow({ mode: 'open' });
-    widget.innerHTML = '<button>Shadow control</button>';
+    const shadowButton = document.createElement('button');
+    shadowButton.textContent = 'Shadow control';
+    widget.append(shadowButton);
+    const heading = document.querySelector('h1');
+    const editor = document.querySelector('[contenteditable]');
+    document.querySelector('#ref-click').onclick = e => { if (e.isTrusted) heading.textContent = 'Reference reached'; };
+    editor.onclick = e => { if (e.isTrusted) heading.textContent = 'Editor reached'; };
+    editor.oninput = () => heading.textContent = 'Editor value: ' + editor.textContent;
     widget.querySelector('button').addEventListener('mouseenter', () => document.querySelector('h1').textContent = 'Shadow hover reached');
     document.querySelector('#export-blob').onclick = () => {
       const link = document.createElement('a');
@@ -48,7 +58,7 @@ async function checkBrowserPlaywright(tool, share, revoke, checkDownload) {
   async function ok(args) {
     const response = await tool(args);
     assert.equal(response.isError, false, JSON.stringify(response.content));
-    return JSON.parse(response.content[0].text);
+    if (args.action !== 'click') return JSON.parse(response.content[0].text);
   }
   async function bad(args, match) {
     const response = await tool(args);
@@ -64,6 +74,14 @@ async function checkBrowserPlaywright(tool, share, revoke, checkDownload) {
   assert.match(tree, /Playwright fixture/);
   assert.match(tree, /Account name/);
   assert.doesNotMatch(tree, /PASSWORD-FIXTURE-ONLY|Private password fixture|localhost:1|Inside a frame/);
+  const page = await ok({ action: 'snapshot' });
+  await ok({ action: 'click', ref: page.controls.find(node => node.label === 'Check reference').ref });
+  await heading('Reference reached');
+  const editor = [{ by: 'css', text: '[contenteditable=true][role=textbox]' }];
+  await ok(call('click', editor));
+  await heading('Editor reached');
+  await ok(call('fill', editor, { text: 'Local draft' }));
+  await heading('Editor value: Local draft');
   assert.deepEqual(await ok(call('count', [role('button', 'Duplicate')])), { count: 2 });
   await bad(call('click', [role('button', 'Duplicate')]), /matched several/);
   assert.deepEqual(await ok(call('count', [role('button', 'Duplicate', { nth: 1 })])), { count: 1 });

@@ -109,6 +109,7 @@ async function openFixture(t, { delayTerminalAttach = false, detachedSubagent = 
     mock('agent:subagent-forwarding', (_event, workspace, taskId, id, enabled) => {
       if (nested && id === leaf.id) return true;
       if (workspace !== root || taskId !== 'rollout' || id !== childId) throw new Error('Unexpected forwarding target.');
+      if (!connected) return null;
       if (typeof enabled === 'boolean') forwarding = enabled;
       return forwarding;
     });
@@ -190,6 +191,21 @@ async function capture(panel, name, width, height) {
     `${name} must fit in ${width}x${height}: ${JSON.stringify(box)}`);
   if (screenshots) await panel.page().screenshot({ path: path.join(screenshots, `${name}.png`), animations: 'disabled', scale: 'css' });
 }
+
+test('unavailable forwarding is distinct from off and refreshes after reconnect', { timeout: 20_000 }, async t => {
+  const { page } = await openFixture(t, { nested: true });
+  const tab = page.getByRole('tab', { name: 'Fixture reviewer', exact: true });
+  await tab.locator('..').getByRole('button', { name: 'Parent agent', exact: true }).click();
+  const menu = page.getByRole('dialog', { name: 'Parent agent' });
+  const toggle = menu.getByRole('button', { name: /Forward manual exchanges/ });
+  await toggle.getByText('Unavailable').waitFor();
+  assert.equal(await toggle.isDisabled(), true);
+  assert.equal(await toggle.getAttribute('aria-pressed'), null);
+  await menu.getByRole('button', { name: 'Reconnect to parent' }).click();
+  await toggle.getByText('Off', { exact: true }).waitFor();
+  await toggle.click();
+  await toggle.getByText('On', { exact: true }).waitFor();
+});
 
 test('a coordinator navigates both ways and sends one chosen reply without enabling forwarding', { timeout: 20_000 }, async t => {
   const { desktop, page } = await openFixture(t, { nested: true });
@@ -366,6 +382,36 @@ test('a detached subagent and overflowed module show the same live signals as th
   await childTab.locator('[data-signal="agent-idle"]').waitFor({ state: 'attached' });
   assert.equal(await overflow.locator(question).count(), 0);
   assert.equal(await overflow.getAttribute('aria-description'), 'Agent idle');
+});
+
+test('zone overflow keeps Mark all as read visible while scrolling and preserves questions', { timeout: 20_000 }, async t => {
+  const { desktop, page } = await openFixture(t, { detachedSubagent: true });
+  const window = await desktop.browserWindow(page);
+  await window.evaluate(view => view.setContentSize(480, 560));
+  await page.addStyleTag({ content: '.zone-tab-picker { max-height: 100px !important; }' });
+  const trigger = page.getByRole('button', { name: /hidden tabs? — show zone tabs/ });
+  const menu = page.getByRole('dialog', { name: 'Zone tabs' });
+  const mark = menu.getByRole('button', { name: 'Mark all as read' });
+  await page.getByRole('button', { name: 'Subagents', exact: true }).click();
+  await page.getByRole('button', { name: 'Fixture reviewer', exact: true }).click();
+  await page.getByRole('tab', { name: 'rollout', exact: true }).click();
+  await trigger.click();
+  await menu.waitFor();
+  assert.equal(await mark.count(), 0);
+  await desktop.evaluate(() => globalThis.updateFixtureActivity({ state: 'done', completionId: 'review', question: true }));
+  await mark.waitFor();
+  const before = await mark.boundingBox();
+  const list = menu.locator('[data-zone-tab-choice]').first().locator('../..');
+  assert.ok(await list.evaluate(el => { el.scrollTop = el.scrollHeight; return el.scrollTop; }));
+  assert.deepEqual(await mark.boundingBox(), before);
+  await mark.click();
+  await menu.waitFor({ state: 'hidden' });
+  await page.getByRole('tab', { name: 'rollout', exact: true, selected: true }).waitFor();
+  await trigger.click();
+  const child = menu.getByRole('button', { name: 'Fixture reviewer', exact: true });
+  await child.locator('[data-signal="agent-idle"]').waitFor();
+  await child.locator('[data-signal="agent-question"]').waitFor();
+  assert.equal(await mark.count(), 0);
 });
 
 test('closing a Pi tab from overflow uses the terminal confirmation', { timeout: 20_000 }, async t => {

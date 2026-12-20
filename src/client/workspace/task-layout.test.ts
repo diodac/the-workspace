@@ -6,7 +6,7 @@ import { addModule, colorModule, createZone, findZone, setModuleState, splitZone
 import { addStartedPi, canvasDocument, piHostTask, restoreTaskLayout, saveTaskLayout, taskLayoutKey, type TaskModule } from './task-layout';
 import type { TaskSummary } from '../../shared/desktop-api';
 
-import { childValue, discoverSubagentTabs, isParentOf } from './subagent-tabs';
+import { childValue, discoverSubagentTabs, isParentOf } from './subagent-tabs-model';
 
 test('nested subagents discovered out of order link to their immediate parent without taking focus', () => {
   const root = { id: randomUUID(), value: 'pi' } as const;

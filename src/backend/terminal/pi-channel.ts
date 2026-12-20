@@ -130,9 +130,10 @@ export async function subagentDelegation(path: string, enabled: boolean | 'recon
   return access;
 }
 
-export async function subagentForwarding(path: string, enabled?: boolean): Promise<boolean> {
+export async function subagentForwarding(path: string, enabled?: boolean): Promise<boolean | null> {
   const reply = await request(path, { command: 'manual-forwarding', enabled }, 1024);
-  if (typeof reply?.forwarding !== 'boolean') throw new Error('Forwarding controls are unavailable in this session. Start a new subagent to use them.');
+  if (reply?.error === 'forwarding-unavailable') return null;
+  if (typeof reply?.forwarding !== 'boolean') throw new Error('Invalid forwarding response from Pi.');
   return reply.forwarding;
 }
 

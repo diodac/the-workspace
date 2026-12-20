@@ -18,8 +18,9 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
   const isCanvas = Object.hasOwn(fields, 'canvas');
   const request = `${JSON.stringify({ ...fields, token })}\n`;
   if (isCanvas && Buffer.byteLength(request) > 768 * 1024) throw new Error('The Canvas request is limited to 768 KiB.');
-  const maxReply = Object.hasOwn(fields, 'canvasScreenshot') ? 2 * 1024 * 1024 : isCanvas ? 64 * 1024 : 4096;
-  return new Promise<{ attended: boolean; link?: { href: string; label: string }; reference?: string; image?: string; canvas?: unknown }>((resolve, reject) => {
+  const maxReply = Object.hasOwn(fields, 'canvasScreenshot') ? 2 * 1024 * 1024
+    : Object.hasOwn(fields, 'agents') ? 128 * 1024 : isCanvas ? 64 * 1024 : 4096;
+  return new Promise<{ attended: boolean; link?: { href: string; label: string }; reference?: string; image?: string; agents?: unknown; canvas?: unknown }>((resolve, reject) => {
     const socket = createConnection(endpoint);
     const fail = (message: string) => { socket.destroy(); reject(new Error(message)); };
     const notConfirmed = `The Workspace did not confirm the ${subject} request.`;
@@ -43,6 +44,7 @@ export async function requestWorkspaceHost(fields: object, subject: string, sign
           resolve({ attended: reply.attended === true, link: typeof href === 'string' && typeof label === 'string' ? { href, label } : undefined,
             reference: Object.hasOwn(fields, 'resumePi') && typeof reply.reference === 'string' ? reply.reference : undefined,
             image: typeof reply.image === 'string' && Object.hasOwn(fields, 'canvasScreenshot') ? reply.image : undefined,
+            agents: Object.hasOwn(fields, 'agents') ? reply.agents : undefined,
             canvas: isCanvas ? reply.canvas : undefined });
         }
         else fail(typeof reply?.error === 'string' ? reply.error : notConfirmed);

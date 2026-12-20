@@ -1,9 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { WebContents } from 'electron';
-import { MousePointer2 } from 'lucide-react';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { browserDomId, browserScreenshotLimit, type BrowserAriaSnapshot, type BrowserCardAction, type BrowserKey, type BrowserLocatorAction, type BrowserSnapshotScope, type BrowserToolReply } from '../shared/browser';
 import { initializePlaywright, inspectPlaywright, type PlaywrightCommand, type PlaywrightResult } from './browser-playwright';
 
@@ -29,10 +26,9 @@ type PointerWorld = typeof globalThis & {
   workspaceBrowserPointer?: { marker: HTMLElement; x: number; y: number; clear(settled?: boolean): void };
 };
 const browserWorld = 1001;
-const pointerSvg = renderToStaticMarkup(createElement(MousePointer2, { size: 22, fill: '#7c3aed', stroke: '#fff', strokeWidth: 1.6 }));
 
 // This runs in the same isolated world as control lookup. The marker never receives input.
-function showPointer(svg: string, ...[kind, x, y, rect]: PointerTarget) {
+function showPointer(...[kind, x, y, rect]: PointerTarget) {
   const world = globalThis as PointerWorld;
   const previous = world.workspaceBrowserPointer;
   previous?.clear();
@@ -43,7 +39,18 @@ function showPointer(svg: string, ...[kind, x, y, rect]: PointerTarget) {
     'pointer-events': 'none', width: `${rect?.width ?? 0}px`, height: `${rect?.height ?? 0}px` };
   for (const [name, value] of Object.entries(styles)) marker.style.setProperty(name, value, 'important');
   const shadow = marker.attachShadow({ mode: 'closed' });
-  const shape = document.importNode(new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('svg')!, true);
+  // Parsing markup requires TrustedHTML on pages enforcing Trusted Types, even in this world.
+  const svg = 'http://www.w3.org/2000/svg';
+  const shape = document.createElementNS(svg, 'svg');
+  shape.setAttribute('width', '22');
+  shape.setAttribute('height', '22');
+  const arrow = document.createElementNS(svg, 'path');
+  arrow.setAttribute('d', 'M4 4 L19 10 L12 12 L10 19 Z');
+  arrow.setAttribute('fill', '#7c3aed');
+  arrow.setAttribute('stroke', '#fff');
+  arrow.setAttribute('stroke-width', '1.5');
+  arrow.setAttribute('stroke-linejoin', 'round');
+  shape.append(arrow);
   // Align the arrow tip, not the padded SVG viewBox, with the target point.
   shape.style.cssText = 'position:absolute;left:-4px;top:-4px;filter:drop-shadow(0 1px 2px #0008);';
   if (rect) {
@@ -707,7 +714,7 @@ export async function automateBrowser(contents: WebContents, origin: string, act
   state: BrowserAutomationState, check: () => void, signal: AbortSignal, rejectEarly: (reason: unknown) => void): Promise<BrowserToolReply> {
   async function run<T>(command: DomAction, modalScope?: ModalScope, verify = check): Promise<T> {
     verify();
-    const call = `(${inspectPage.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},${browserDomId},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}),${JSON.stringify(modalScope)})`;
+    const call = `(${inspectPage.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},${browserDomId},(${showPointer.toString()}),${JSON.stringify(modalScope)})`;
     // Electron replaces uncaught renderer exceptions with a generic IPC error.
     const result: { value: T; error?: string } = await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{
       code: `(() => { try { return { value: ${call} }; } catch (error) { return { error: error.message }; } })()`,
@@ -815,7 +822,7 @@ export async function automateBrowser(contents: WebContents, origin: string, act
     async function read(phase: PlaywrightCommand['phase'], modal?: ModalScope) {
       verify();
       const command: PlaywrightCommand = { request, phase, token, modal };
-      const call = `(${inspectPlaywright.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},(${showPointer.toString()}).bind(null,${JSON.stringify(pointerSvg)}))`;
+      const call = `(${inspectPlaywright.toString()})(${JSON.stringify(command)},${JSON.stringify(origin)},(${showPointer.toString()}))`;
       const result = await contents.executeJavaScriptInIsolatedWorld(browserWorld, [{ code: `(() => {
         try { return ${call}; } catch { return { kind: 'error', reason: 'Playwright could not inspect the current page.' }; }
       })()` }]) as PlaywrightResult;

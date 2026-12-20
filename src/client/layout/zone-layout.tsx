@@ -41,10 +41,11 @@ interface ZoneLayoutProps<Module> {
   onColorModule(moduleId: string, color?: ScreenTabColor): void;
   onRenameModule(moduleId: string, title?: string): void;
   moduleSignals?(module: ZoneModule<Module>): readonly ViewSignal[];
+  markAllReadFor?(modules: readonly ZoneModule<Module>[]): (() => void) | undefined;
   moduleReference?(module: Module): string | undefined;
   renderTabActions?(module: ZoneModule<Module>, zoneId: string, renderCustomClose: RenderModuleClose): ReactNode;
   moduleHandlesClose?(module: Module): boolean;
-  renderModule(module: Module, view: { moduleId: string; zoneId: string; selected: boolean; state?: ModuleState; restartRevision?: number; actionsHost: HTMLElement;
+  renderModule(module: Module, view: { moduleId: string; tabTitle?: string; zoneId: string; selected: boolean; state?: ModuleState; restartRevision?: number; actionsHost: HTMLElement;
     setCloseAction(action?: ModuleCloseAction): void; onAttachmentChange(attachment?: string): void }): ReactNode;
   renderEmpty(id: string): ReactNode;
 }
@@ -116,7 +117,7 @@ function ModuleMount<Module>({ entry, zoneId, selected, panelId, zoneSlotId, res
   return createPortal(<div role="tabpanel" id={panelId} aria-labelledby={`${panelId}-tab`} hidden={!selected}
     data-workspace-module-id={entry.id} className="min-h-0 flex-1">
     <div className="zone-module-body">
-      {render(entry.value, { moduleId: entry.id, zoneId, selected, state: entry.state, restartRevision, actionsHost, setCloseAction: setModuleCloseAction, onAttachmentChange })}
+      {render(entry.value, { moduleId: entry.id, tabTitle: entry.title, zoneId, selected, state: entry.state, restartRevision, actionsHost, setCloseAction: setModuleCloseAction, onAttachmentChange })}
     </div>
   </div>, panelHost);
 }
@@ -202,7 +203,7 @@ const dropZone = (target: EventTarget | null) => target instanceof Element
 
 export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSplit, onResize, onCloseZone, onCloseModule,
   onActivateModule, onEnterModule, onMoveModule, onReorderModule, moduleChoices, renderModuleExtras, onAddModule, moduleTitle, showTabMenu, onOpenPiHistory, onRenameModule, onColorModule,
-  renderTabIcon, moduleSignals, moduleReference, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
+  renderTabIcon, moduleSignals, markAllReadFor, moduleReference, renderTabActions, moduleHandlesClose, renderModule, renderEmpty }: ZoneLayoutProps<Module>) {
   const prefix = useId();
   const { setHint, moduleId: referencedModule } = useModuleReferences();
   const panelId = (moduleId: string) => `${prefix}-module-${moduleId}`;
@@ -383,7 +384,7 @@ export function ZoneLayout<Module>({ tree, maximizedZone, onToggleMaximize, onSp
           {/* Zone tabs select on roving keys, enter on click, and leave selection alone when a drag starts.
               Radix Tabs select on mouse-down and only couple roving to selection via focus in automatic mode. */}
           {modules.length === 0 ? <h2 className="flex-1 font-medium">Empty zone</h2>
-            : <ZoneTabStrip tabs={tabs} activeId={activeId}
+            : <ZoneTabStrip tabs={tabs} activeId={activeId} onMarkAllRead={markAllReadFor?.(modules)}
               dragSource={(moduleId) => dragSource(id, moduleId)} dropTarget={(moduleId) => dropTarget(id, moduleId, 'y')}
               renderClose={({ id, title, customClose }) =>
               customClose ? renderCustomClose(id, title) : closeButton(id, title)} onSelect={(moduleId) => {

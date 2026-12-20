@@ -13,6 +13,7 @@ import { createGitChanges } from './git-changes';
 import type { ChangedRepo, PatchRequest } from '../shared/git-changes';
 import { createWorkspaceFiles, resolveDefaultAppFile } from './workspace-files';
 import { createTaskCanvas } from './task-canvas';
+import { queryOpenAgents } from './pi-agents';
 import { createPiCanvasHandler, type PiCanvasPresentation } from './pi-canvas';
 import type { CanvasFileName, CanvasesChanged, CanvasSnapshot } from '../shared/canvas.mts';
 import { canvasScreenshotRegion, readCanvasScreenshotRequest, type CanvasCaptureInput } from '../shared/canvas-screenshot';
@@ -86,7 +87,7 @@ type Commands = {
   'pi.subagent-reply-preview': { request: { root: string; taskId: string; subagentId: string; ref: PiResponseRef }; response: string };
   'pi.subagent-replies': { request: { root: string; taskId: string; subagentId: string; ref?: SubagentReplySelection }; response: Awaited<ReturnType<typeof subagentReplies>> };
   'pi.subagent-delegation': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean | 'reconnect' }; response: Awaited<ReturnType<typeof subagentDelegation>> };
-  'pi.subagent-forwarding': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: boolean };
+  'pi.subagent-forwarding': { request: { root: string; taskId: string; subagentId: string; enabled?: boolean }; response: Awaited<ReturnType<typeof subagentForwarding>> };
   'pi.insert-draft': { request: { root: string; taskId: string; text: string; target?: PiTarget }; response: void };
   'pi.append-draft': Commands['pi.insert-draft'];
 };
@@ -477,6 +478,10 @@ export function createServer(workspace: WorkspaceReader & WorkspaceWriter = crea
     deactivateWorkspace,
     startNotifyEndpoint: async () => notify ? startNotifyEndpoint(notify, {
       reportAlert, addInboxCase, buildWorkspaceLink, startTaskPi, resumePi, capturePiCanvas, handlePiCanvas,
+      async queryAgents(token, input) {
+        const { scope, source } = await identifyPiCaller(token);
+        return queryOpenAgents(source, terminal.openAgents(scope.root), input);
+      },
       isPiAttended: token => !!active && !!options.isWindowAttentive?.() && terminal.isPiAttended(active.root, token),
     }) : undefined,
     recentPiConversations: (root: string) => bus.execute('pi.recent', root),

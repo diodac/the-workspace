@@ -40,7 +40,7 @@ export function useSeenActivity(root: string | undefined, reported: ReadonlyMap<
   return { activity, acknowledge };
 }
 
-export function useAcknowledgeVisibleCompletions<Module>(active: boolean, agents: readonly SessionActivity[] | undefined,
+export function useCompletionAcknowledgements<Module>(active: boolean, agents: readonly SessionActivity[] | undefined,
   tree: ZoneTree<Module>, maximizedZone: string | undefined,
   matchesAgent: (module: ZoneModule<Module>, agent: SessionActivity) => boolean, onCompletionsSeen: (ids: readonly string[]) => void) {
   useLayoutEffect(() => {
@@ -54,4 +54,12 @@ export function useAcknowledgeVisibleCompletions<Module>(active: boolean, agents
     });
     if (completed.length) onCompletionsSeen(completed);
   }, [active, agents, tree, maximizedZone, matchesAgent, onCompletionsSeen]);
+
+  return function markAllReadFor(modules: readonly ZoneModule<Module>[]) {
+    const ids = modules.flatMap(module => {
+      const activity = agents?.findLast(agent => matchesAgent(module, agent))?.activity;
+      return activity?.state === 'done' && activity.completionId ? [activity.completionId] : [];
+    });
+    return ids.length ? () => onCompletionsSeen(ids) : undefined;
+  };
 }

@@ -29,13 +29,21 @@ export default function install(pi) {
       const find = id => context.messages.find(message => message.role === 'toolResult' && message.toolCallId === id);
       let content;
       if (prompt.includes('ordinary')) {
-        const valid = tools.has('workspace_notify') && (shouldDefer
+        const valid = tools.has('workspace_notify') && !tools.has('workspace_agents') && (shouldDefer
           ? tools.has('tool_search') && !tools.has('workspace_canvas') && !tools.has('workspace_canvas_screenshot')
             && ai.getCurrentSystemPrompt(context.messages).includes('use tool_search to load workspace_canvas')
             && !tools.has('workspace_browser') && ai.getCurrentSystemPrompt(context.messages).includes('use tool_search to load workspace_browser')
             && !ai.getCurrentSystemPrompt(context.messages).includes('Prefer aria-snapshot')
           : tools.has('workspace_canvas') && tools.has('workspace_canvas_screenshot') && tools.has('workspace_browser'));
         content = { type: 'text', text: valid ? 'ordinary-ok' : 'Unexpected declarations: ' + [...tools].join(', ') };
+      } else if (prompt.includes('agents')) {
+        if (find('agents')) {
+          content = { type: 'text', text: !find('agents').isError && JSON.stringify(find('agents').content).includes('Review') ? 'agents-ok' : 'Agent lookup failed' };
+        } else if (!find('search-agents') && !tools.has('workspace_agents')) {
+          content = { type: 'toolCall', id: 'search-agents', name: 'tool_search', arguments: { query: 'workspace_agents', limit: 1 } };
+        } else if (tools.has('workspace_agents') && !tools.has('workspace_canvas') && !tools.has('workspace_browser')) {
+          content = { type: 'toolCall', id: 'agents', name: 'workspace_agents', arguments: { action: 'search', query: 'Review', limit: 100 } };
+        } else content = { type: 'text', text: 'Agent discovery failed' };
       } else if (prompt.includes('Browser')) {
         if (find('list')) {
           content = { type: 'text', text: !find('list').isError && JSON.stringify(find('list').content).includes('cards') ? 'browser-ok' : 'Browser list failed' };
@@ -72,7 +80,7 @@ export default function install(pi) {
 }
 `;
 
-test('isolated Pi defers Browser and Canvas with search, then loads and executes each independently', {
+test('isolated Pi defers agents, Browser and Canvas with search, then loads and executes each independently', {
   skip: !pi || process.platform === 'win32', timeout: 80_000,
 }, async t => {
   const root = await realpath(await mkdtemp('/tmp/ws-canvas-discovery-'));
@@ -98,6 +106,11 @@ test('isolated Pi defers Browser and Canvas with search, then loads and executes
   });
   const unused = async () => { throw new Error('Unsupported request in this fixture.'); };
   const endpoint = await startNotifyEndpoint(locator, { handlePiCanvas, isPiAttended: () => false, reportAlert: unused, addInboxCase: unused,
+    async queryAgents(caller, input) {
+      assert.equal(caller, token);
+      assert.deepEqual(input, { action: 'search', query: 'Review', limit: 100 });
+      return { agents: [{ title: 'Review' }] };
+    },
     buildWorkspaceLink: unused, startTaskPi: unused, resumePi: unused, capturePiCanvas: unused });
   t.after(() => endpoint.close());
   const browserDir = await mkdtemp('/tmp/workspace-pi-');
@@ -122,6 +135,7 @@ test('isolated Pi defers Browser and Canvas with search, then loads and executes
     return (await child).stdout.trim();
   };
   assert.equal(await run('An ordinary coding question'), 'ordinary-ok');
+  if (deferred) assert.equal(await run('Find open agents'), 'agents-ok');
   assert.equal(await run('List Browser cards'), 'browser-ok');
   assert.equal(await run('Create a test Canvas'), 'canvas-write-ok');
   assert.equal(JSON.parse(await readFile(join(directory, 'discovery.canvas.json'), 'utf8')).nodes[0].props.name, 'Service');

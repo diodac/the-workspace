@@ -7,7 +7,7 @@ import { activateModule, addModule, createZone, findZone, setModuleState } from 
 import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-storage';
 import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { isMcpAppsModule, type McpAppsModule } from './mcp-apps';
-import { decodePiHistoryState, isPiHistoryModule, type PiHistoryModule } from './pi-history';
+import { decodePiHistoryState, isPiHistoryModule, type PiHistoryModule } from './pi-history-model';
 import type { HtmlBrowserModule } from './html-browser';
 
 export type SubagentModule = `subagent:${string}`;

@@ -24,8 +24,8 @@ const terminalColors = {
 } satisfies Record<'dark' | 'light', TerminalColors>;
 
 type SourceTarget = Extract<TerminalTarget, { kind: 'alert-source' | 'inbox-source' | 'navigation-source' }>;
-export function TerminalView({ root, context, target, subagentAddress, resumeFrom, onSavedChildren, visible, actionsHost, setCloseAction, piScrollSensitivity, onLinkActivate, onOpenTerminalLink, onImageActivate, onCanvasActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
-  root: string; context: TerminalContext; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number; visible: boolean;
+export function TerminalView({ root, context, tabTitle, target, subagentAddress, resumeFrom, onSavedChildren, visible, actionsHost, setCloseAction, piScrollSensitivity, onLinkActivate, onOpenTerminalLink, onImageActivate, onCanvasActivate, onClose, onFocus, focusWhenAttached, onFocusHandled, onAttachmentChange, onMcpApps, onOpenHistory, onPiConversationChange, attachFromSource }: {
+  root: string; context: TerminalContext; tabTitle?: string; target: Exclude<TerminalTarget, SourceTarget>; actionsHost: HTMLElement; piScrollSensitivity: number; visible: boolean;
   setCloseAction?(action?: ModuleCloseAction): void;
   onFocus?(): void;
   onLinkActivate?(link: { attachment: string; href: string; signal: AbortSignal }): Promise<void>;
@@ -105,10 +105,10 @@ export function TerminalView({ root, context, target, subagentAddress, resumeFro
 
   useLayoutEffect(() => {
     const attachment = current.current;
-    if (!visible || state.kind !== 'attached' || !attachment || program !== 'pi') return;
-    void window.workspace.setTerminalVisibility(attachment, true).catch(() => {});
-    return () => { void window.workspace.setTerminalVisibility(attachment, false).catch(() => {}); };
-  }, [program, state.kind, visible]);
+    if (state.kind !== 'attached' || !attachment || program !== 'pi') return;
+    void window.workspace.setTerminalVisibility(attachment, visible, tabTitle).catch(() => {});
+    if (visible) return () => { void window.workspace.setTerminalVisibility(attachment, false, tabTitle).catch(() => {}); };
+  }, [program, state.kind, visible, tabTitle]);
 
   useEffect(() => {
     const element = host.current!;

@@ -17,6 +17,7 @@ export async function startNotifyEndpoint(locator: string, handlers: {
   resumePi(token: string, sessionId: unknown, signal: AbortSignal): Promise<PiConversationResult>;
   capturePiCanvas(token: string, file: unknown, signal: AbortSignal): Promise<string>;
   handlePiCanvas(token: string, input: unknown, signal: AbortSignal): Promise<unknown>;
+  queryAgents(token: string, input: unknown): Promise<unknown>;
   isPiAttended(token: string): boolean;
 }) {
   const directory = await mkdtemp('/tmp/workspace-notify-');
@@ -52,6 +53,7 @@ export async function startNotifyEndpoint(locator: string, handlers: {
       return { canvas: await handlers.handlePiCanvas(request.token, request.canvas, cancellation.signal) };
     }
     if (Buffer.byteLength(input) > 32 * 1024) throw new Error('The Workspace request is too large.');
+    if (Object.hasOwn(request, 'agents')) return { agents: await handlers.queryAgents(request.token, request.agents) };
     if (request.attention === true) return { attended: handlers.isPiAttended(request.token) };
     if (Object.hasOwn(request, 'startTaskPi') || Object.hasOwn(request, 'resumePi') || Object.hasOwn(request, 'canvasScreenshot')) {
       socket.setTimeout(30_000);

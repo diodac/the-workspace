@@ -229,12 +229,15 @@ test('only detached task leads sleep; the original terminal key resumes the veri
   const running = start();
   const id = await running.attach(f.root, context, target, size, colors);
   await until(() => running.getAgentProcesses(f.root)[0]?.attached === true, 'The process should be attached');
-  running.setViewVisibility(id, false);
+  running.setViewVisibility(id, false, 'Background review');
+  assert.deepEqual(running.openAgents(f.root).map(agent => agent.title), ['Background review']);
+  assert.deepEqual(running.openAgents('other-root'), []);
   await delay(85);
   assert.equal(terminals.has('t1'), true, 'A hidden but attached view must keep its process');
   assert.equal(basename(launches[0].argv[0]), basename(process.execPath));
   activity('t1', { state: 'done', question: true });
   running.detach(id);
+  assert.deepEqual(running.openAgents(f.root), []);
   await delay(85);
   assert.equal(terminals.has('t1'), true, 'An open question must prevent sleeping');
   terminals.set('tchild', { address: 'tchild', parent: 't1', cwd: f.cwd, activity: done, labels: {} });

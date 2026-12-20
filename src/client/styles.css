@@ -251,11 +251,11 @@ html[data-theme='dark'] { color-scheme: dark; }
   .zone-icon-button > svg { @apply size-3.5; }
   .zone-module-picker { @apply z-50 grid min-w-36 rounded-md border border-border bg-card p-1 text-xs text-card-foreground shadow-lg; }
   .zone-tab-picker {
-    display: block;
+    display: flex;
+    flex-direction: column;
     min-width: min(9rem, var(--radix-popover-content-available-width));
     max-width: min(24rem, var(--radix-popover-content-available-width));
     max-height: min(20rem, var(--radix-popover-content-available-height));
-    overflow-y: auto;
   }
   .zone-module-option { @apply cursor-pointer rounded-sm px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-ring; }
   .resize-divider { @apply touch-none select-none rounded-sm hover:bg-muted focus-visible:bg-muted focus-visible:outline-2 focus-visible:outline-ring; }

@@ -13,21 +13,23 @@ import { decodeZoneTree, persistedZoneLayout } from '../layout/zone-layout-stora
 import { activateModule, addModule, createZone, findZone } from '../layout/zone-tree';
 import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
 import { useZoneLayout } from '../layout/use-zone-layout';
-import { forgetPreviewHistory, isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
+import { generalLayoutKey } from './general-layout';
+import { isPreviewModule, readFilePreviews, type PreviewLayout } from './preview-history';
 import { UnavailablePreview, useWorkspacePreviews } from './workspace-previews';
 import { CanvasPreview, useCanvasPreview } from './canvas-preview';
 import { ImageViewer } from '../ui/image-viewer';
 import { MarkdownPreview } from '../ui/markdown-preview';
 import { agentSignals } from './agent-activity';
-import { useAcknowledgeVisibleCompletions } from './seen-activity';
+import { useCompletionAcknowledgements } from './seen-activity';
 import { FileBrowser } from './file-browser';
 import { HtmlBrowser, htmlBrowserTitle, openHtmlBrowser, type HtmlBrowserModule } from './html-browser';
 import { useFileDraftRecipients } from './file-draft-recipients';
-import { decodePiHistoryState, isPiHistoryModule, PiHistoryView, usePiHistoryModules, type PiHistoryModule } from './pi-history';
+import { PiHistoryView } from './pi-history';
+import { decodePiHistoryState, isPiHistoryModule, usePiHistoryModules, type PiHistoryModule } from './pi-history-model';
 import { isMcpAppsModule, useMcpAppModules, type McpAppsModule } from './mcp-apps';
 import { TerminalView } from './terminal-view';
-import { TerminalObserver, terminalObserverTitle } from './terminal-observer';
-import { isTerminalLink, type TerminalLink } from '../../shared/workspace-links';
+import { TerminalObserver } from './terminal-observer';
+import { terminalObserverTitle, isTerminalLink, type TerminalLink } from '../../shared/workspace-links';
 import { useScreenPiFocus } from './use-screen-pi-focus';
 
 const choices = [
@@ -44,14 +46,6 @@ const titles: Record<Exclude<GeneralModule, McpAppsModule | PiHistoryModule | Te
 const isStartModule = (value: unknown): value is StartModule => choices.some((choice) => choice.value === value);
 const piModules = (tree: ZoneTree<GeneralModule>): ZoneModule<GeneralModule>[] => tree.kind === 'split'
   ? [...piModules(tree.first), ...piModules(tree.second)] : tree.modules.filter(({ value }) => value === 'pi');
-
-const storageKey = (root: string, id: string) => `workspace-general-layout:v1:${JSON.stringify([root, id])}`;
-
-export function forgetGeneralLayout(root: string, id: string) {
-  const key = storageKey(root, id);
-  try { localStorage.removeItem(key); } catch { /* The closed screen is no longer listed. */ }
-  void forgetPreviewHistory(key).catch(() => {});
-}
 
 function restoreLayout(key: string, startWithPi: boolean): GeneralLayout {
   try {
@@ -75,7 +69,7 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
   browserRequests?: readonly BrowserPlacementRequest[]; onBrowserRequestHandled?(id: string): void;
   onCompletionsSeen(ids: readonly string[]): void; piScrollSensitivity: number;
 }) {
-  const key = storageKey(root, id);
+  const key = generalLayoutKey(root, id);
   const [layout, setLayout] = useState(() => restoreLayout(key, !piNavigation));
   const [saveFailed, setSaveFailed] = useState(false);
   const [terminalFocus, setTerminalFocus] = useState<{ moduleId: string }>();
@@ -106,7 +100,7 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
   const history = usePiHistoryModules(layout.tree, showPreview, agents, matchesAgent);
   const fileDrafts = useFileDraftRecipients(root, { kind: 'workspace', id }, focusSource);
   const fileRecipients = fileDrafts.choices(piModules(layout.tree).map(({ id, title }) => ({ moduleId: id, label: `${title ?? 'Pi'} · ${id.slice(0, 8)}` })));
-  useAcknowledgeVisibleCompletions(active, agents, layout.tree, layout.maximizedZone, matchesAgent, onCompletionsSeen);
+  const markAllReadFor = useCompletionAcknowledgements(active, agents, layout.tree, layout.maximizedZone, matchesAgent, onCompletionsSeen);
 
   useLayoutEffect(() => {
     try {
@@ -145,13 +139,14 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
       renderTabIcon={({ value, id }) => value === 'html-browser' || value === 'browser' && !browserTabs.get(id)?.loading ? <Globe size={14} aria-hidden="true" /> : null}
       moduleTitle={(module, id, state) => module === 'browser' ? browserTabs.get(id)?.title || 'Browser' : isMcpAppsModule(module) ? 'MCP Apps' : isPiHistoryModule(module) ? 'Pi History'
         : isTerminalLink(module) ? terminalObserverTitle(module) : module === 'html-browser' ? htmlBrowserTitle(state) : titles[module]}
+      markAllReadFor={markAllReadFor}
       moduleSignals={(module) => module.value === 'browser' ? (browserTabs.get(module.id)?.loading ? ['browser-loading'] : [])
         : agentSignals(agents?.findLast((agent) => matchesAgent(module, agent))?.activity)}
       renderEmpty={(zoneId) => <div className="flex flex-wrap gap-2 p-4">
         {choices.map(({ value, label }) => <button key={value} type="button" className="action" onClick={() => add(zoneId, value)}>{label}</button>)}
       </div>}
       moduleHandlesClose={(module) => module === 'pi' || module === 'shell'}
-      renderModule={(module, { moduleId, zoneId, selected, state, restartRevision, actionsHost, setCloseAction, onAttachmentChange }) => {
+      renderModule={(module, { moduleId, tabTitle, zoneId, selected, state, restartRevision, actionsHost, setCloseAction, onAttachmentChange }) => {
         if (module === 'files') return <FileBrowser root={root} taskId={null} selected={layout.filePreviews[moduleId]} fileRecipients={fileRecipients}
           onSelect={(path) => previews.selectFile(moduleId, path)} onOpenHtml={path => openHtmlBrowser(showPreview, moduleId, path)} toolbarEnd={previews.menu(moduleId, module)} />;
         if (module === 'html-browser') return <HtmlBrowser root={root} state={state} visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
@@ -196,7 +191,7 @@ export function GeneralScreen({ root, id, active, visited, agents, onCompletions
         if (!visited) return null;
         if (isTerminalLink(module)) return <TerminalObserver root={root} context={{ kind: 'workspace', id }} href={module} state={state} actionsHost={actionsHost}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)} />;
-        return <TerminalView key={restartRevision} root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
+        return <TerminalView key={restartRevision} tabTitle={tabTitle} root={root} context={{ kind: 'workspace', id }} target={{ kind: 'terminal', key: moduleId, program: module }}
           visible={active && selected && (!layout.maximizedZone || layout.maximizedZone === zoneId)}
           attachFromSource={restartRevision === undefined && piNavigation?.live && matchesAgent({ id: moduleId, value: module }, piNavigation.source) ? piNavigation.target : undefined}
           actionsHost={actionsHost} setCloseAction={setCloseAction} piScrollSensitivity={piScrollSensitivity} onClose={() => close(moduleId)} onAttachmentChange={(id, browserAvailable) => {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { formatTextNote } from '../shared/text-note';
 import installResponsePreview, { appendToDraft } from './terminal/pi-response-preview';
-import { appendPiFileDraft } from './terminal/pi-channel';
+import { appendPiFileDraft, subagentForwarding } from './terminal/pi-channel';
 import { createWorkspaceFiles } from './workspace-files';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jSxoAAAAASUVORK5CYII=', 'base64');
@@ -52,6 +52,9 @@ test('Pi stages files in the exact conversation and turns a kept image marker in
   const submit = (text: string, images?: unknown[], source = 'interactive') => event('input', { source, text, images });
   await event('session_start');
   try {
+    // A live preview channel without the delegation handler is not an IPC failure.
+    assert.equal(await subagentForwarding(socket), null);
+    assert.equal(await subagentForwarding(socket, true), null);
     const append = (file: typeof reference, sessionId = id) => appendPiFileDraft(socket, sessionId, file, () => {});
     await assert.rejects(append(image, 'other-conversation'), /no longer open/);
     assert.equal(draft, 'Existing unsent prompt');

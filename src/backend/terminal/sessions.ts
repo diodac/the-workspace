@@ -31,7 +31,7 @@ const sessionName = (key: string) => `ws-${key.slice(0, 29)}`;
 const headlessSize: TerminalSize = { cols: 100, rows: 30 };
 const headlessColors: TerminalColors = { foreground: '#fafafa', background: '#0a0a0a', cursor: '#fafafa' };
 
-type OpenSession = { address: string; cwd?: string; notifyToken?: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number; taskDirectory?: BrowserTaskDirectory };
+type OpenSession = { address: string; childName?: string; parent?: string; tabTitle?: string; cwd?: string; notifyToken?: string; piChannel?: string; supportsBrowser?: boolean; session?: AgentSession; identityRank?: number; taskDirectory?: BrowserTaskDirectory };
 const toBrowserContext = (root: string, context: TerminalContext): BrowserContext => context.kind === 'task' ? { root, taskId: context.id } : { root, workspaceTabId: context.id };
 function browserEndpoint(coreId: string, { address, piChannel, supportsBrowser, taskDirectory }: OpenSession, session: AgentSession): BrowserPiEndpoint | undefined {
   if (supportsBrowser && piChannel) return { coreId, address, path: piChannel, taskDirectory, moduleId: session.kind === 'pi-session' ? session.terminalKey : session.id };
@@ -566,7 +566,10 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
 
   function openPiSession(terminal: LiveTerminal, session: AgentSession, taskDirectory?: BrowserTaskDirectory): OpenSession {
     const token = terminal.labels[piNotifyLabel];
-    return { address: terminal.address, cwd: terminal.cwd, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1',
+    const name = terminal.labels['workspace-app-subagent-name'];
+    return { childName: session.kind === 'subagent' && typeof name === 'string' ? name : undefined,
+      parent: session.kind === 'subagent' ? terminal.parent : undefined,
+      address: terminal.address, cwd: terminal.cwd, piChannel: piChannelFromLabels(terminal.labels), supportsBrowser: terminal.labels[piBrowserLabel] === '1',
       notifyToken: isTerminalKey(token) ? token : undefined, session, taskDirectory };
   }
 
@@ -923,9 +926,25 @@ export function createTerminalSessions(provider: TerminalProvider, workspace: Wo
     },
     startObserving,
     stopObserving,
-    setViewVisibility(id: string, visible: boolean) {
+    setViewVisibility(id: string, visible: boolean, tabTitle?: string) {
       const attached = views.get(id);
-      if (attached) attached.visible = visible;
+      if (attached) {
+        attached.visible = visible;
+        attached.tabTitle = tabTitle;
+      }
+    },
+    openAgents(root: string) {
+      const result = new Map<string, import('../pi-agents').OpenAgent>();
+      if (observation?.root !== root) return [];
+      for (const view of views.values()) {
+        const { session, context, coreId, address, parent } = view;
+        if (view.root !== root || view.readOnly || !session || shuttingDown.has(processKey(coreId, address))) continue;
+        const agent = observation.screens.get(`${context.kind}:${context.id}`)?.sessions.get(address);
+        if (!agent?.available || agent.coreId !== coreId) continue;
+        const title = view.tabTitle || view.childName || (context.kind === 'task' ? context.id : 'Pi');
+        result.set(processKey(coreId, address), { session, context, coreId, address, parent, title, activity: agent.activity });
+      }
+      return [...result.values()];
     },
     isPiAttended(root: string, token: string) {
       return [...views.values()].some(view => view.root === root && view.visible

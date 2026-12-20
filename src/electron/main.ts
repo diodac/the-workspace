@@ -736,10 +736,10 @@ app.whenReady().then(async () => {
       : { root: activeRoot, workspaceTabId: context.id }, id);
     return { attachment: id, browserAvailable };
   });
-  ipcMain.handle(channels.terminalVisibility, (event, id: unknown, visible: unknown) => {
+  ipcMain.handle(channels.terminalVisibility, (event, id: unknown, visible: unknown, tabTitle: unknown) => {
     requireApplicationWindow(event);
     if (typeof visible !== 'boolean') throw new Error('Invalid terminal visibility.');
-    server.terminal.setViewVisibility(attachmentId(id), visible);
+    server.terminal.setViewVisibility(attachmentId(id), visible, typeof tabTitle === 'string' ? tabTitle.trim().slice(0, 120) : undefined);
   });
   ipcMain.handle(channels.readTerminal, (event, id: unknown) => {
     requireApplicationWindow(event);

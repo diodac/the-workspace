@@ -1,9 +1,8 @@
 import { isTerminalKey, type TerminalContext } from '../../shared/desktop-api';
-import { parseTerminalLink, type TerminalLink } from '../../shared/workspace-links';
+import type { TerminalLink } from '../../shared/workspace-links';
 import type { ModuleState } from '../layout/zone-tree';
 import { TerminalView } from './terminal-view';
 
-export const terminalObserverTitle = (href: TerminalLink) => `Terminal ${parseTerminalLink(href)?.address ?? ''}`;
 const noop = () => {};
 
 export function TerminalObserver({ root, context, href, state, actionsHost, visible }: {

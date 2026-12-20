@@ -4,46 +4,9 @@ import type { Subagent } from '../../shared/desktop-api';
 import { ParentReplyDialog } from './parent-reply-dialog';
 import type { RenderModuleClose } from '../layout/zone-layout';
 import { ModuleReference } from '../layout/module-reference';
-import { addModule, findZone } from '../layout/zone-tree';
-import type { ZoneModule, ZoneTree } from '../layout/zone-tree';
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '../ui/shadcn/popover';
 import { describeSignals, SignalIndicators, type ViewSignal } from '../ui/signal-indicators';
 import { displayError } from './display-error';
-import type { TaskModule } from './task-layout';
-
-export const childValue = (id: string) => `subagent:${id}` as const;
-export const parentValue = (key: string) => `parent:${key}` as const;
-
-export function isParentOf({ id, value }: ZoneModule<TaskModule>, child: Subagent) {
-  if (child.parentSubagentId) return value === childValue(child.parentSubagentId);
-  return (value === 'pi' && id === child.parentTerminalKey) || (child.parentKey !== undefined && value === parentValue(child.parentKey));
-}
-
-export function discoverSubagentTabs(layout: { tree: ZoneTree<TaskModule>; seenSubagents: string[] }, children: Subagent[]) {
-  let { tree } = layout;
-  const seen = new Set(layout.seenSubagents);
-  const live = new Set(children.map(({ id }) => id));
-  for (const id of seen) if (!live.has(id)) seen.delete(id);
-  // Herdr does not guarantee parent-before-child ordering.
-  const byId = new Map(children.map(child => [child.id, child]));
-  const visited = new Set<string>();
-  function discover(child: Subagent) {
-    if (visited.has(child.id)) return;
-    visited.add(child.id);
-    const parent = child.parentSubagentId && byId.get(child.parentSubagentId);
-    if (parent) discover(parent);
-    if (seen.has(child.id)) return;
-    if (!findZone(tree, ({ modules }) => modules.some(({ value }) => value === childValue(child.id)))) {
-      const zone = findZone(tree, ({ modules }) => modules.some((module) => isParentOf(module, child)));
-      if (!zone) return;
-      tree = addModule<TaskModule>(tree, zone.id, { id: child.id, value: childValue(child.id) }, false);
-    }
-    seen.add(child.id);
-  }
-  children.forEach(discover);
-  return tree === layout.tree && seen.size === layout.seenSubagents.length && layout.seenSubagents.every((id) => seen.has(id))
-    ? layout : { tree, seenSubagents: [...seen] };
-}
 
 function DelegationToggle({ root, taskId, childId, name, onReconnect }: {
   root: string; taskId: string; childId: string; name?: string; onReconnect?(): void;
@@ -134,7 +97,12 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
   const navigated = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const [showReplies, setShowReplies] = useState(false);
-  const [forwarding, setForwarding] = useState<boolean>();
+  const [forwarding, setForwarding] = useState<boolean | null>();
+  const [revision, setRevision] = useState(0);
+  function refreshForwarding() {
+    setError(undefined);
+    setRevision(value => value + 1);
+  }
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -144,10 +112,10 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
       (error: unknown) => { if (current) setError(displayError(error)); },
     );
     return () => { current = false; };
-  }, [root, taskId, childId]);
+  }, [root, taskId, childId, revision]);
 
   async function toggleForwarding() {
-    if (forwarding === undefined || saving) return;
+    if (forwarding == null || saving) return;
     setSaving(true);
     setError(undefined);
     try { setForwarding(await window.workspace.subagentForwarding(root, taskId, childId, !forwarding)); }
@@ -158,10 +126,7 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
   return <><Popover onOpenChange={(open) => {
     if (!open) return;
     navigated.current = false;
-    if (forwarding === undefined && error) {
-      setError(undefined);
-      void window.workspace.subagentForwarding(root, taskId, childId).then(setForwarding, (error: unknown) => setError(displayError(error)));
-    }
+    if (forwarding === null || error) refreshForwarding();
   }}>
     <PopoverTrigger ref={trigger} aria-label="Parent agent" title={forwarding === false ? 'Parent agent · forwarding off' : 'Parent agent'} className="zone-icon-button">
       {forwarding === false ? <ParentAgentOff /> : <CornerUpLeft aria-hidden />}
@@ -174,15 +139,12 @@ export function ParentAgentMenu({ root, taskId, childId, parentModuleId, onNavig
           onNavigate();
         }}><CornerUpLeft aria-hidden className="size-3.5 text-muted-foreground" />Go to parent agent</PopoverClose>}
       </ModuleReference>
-      <button type="button" className="zone-module-option flex items-center justify-between gap-3 aria-disabled:opacity-50" aria-pressed={forwarding}
-        aria-disabled={forwarding === undefined || saving} onClick={() => void toggleForwarding()}>
+      <button type="button" className="zone-module-option flex items-center justify-between gap-3 aria-disabled:opacity-50" aria-pressed={forwarding ?? undefined}
+        aria-disabled={forwarding == null || saving} onClick={() => void toggleForwarding()}>
         <span className="flex items-center gap-2"><ArrowLeftRight aria-hidden className="size-3.5 text-muted-foreground" />Forward manual exchanges</span>
-        <span aria-hidden="true" className="text-muted-foreground">{forwarding === undefined ? '—' : forwarding ? 'On' : 'Off'}</span>
+        <span aria-hidden={forwarding !== null} className="text-muted-foreground">{forwarding === null ? 'Unavailable' : forwarding === undefined ? '—' : forwarding ? 'On' : 'Off'}</span>
       </button>
-      <DelegationToggle root={root} taskId={taskId} childId={childId} onReconnect={() => {
-        setError(undefined);
-        void window.workspace.subagentForwarding(root, taskId, childId).then(setForwarding, reason => setError(displayError(reason)));
-      }} />
+      <DelegationToggle root={root} taskId={taskId} childId={childId} onReconnect={refreshForwarding} />
       <div className="my-1 border-t border-border" />
       <PopoverClose className="zone-module-option flex items-center gap-2" onClick={() => { navigated.current = true; setShowReplies(true); }}>
         <Send aria-hidden className="size-3.5 text-muted-foreground" />Send to parent…
