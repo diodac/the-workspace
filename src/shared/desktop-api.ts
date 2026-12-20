@@ -120,7 +120,7 @@ export type ScreenTabKind = OpenTab['kind'] | 'dashboard';
 export const appThemes = ['system', 'light', 'dark'] as const;
 export type AppTheme = typeof appThemes[number];
 export const isAppTheme = (value: unknown): value is AppTheme => appThemes.some((theme) => theme === value);
-export type ApplicationMenuCommand = { kind: 'theme'; theme: AppTheme } | { kind: 'open-workspace' } | { kind: 'toggle-performance' };
+export type ApplicationMenuCommand = { kind: 'theme'; theme: AppTheme } | { kind: 'open-workspace' } | { kind: 'toggle-performance' } | { kind: 'pi-extensions' };
 export type ApplicationMenuState = { theme: AppTheme; showPerformance: boolean; canOpenWorkspace: boolean };
 
 export interface DesktopApi extends WorkspaceOperations, TerminalApi {
@@ -171,6 +171,7 @@ export interface DesktopApi extends WorkspaceOperations, TerminalApi {
   onOpenSettings(listener: () => void): () => void;
   onApplicationMenuCommand(listener: (command: ApplicationMenuCommand) => void): () => void;
   updateApplicationMenu(state: ApplicationMenuState): Promise<void>;
+  getPiRecommendations(): Promise<import('../../tools/pi-recommendations.mjs').PiRecommendation[]>;
   getJiraSettings(): Promise<JiraSettings | null>;
   saveJiraSettings(credentials: JiraCredentials): Promise<JiraSettings>;
   removeJiraSettings(): Promise<void>;
@@ -296,6 +297,7 @@ export const channels = {
   repositoryRefresh: 'repositories:refresh',
   repositoryChanged: 'repositories:changed',
   performanceSample: 'performance:sample',
+  piRecommendations: 'pi:recommendations',
   workspaceSettings: 'workspace:settings',
   workspaceSettingsChanged: 'workspace:settings-changed',
   taskPromptTimes: 'agent:task-prompt-times',

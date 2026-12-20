@@ -4,6 +4,7 @@ import { isAppTheme, type ApplicationMenuCommand, type AppTheme, type DesktopApi
 import { displayError } from './workspace/display-error';
 import { StatusBar } from './workspace/status-bar';
 import { InboxSettingsDialog } from './workspace/inbox-settings-dialog';
+import { PiExtensionsDialog } from './workspace/pi-extensions-dialog';
 import { JiraSettingsDialog } from './workspace/jira-settings-dialog';
 import { WorkspaceView } from './workspace/workspace-view';
 import './styles.css';
@@ -46,7 +47,7 @@ function App() {
   const [catalog, setCatalog] = useState<OpenedWorkspace | null>(null);
   const [opening, setOpening] = useState(false);
   const [restoring, setRestoring] = useState(true);
-  const [settingsPage, setSettingsPage] = useState<'jira' | 'inbox'>();
+  const [settingsPage, setSettingsPage] = useState<'jira' | 'inbox' | 'pi'>();
   const [error, setError] = useState<string | null>(null);
   const openingUpdates = useRef<JiraTagUpdate[] | null>(null);
   const tagRevision = useRef(0);
@@ -60,6 +61,7 @@ function App() {
     switch (command.kind) {
       case 'theme': changeTheme(command.theme); break;
       case 'toggle-performance': setShowMetrics(visible => !visible); break;
+      case 'pi-extensions': setSettingsPage(current => current ?? 'pi'); break;
       case 'open-workspace': void chooseWorkspace(); break;
     }
   });
@@ -183,6 +185,7 @@ function App() {
       />
       {error && <p role="alert" className="border-t border-border px-4 py-2 text-sm">{error}</p>}
       <StatusBar root={catalog?.root} backend={opening ? 'Opening workspace…' : statusText[status]} showMetrics={showMetrics} />
+      {settingsPage === 'pi' && <PiExtensionsDialog onClose={() => setSettingsPage(undefined)} />}
       {settingsPage === 'jira' && <JiraSettingsDialog onClose={() => setSettingsPage(undefined)} onInbox={root ? () => setSettingsPage('inbox') : undefined} />}
       {settingsPage === 'inbox' && root && <InboxSettingsDialog key={root} root={root} onClose={() => setSettingsPage(undefined)} onJira={() => setSettingsPage('jira')} />}
     </div>

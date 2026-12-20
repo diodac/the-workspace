@@ -68,7 +68,9 @@ export function installApplicationMenu(openSettings: () => void, clearBrowserDat
   ] };
   const template: MenuItemConstructorOptions[] = [file, { role: 'editMenu' }, view, {
     label: 'Browser', submenu: [{ id: 'clear-browser-data', label: 'Clear browsing data…', click: clearBrowserData }],
-  }, notifications, { role: 'windowMenu' }];
+  }, { label: 'Pi', submenu: [
+    { id: 'pi-extensions', label: 'Recommended Extensions…', click: () => run({ kind: 'pi-extensions' }) },
+  ] }, notifications, { role: 'windowMenu' }];
   if (mac) {
     app.setAboutPanelOptions({ applicationName: displayName });
     template.unshift({ role: 'appMenu', label: displayName, submenu: [

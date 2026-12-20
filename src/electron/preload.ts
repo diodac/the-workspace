@@ -128,6 +128,7 @@ const api: DesktopApi = {
     return () => { ipcRenderer.removeListener(channels.applicationMenuCommand, run); };
   },
   updateApplicationMenu: (state) => ipcRenderer.invoke(channels.applicationMenuState, state),
+  getPiRecommendations: () => ipcRenderer.invoke(channels.piRecommendations),
   getJiraSettings: () => ipcRenderer.invoke(channels.jiraSettings),
   saveJiraSettings: credentials => ipcRenderer.invoke(channels.jiraSaveSettings, credentials),
   removeJiraSettings: () => ipcRenderer.invoke(channels.jiraRemoveSettings),

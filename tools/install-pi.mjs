@@ -6,13 +6,9 @@ import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const packages = [
-  'npm:pi-web-access@0.48.0',
-  'npm:@juicesharp/rpiv-ask-user-question@2.16.0',
-  'npm:@juicesharp/rpiv-todo@2.16.0',
-  'npm:pi-image-paste@1.0.0',
-  'git:github.com/diodac/pi-mcp-adapter@workspace/mcp-apps',
-];
+import { agentDirectory, configuredPackages, packageName, recommendations } from './pi-recommendations.mjs';
+
+const packages = recommendations.filter(item => item.defaultInstall).map(item => item.source);
 
 async function findPi() {
   const override = process.env.WORKSPACE_PI_BIN;
@@ -25,33 +21,6 @@ async function findPi() {
     } catch { /* Try the next executable. */ }
   }
   throw new Error('Install Pi first or set WORKSPACE_PI_BIN to its executable.');
-}
-
-function agentDirectory() {
-  const override = process.env.PI_CODING_AGENT_DIR;
-  return override ? resolve(override === '~' ? homedir() : override.replace(/^~\//, `${homedir()}/`)) : join(homedir(), '.pi', 'agent');
-}
-
-function packageName(source) {
-  if (source.startsWith('npm:')) return /^npm:((?:@[^/]+\/)?[^@]+)(?:@.+)?$/.exec(source)?.[1];
-  // Strip the Git ref before taking the basename: a branch name may contain slashes.
-  const isGit = /^(?:git:|https?:\/\/|ssh:\/\/|git@)/.test(source);
-  const path = isGit ? source.replace(/^git:/, '')
-    .replace(/^(?:\w+:\/\/[^/]+\/|[^/@]+@[^/:]+:)/, '').split(/[@#]/, 1)[0] : source;
-  return path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1)?.replace(/\.git$/, '');
-}
-
-async function configuredPackages(agentDir) {
-  const content = await readFile(join(agentDir, 'settings.json'), 'utf8').catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return '{}';
-  });
-  const settings = JSON.parse(content);
-  if (!settings || typeof settings !== 'object' || Array.isArray(settings) || (settings.packages !== undefined && !Array.isArray(settings.packages))) {
-    throw new Error('Pi settings.json must contain an object with an optional packages array.');
-  }
-  return new Set((settings.packages ?? []).map(entry => typeof entry === 'string' ? entry : entry?.source)
-    .filter(source => typeof source === 'string').map(packageName));
 }
 
 async function installQuote(agentDir) {
@@ -84,7 +53,7 @@ async function install({ 'quote-only': quoteOnly, 'with-mcp-adapter': withMcpAda
   }
 
   const selected = quoteOnly ? [] : packages;
-  const configured = selected.length ? await configuredPackages(agentDir) : new Set();
+  const configured = new Set(selected.length ? (await configuredPackages(agentDir)).map(packageName) : []);
   await installQuote(agentDir);
   for (const source of selected) {
     const name = packageName(source);

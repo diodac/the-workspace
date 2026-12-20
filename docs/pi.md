@@ -4,6 +4,10 @@ Install Pi separately to open Pi terminals. See the [README](../README.md#set-up
 
 ## Install Pi extensions
 
+Open **Pi → Recommended Extensions…** for Workspace forks and third-party packages. Choose **Copy install command** for a missing package, review its source, then run the command in a shell. Extensions can execute code. Use `/reload` in Pi and **Refresh** in the dialog. The app reads personal package declarations only, not project overrides or runtime status. For a different version or source, review `pi list` before switching.
+
+The app and installer share `tools/pi-recommendations.mjs`. The `pi-tidy` fork and `billion-context` are optional recommendations, not installer defaults. The installer also provides a local `quote-selection` file outside the package list.
+
 With Pi 1.6.1 or newer and the Node version from the [setup guide](../README.md#set-up-on-macos), run this from any directory, even after creating a workspace or starting the app:
 
 ```sh

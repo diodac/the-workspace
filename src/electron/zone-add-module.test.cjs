@@ -43,7 +43,7 @@ async function openDashboard(t) {
   desktop = await _electron.launch({
     executablePath: electron,
     args: [appDir, `--user-data-dir=${path.join(scratch, 'profile')}`, '--workspace-hidden-test-window'],
-    env: { ...process.env, WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') },
+    env: { ...process.env, PI_CODING_AGENT_DIR: path.join(scratch, 'pi'), WORKSPACE_HC_BIN: path.join(scratch, 'missing-hc') },
   });
   const page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
@@ -54,6 +54,30 @@ async function openDashboard(t) {
   await page.getByRole('searchbox', { name: 'Find tasks' }).waitFor();
   return { desktop, page, root, scratch, window: await desktop.browserWindow(page) };
 }
+
+test('Pi menu recommends missing packages and refreshes personal settings without installing', async t => {
+  const { desktop, page, scratch } = await openDashboard(t);
+  await page.evaluate(() => { navigator.clipboard.writeText = async value => { window.copiedCommand = value; }; });
+  await clickAppMenu(desktop, 'pi-extensions');
+  const dialog = page.getByRole('dialog', { name: 'Recommended Pi extensions' });
+  const copy = dialog.getByRole('button', { name: 'Copy install command for pi-tidy' });
+  await copy.click();
+  assert.equal(await page.evaluate(() => window.copiedCommand), 'pi install git:github.com/diodac/pi-tidy@workspace-keep-replies');
+  await mkdir(path.join(scratch, 'pi'), { recursive: true });
+  const file = path.join(scratch, 'pi/settings.json');
+  await writeFile(file, JSON.stringify({ packages: ['npm:pi-tidy', { source: 'npm:pi-image-paste@1.0.0' }] }));
+  const refresh = dialog.getByRole('button', { name: 'Refresh' });
+  await refresh.click();
+  await dialog.getByText('Other version or source', { exact: true }).waitFor();
+  await dialog.getByText('Configured', { exact: true }).waitFor();
+  assert.equal(await copy.count(), 0);
+  await writeFile(file, '{');
+  await refresh.click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await dialog.getByRole('button', { name: /Copy install command/ }).count(), 0);
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+});
 
 test('Dashboard Files opens at the workspace root and restores its preview', { timeout: 25_000 }, async t => {
   const { page } = await openDashboard(t);

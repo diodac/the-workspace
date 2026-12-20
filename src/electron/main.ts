@@ -21,6 +21,7 @@ import { installPiExtensions } from './pi-extensions';
 import { hasDevRestartSupervisor, requestDevRestart, startAppRestartEndpoint } from './app-restart';
 import { readWindowState, saveWindowState } from './window-state';
 import { createJiraCredentialStore } from './jira-credentials';
+import { piRecommendations } from '../../tools/pi-recommendations.mjs';
 import { installApplicationMenu, updateApplicationMenu } from './application-menu';
 import { createBrowserViews, readBrowserRequest } from './browser-views';
 import browserGuestLinkPreload from './browser-guest-link-preload.cjs?asset';
@@ -603,6 +604,11 @@ app.whenReady().then(async () => {
     const url = webUrl(href);
     if (!activeRoot || !url) throw new Error('Invalid web link.');
     return shell.openExternal(url.href);
+  });
+  ipcMain.handle(channels.piRecommendations, async event => {
+    requireApplicationWindow(event);
+    try { return await piRecommendations(); }
+    catch { throw new Error('Cannot read personal Pi settings.'); }
   });
   ipcMain.handle(channels.jiraSettings, (event) => {
     requireApplicationWindow(event);
